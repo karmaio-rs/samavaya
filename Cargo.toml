@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+authors = ["Tarak Sharma <tarak@taraksharma.com>"]
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/karmaio-rs/samavaya"
+
+[workspace.lints.rust]
+# `unsafe` is only permitted in the SQLite FFI code, behind a scoped `#[allow(unsafe_code)]`.
+unsafe_code = "deny"

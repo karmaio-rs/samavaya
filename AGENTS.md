@@ -1,0 +1,127 @@
+# AGENTS.md - Developer Guidelines for samavaya
+
+## Project Overview
+
+samavaya is the database toolkit and ORM for the karmaio ecosystem, and the official ORM of the kavi web framework.
+It supports PostgreSQL, MySQL/MariaDB and SQLite. Its API is idiomatic, typed Rust.
+
+samavaya is built for karmaio, a completion-based, thread-per-core, share-nothing runtime. Futures are `!Send` and I/O uses owned buffers (`BufResult`). Do not introduce runtime abstraction layers.
+
+## Design Decisions
+
+Locked design decisions live in `docs/decisions/`, one numbered record per decision, indexed in `docs/decisions/README.md`.
+
+- Read the relevant records before changing anything they cover.
+- Do not silently deviate from a locked decision. Raise the conflict instead.
+- When a new decision is locked, add the next numbered record and update the index.
+
+## Project Layout
+
+```
+samavaya/
+├── Cargo.toml                 # workspace root
+├── crates/
+│   ├── samavaya-db/           # driver layer: one crate, one feature per backend
+│   ├── samavaya/              # (later) the ORM; re-exports samavaya-db
+│   └── samavaya-macros/       # (later) proc macros; re-exported by samavaya
+└── docs/decisions/            # locked design decisions
+```
+
+All crates are released together at the same version. `samavaya` depends on `samavaya-db` and `samavaya-macros` with exact `=x.y.z` requirements.
+
+## Package Management, Build, Lint, and Test Commands
+
+This is a multi-package cargo workspace. The standard cargo commands work.
+
+- Format: `cargo fmt --all`
+- Lint every backend combination: `cargo hack --feature-powerset clippy --all-targets -- -D warnings`
+- Test: `cargo test --workspace --all-features`
+
+Like kavi, the workspace patches `karmaio` to a sibling checkout at `../karmaio/karmaio` (`[patch.crates-io]`), so samavaya can track unreleased karmaio changes. The patch is added together with the first code that depends on karmaio.
+
+### Database-backed tests
+
+Integration tests read connection URLs from environment variables and skip a backend whose variable is unset:
+
+- `SAMAVAYA_POSTGRES_URL`, for example `postgres://postgres:postgres@localhost:5432/samavaya`
+- `SAMAVAYA_MYSQL_URL`, for example `mysql://root:root@localhost:3306/samavaya`
+
+SQLite tests need no server.
+
+## Porting From SQLx
+
+The Postgres, MySQL and SQLite drivers and the core traits are ported from SQLx (MIT OR Apache-2.0), per decisions 0001–0004.
+
+- Copy from the single pinned upstream commit recorded in `NOTICE` (created alongside the first ported file). Do not mix code from other commits.
+- Start every ported file with a header naming its origin, for example `// Ported from SQLx: sqlx-postgres/src/message/bind.rs`.
+- Keep `postgres/message`, `postgres/types`, `mysql/protocol`, `mysql/types` and their SQLite equivalents structurally close to upstream so upstream fixes stay diffable. Change import paths and trait bounds, not structure.
+- Keep the SQLx copyright notice in `NOTICE` whenever ported code is present.
+
+## Code Style Guidelines
+
+### Naming Conventions
+
+- **Traits**: `AsyncRead`, `Executor`, `Database` - PascalCase, descriptive
+- **Structs/Enums**: `PgConnection`, `Op<T>` - PascalCase
+- **Functions/Methods**: `from_raw`, `fetch_one`, `run` - snake_case
+- **Variables**: `conn`, `raw`, `buf` - snake_case
+- **Constants**: SCREAMING_SNAKE_CASE
+- **Generic Type Parameters**: Single uppercase letter `T`, `S`, `F`, `B`
+
+In case the above guidelines don't cover something, default to standard rust conventions.
+
+### Visibility
+
+- Use `pub(crate)` for module-level public items
+- Use `pub` only for truly public API
+- Use `pub(super)` for parent-visible items
+- Keep implementation details private
+- Backends inside `samavaya-db` share internals through `pub(crate)`, never through `#[doc(hidden)] pub`
+
+### Async/Await
+
+- Use `async fn` for async functions instead of `impl Future`, including in traits
+- Do not add `Send` or `Sync` bounds to futures, connections, arguments or rows. Error boxes may be `Send + Sync`
+- Do not use `BoxFuture` or `BoxStream`
+- Use karmaio's `Stream` trait for streams, not `futures_core::Stream`
+- Use `.await` directly without additional wrapping
+
+### Error Handling
+
+- Use `std::io::Result<T>` for std I/O operations
+- Use `(std::io::Result<T>, B)` tuples for buffer-based I/O operations (`BufResult`)
+- Propagate errors with `?` operator
+- Document error conditions in doc comments
+
+### Unsafe Code
+
+- `unsafe` is denied workspace-wide
+- The only exception is the SQLite FFI code in `samavaya-db`, behind a scoped `#[allow(unsafe_code)]`
+- Every `unsafe` block needs a `// SAFETY:` comment stating the invariants it relies on
+
+### Traits and trait implementations
+
+- Add comments to public traits and functions explaining purpose and contract
+- Use `#[inline]` on simple trait implementations
+
+### Documentation
+
+- Use complete sentences in documentation
+- Document `unsafe` preconditions
+- Mark feature-gated items with `#[cfg_attr(docsrs, doc(cfg(feature = "...")))]`
+
+### Testing
+
+- Use `#[test]` attribute for unit tests
+- Group tests in the same module or in `tests/` directory
+- Use descriptive test names: `test_name_describes_behavior`
+- Cover cancellation: tests that drop futures mid-operation are first-class, since dropped I/O behaves differently on a completion runtime
+
+### Module Organization
+
+- Use `pub mod` for public modules
+- Use `pub(crate) mod` for crate-internal modules
+- Use `mod` for private modules
+- Follow module hierarchy in file structure
+  - Do not use the `mod.rs` file for the module entry point
+  - Instead use a `<module>.rs` file in the parent module
