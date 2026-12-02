@@ -7,6 +7,7 @@ use std::ops::{Deref, DerefMut};
 
 use crate::database::Database;
 use crate::error::Error;
+use crate::pool::MaybePoolConnection;
 use crate::sql_str::SqlStr;
 
 /// Generic management of database transactions.
@@ -89,7 +90,7 @@ pub struct Transaction<'c, DB>
 where
     DB: Database,
 {
-    connection: &'c mut DB::Connection,
+    connection: MaybePoolConnection<'c, DB>,
     open: bool,
 }
 
@@ -98,16 +99,19 @@ where
     DB: Database,
 {
     /// Begins a transaction, or a savepoint inside the active one, on `conn`.
-    pub(crate) async fn begin(conn: &'c mut DB::Connection, statement: Option<SqlStr>) -> Result<Self, Error> {
+    pub(crate) async fn begin(
+        conn: impl Into<MaybePoolConnection<'c, DB>>,
+        statement: Option<SqlStr>,
+    ) -> Result<Self, Error> {
         let mut tx = Self {
-            connection: conn,
+            connection: conn.into(),
 
             // If this future is dropped while `begin` is in flight, the transaction may have
             // started, so the dropped `Transaction` queues a rollback of it.
             open: true,
         };
 
-        match DB::TransactionManager::begin(tx.connection, statement).await {
+        match DB::TransactionManager::begin(&mut *tx.connection, statement).await {
             Ok(()) => Ok(tx),
             Err(error) => {
                 // `begin` restores the depth before failing, so there is nothing to roll back.
@@ -120,7 +124,7 @@ where
 
     /// Commits this transaction or savepoint.
     pub async fn commit(mut self) -> Result<(), Error> {
-        DB::TransactionManager::commit(self.connection).await?;
+        DB::TransactionManager::commit(&mut *self.connection).await?;
         self.open = false;
 
         Ok(())
@@ -128,7 +132,7 @@ where
 
     /// Aborts this transaction or savepoint.
     pub async fn rollback(mut self) -> Result<(), Error> {
-        DB::TransactionManager::rollback(self.connection).await?;
+        DB::TransactionManager::rollback(&mut *self.connection).await?;
         self.open = false;
 
         Ok(())
@@ -154,7 +158,7 @@ where
 
     #[inline]
     fn deref(&self) -> &Self::Target {
-        self.connection
+        &self.connection
     }
 }
 
@@ -164,13 +168,13 @@ where
 {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.connection
+        &mut self.connection
     }
 }
 
 impl<DB: Database> AsMut<DB::Connection> for Transaction<'_, DB> {
     fn as_mut(&mut self) -> &mut DB::Connection {
-        self.connection
+        &mut self.connection
     }
 }
 
@@ -182,7 +186,7 @@ where
         if self.open {
             // Queue a rollback that the connection sends on its next use, including when it is
             // returned to a pool.
-            DB::TransactionManager::start_rollback(self.connection);
+            DB::TransactionManager::start_rollback(&mut *self.connection);
         }
     }
 }

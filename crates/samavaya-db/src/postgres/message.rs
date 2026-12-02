@@ -17,10 +17,6 @@ mod data_row;
 mod describe;
 mod execute;
 mod flush;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "decoded by the listener, which is ported with the pool")
-)]
 mod notification;
 mod parameter_description;
 mod parameter_status;
@@ -49,6 +45,7 @@ pub use describe::Describe;
 pub use execute::Execute;
 #[allow(unused_imports)]
 pub use flush::Flush;
+pub use notification::Notification;
 pub use parameter_description::ParameterDescription;
 pub use parameter_status::ParameterStatus;
 pub use parse::Parse;

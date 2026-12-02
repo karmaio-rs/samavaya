@@ -144,7 +144,8 @@ pub trait Connection {
     /// dropped [`Transaction`], and waits for their replies.
     async fn flush(&mut self) -> Result<(), Error>;
 
-    /// Returns `true` if the connection has queued commands that [`flush`](Self::flush) would send.
+    /// Returns `true` if the connection has work [`flush`](Self::flush) would do: queued commands
+    /// to send, or replies still owed to a dropped query.
     fn should_flush(&self) -> bool;
 
     /// Establish a new database connection.

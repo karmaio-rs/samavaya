@@ -5,6 +5,7 @@
 //! The TLS tests also need the server to have TLS enabled, and are skipped when it does not.
 //! Set `SAMAVAYA_POSTGRES_SOCKET` to the server's Unix socket directory to test Unix sockets.
 
+mod pool;
 mod types;
 
 use std::{env, future::Future, time::Duration};

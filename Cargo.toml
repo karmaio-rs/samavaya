@@ -23,6 +23,7 @@ either = "1"
 etcetera = "0.11"
 hashlink = "0.11"
 hex = "0.4.3"
+hkdf = "0.13"
 hmac = { version = "0.13", default-features = false }
 ipnet = "2.3"
 ipnetwork = "0.21.1"

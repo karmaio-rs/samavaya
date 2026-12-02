@@ -2,10 +2,8 @@
 
 use karmaio::io::Stream;
 
-#[cfg(feature = "postgres")]
 mod generator;
 
-#[cfg(feature = "postgres")]
 pub(crate) use generator::{TryAsyncStream, try_stream};
 
 /// Collects every item of a stream of results, stopping at the first error.

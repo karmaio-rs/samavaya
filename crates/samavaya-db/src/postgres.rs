@@ -27,6 +27,7 @@
 
 use crate::executor::Executor;
 
+mod advisory_lock;
 mod arguments;
 mod bind_iter;
 mod column;
@@ -35,6 +36,7 @@ mod copy;
 mod database;
 mod error;
 mod io;
+mod listener;
 mod message;
 mod options;
 mod query_result;
@@ -50,6 +52,7 @@ pub(crate) use std::collections::HashMap;
 // Upstream reaches the core `decode` and `encode` modules through the driver crate root.
 use crate::{decode, encode};
 
+pub use advisory_lock::{PgAdvisoryLock, PgAdvisoryLockGuard, PgAdvisoryLockKey};
 pub use arguments::{PgArgumentBuffer, PgArguments};
 pub use bind_iter::PgBindIterExt;
 pub use column::PgColumn;
@@ -57,6 +60,7 @@ pub use connection::PgConnection;
 pub use copy::{PG_COPY_MAX_DATA_LEN, PgCopyIn};
 pub use database::Postgres;
 pub use error::{PgDatabaseError, PgErrorPosition};
+pub use listener::{PgListener, PgNotification};
 pub use message::PgSeverity;
 pub use options::{PgConnectOptions, PgSslMode};
 pub use query_result::PgQueryResult;
@@ -66,6 +70,12 @@ pub use transaction::PgTransactionManager;
 pub use type_info::{PgTypeInfo, PgTypeKind};
 pub use types::PgHasArrayType;
 pub use value::{PgValue, PgValueFormat, PgValueRef};
+
+/// An alias for [`Pool`][crate::pool::Pool], specialized for Postgres.
+pub type PgPool = crate::pool::Pool<Postgres>;
+
+/// An alias for [`PoolOptions`][crate::pool::PoolOptions], specialized for Postgres.
+pub type PgPoolOptions = crate::pool::PoolOptions<Postgres>;
 
 /// An alias for [`Executor<'_, Database = Postgres>`][Executor].
 pub trait PgExecutor<'c>: Executor<'c, Database = Postgres> {}

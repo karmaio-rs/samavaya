@@ -1,6 +1,7 @@
 //! Exercises the core traits through an in-memory driver.
 
 mod mock;
+mod pool;
 
 use std::{future::Future, time::Duration};
 
@@ -11,7 +12,7 @@ use samavaya_db::{
 
 use mock::{MockConnection, MockRow, MockValue};
 
-fn run<F: Future>(future: F) -> F::Output {
+pub(crate) fn run<F: Future>(future: F) -> F::Output {
     karmaio::Runtime::new().expect("runtime").block_on(future)
 }
 

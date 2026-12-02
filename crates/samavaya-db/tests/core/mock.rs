@@ -3,7 +3,16 @@
 //! It records each statement it runs and answers `SELECT` with canned rows. Rows hold `Rc`, so
 //! nothing here is `Send`: compiling these tests proves the core traits do not require it.
 
-use std::{borrow::Cow, fmt, rc::Rc, str::FromStr};
+use std::{
+    borrow::Cow,
+    fmt,
+    rc::Rc,
+    str::FromStr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
 
 use karmaio::io::Stream;
 use samavaya_db::{
@@ -278,6 +287,33 @@ pub struct MockConnection {
     pub rows: Vec<(i64, &'static str)>,
     depth: usize,
     queued_rollbacks: usize,
+    /// A number unique to this connection within its options' [`MockStats`].
+    pub id: usize,
+    stats: Arc<MockStats>,
+}
+
+/// Counts what connections opened with one [`MockOptions`] did.
+#[derive(Debug, Default)]
+pub struct MockStats {
+    pub opened: AtomicUsize,
+    pub closed: AtomicUsize,
+    pub pings: AtomicUsize,
+    /// Makes every ping fail while set.
+    pub fail_pings: AtomicBool,
+}
+
+impl MockStats {
+    pub fn opened(&self) -> usize {
+        self.opened.load(Ordering::SeqCst)
+    }
+
+    pub fn closed(&self) -> usize {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    pub fn pings(&self) -> usize {
+        self.pings.load(Ordering::SeqCst)
+    }
 }
 
 impl MockConnection {
@@ -366,14 +402,20 @@ impl Connection for MockConnection {
     type Options = MockOptions;
 
     async fn close(self) -> Result<(), Error> {
+        self.stats.closed.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
     async fn close_hard(self) -> Result<(), Error> {
+        self.stats.closed.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
     async fn ping(&mut self) -> Result<(), Error> {
+        self.stats.pings.fetch_add(1, Ordering::SeqCst);
+        if self.stats.fail_pings.load(Ordering::SeqCst) {
+            return Err(Error::Protocol("ping failed".to_owned()));
+        }
         Ok(())
     }
 
@@ -448,8 +490,10 @@ impl TransactionManager for MockTransactionManager {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct MockOptions;
+#[derive(Debug, Clone, Default)]
+pub struct MockOptions {
+    pub stats: Arc<MockStats>,
+}
 
 impl FromStr for MockOptions {
     type Err = Error;
@@ -472,7 +516,7 @@ impl ConnectOptions for MockOptions {
 
     fn from_url(url: &url::Url) -> Result<Self, Error> {
         if url.scheme() == "mock" {
-            Ok(MockOptions)
+            Ok(MockOptions::default())
         } else {
             Err(Error::Configuration(
                 format!("unsupported scheme `{}`", url.scheme()).into(),
@@ -485,7 +529,12 @@ impl ConnectOptions for MockOptions {
     }
 
     async fn connect(&self) -> Result<MockConnection, Error> {
-        Ok(MockConnection::default())
+        let id = self.stats.opened.fetch_add(1, Ordering::SeqCst);
+        Ok(MockConnection {
+            id,
+            stats: self.stats.clone(),
+            ..MockConnection::default()
+        })
     }
 }
 

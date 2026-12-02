@@ -229,8 +229,10 @@ impl Connection for PgConnection {
         self.wait_until_ready().await
     }
 
+    // Also counts replies still owed to a dropped query, so a pool drains them before the
+    // connection is reused rather than on the next user's first query.
     fn should_flush(&self) -> bool {
-        self.inner.stream.needs_flush()
+        self.inner.stream.needs_flush() || self.inner.pending_ready_for_query_count > 0
     }
 }
 

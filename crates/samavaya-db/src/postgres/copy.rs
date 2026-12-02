@@ -7,6 +7,8 @@ use bytes::Bytes;
 use karmaio::buf::BufResult;
 use karmaio::io::{AsyncRead, Stream};
 
+use crate::pool::{Pool, PoolConnection};
+use crate::postgres::Postgres;
 use crate::postgres::connection::PgConnection;
 use crate::postgres::error::{Error, Result};
 use crate::postgres::message::{
@@ -57,6 +59,27 @@ impl PgConnection {
     /// <https://www.postgresql.org/docs/current/sql-copy.html>
     pub async fn copy_out_raw(&mut self, statement: &str) -> Result<impl Stream<Item = Result<Bytes>> + '_> {
         pg_begin_copy_out(self, statement).await
+    }
+}
+
+/// `COPY` directly on a pool, checking out one connection for the duration.
+impl Pool<Postgres> {
+    /// Issue a `COPY FROM STDIN` statement and begin streaming data to Postgres, on a connection
+    /// acquired from the pool.
+    ///
+    /// See [`PgConnection::copy_in_raw`]. The connection returns to the pool when the
+    /// [`PgCopyIn`] finishes or is dropped.
+    pub async fn copy_in_raw(&self, statement: &str) -> Result<PgCopyIn<PoolConnection<Postgres>>> {
+        PgCopyIn::begin(self.acquire().await?, statement).await
+    }
+
+    /// Issue a `COPY TO STDOUT` statement and begin streaming data from Postgres, on a connection
+    /// acquired from the pool.
+    ///
+    /// See [`PgConnection::copy_out_raw`]. The connection returns to the pool when the stream
+    /// ends or is dropped; a stream dropped part way is drained before the connection is reused.
+    pub async fn copy_out_raw(&self, statement: &str) -> Result<impl Stream<Item = Result<Bytes>> + 'static> {
+        pg_begin_copy_out(self.acquire().await?, statement).await
     }
 }
 

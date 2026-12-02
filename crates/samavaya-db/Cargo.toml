@@ -27,6 +27,7 @@ postgres = [
     "dep:etcetera",
     "dep:hashlink",
     "dep:hex",
+    "dep:hkdf",
     "dep:hmac",
     "dep:itoa",
     "dep:md-5",
@@ -78,6 +79,7 @@ base64 = { workspace = true, optional = true }
 bitflags = { workspace = true, optional = true }
 byteorder = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
+hkdf = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
 itoa = { workspace = true, optional = true }
 md-5 = { workspace = true, optional = true }

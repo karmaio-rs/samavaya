@@ -5,6 +5,7 @@
 #[macro_use]
 pub mod error;
 
+pub mod acquire;
 pub mod arguments;
 pub mod column;
 pub mod connection;
@@ -13,6 +14,7 @@ pub mod decode;
 pub mod encode;
 pub mod executor;
 pub mod from_row;
+pub mod pool;
 pub mod query;
 pub mod query_as;
 pub mod query_scalar;
@@ -29,7 +31,6 @@ mod stream;
 
 #[cfg(feature = "postgres")]
 mod io;
-#[cfg(feature = "postgres")]
 mod logger;
 #[cfg(feature = "postgres")]
 mod net;
@@ -50,6 +51,7 @@ pub mod mysql;
 #[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
 pub mod sqlite;
 
+pub use acquire::Acquire;
 pub use arguments::{Arguments, IntoArguments};
 pub use column::{Column, ColumnIndex, ColumnOrigin, TableColumn};
 pub use connection::{ConnectOptions, Connection, LogSettings};
@@ -60,6 +62,7 @@ pub use encode::Encode;
 pub use error::{Error, Result};
 pub use executor::{Execute, Executor};
 pub use from_row::FromRow;
+pub use pool::{Pool, PoolConnection, PoolOptions};
 pub use query::{query, query_with};
 pub use query_as::{query_as, query_as_with};
 pub use query_scalar::{query_scalar, query_scalar_with};

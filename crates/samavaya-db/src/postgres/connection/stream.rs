@@ -12,8 +12,10 @@ use crate::logger::{dynamic_enabled, dynamic_event};
 use crate::net::socket::Socket;
 use crate::net::transport::Transport;
 use crate::postgres::connection::tls::maybe_upgrade;
+use crate::postgres::listener::NotificationBuffer;
 use crate::postgres::message::{
-    BackendMessage, BackendMessageFormat, EncodeMessage, FrontendMessage, Notice, ParameterStatus, ReceivedMessage,
+    BackendMessage, BackendMessageFormat, EncodeMessage, FrontendMessage, Notice, Notification, ParameterStatus,
+    ReceivedMessage,
 };
 use crate::postgres::{PgConnectOptions, PgDatabaseError, PgSeverity};
 
@@ -34,6 +36,9 @@ pub struct PgStream {
     // TCP, Unix socket or TLS transport, framed into backend messages. Receives and flushes
     // resume after a dropped future, so a cancelled query's replies are drained on next use.
     inner: Socket<PgCodec>,
+
+    // notifications received while a listener's connection runs other queries, kept for it
+    pub(crate) notifications: Option<NotificationBuffer>,
 
     pub(crate) parameter_statuses: BTreeMap<String, String>,
 
@@ -63,6 +68,7 @@ impl PgStream {
 
         Ok(Self {
             inner: Socket::new(transport, PgCodec, MAX_BUFFER),
+            notifications: None,
             parameter_statuses: BTreeMap::default(),
             server_version_num: None,
         })
@@ -129,6 +135,11 @@ impl PgStream {
                 }
 
                 BackendMessageFormat::NotificationResponse => {
+                    if let Some(buffer) = &self.notifications {
+                        let notification: Notification = message.decode()?;
+                        buffer.borrow_mut().push_back(notification);
+                    }
+
                     // The server may send a notification at any time, e.g. to
                     // a connection that ran `LISTEN` itself, or behind a
                     // transaction-mode pooler that shares one that did.
