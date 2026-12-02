@@ -7,7 +7,11 @@
 //! what lets a connection drain the replies of a dropped query on its next use.
 
 pub(crate) mod socket;
+pub(crate) mod tls;
 pub(crate) mod transport;
+mod url_host;
+
+pub(crate) use url_host::UrlHost;
 
 #[cfg(test)]
 mod tests;

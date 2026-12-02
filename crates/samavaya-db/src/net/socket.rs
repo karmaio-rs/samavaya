@@ -1,16 +1,19 @@
 //! A framed protocol connection whose operations survive dropped futures.
 
-use std::{future::poll_fn, io, pin::Pin};
+use std::io;
 
-use bytes::Bytes;
+use bytes::BytesMut;
 use karmaio::io::{
-    Sink, StreamExt,
-    framed::{Decoder, Encoder, Framed, FramedReader, FramedWriter, RecvBuf, RecvLimits, SendLimits, SendQueue},
+    Sink, Stream,
+    framed::{Decoder, Encoder, Framed, FramedRead, FramedWrite},
 };
 #[cfg(feature = "tls")]
 use karmaio::tls::{TlsConnector, rustls::pki_types::ServerName};
 
 use super::transport::{ReadHalf, Transport, WriteHalf};
+
+/// Bytes read from the transport at a time.
+const READ_CAPACITY: usize = 8 * 1024;
 
 /// A protocol connection: decoded messages in, encoded bytes out.
 ///
@@ -20,61 +23,49 @@ use super::transport::{ReadHalf, Transport, WriteHalf};
 /// written twice, including over TLS, so a protocol layer can always drain a reply it stopped
 /// waiting for.
 ///
-/// Outbound messages are queued with [`write`](Self::write) and
-/// [`write_owned`](Self::write_owned), then sent by [`flush`](Self::flush).
+/// Outbound messages are encoded straight into [`write_buffer_mut`](Self::write_buffer_mut) and
+/// sent by [`flush`](Self::flush).
 pub(crate) struct Socket<D> {
-    framed: Framed<ReadHalf, WriteHalf, D, Outbound>,
-}
-
-/// The components of a settled [`Socket`].
-#[cfg(feature = "tls")]
-pub(crate) struct SocketParts<D> {
-    /// The connection.
-    pub(crate) transport: Transport,
-    /// Received bytes not yet decoded.
-    pub(crate) buf: RecvBuf,
-    /// The decoder.
-    pub(crate) decoder: D,
-    /// The send queue, which holds no unsent output.
-    pub(crate) queue: SendQueue<Bytes>,
+    framed: Framed<ReadHalf, WriteHalf, D, Raw>,
+    #[cfg(feature = "tls")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by `upgrade_tls`, which MySQL uses"))]
+    max_buffer: usize,
 }
 
 impl<D> Socket<D> {
-    /// Frames `transport` with `decoder`, retaining at most `limits.max_retained` undecoded bytes.
+    /// Frames `transport` with `decoder`, retaining at most `max_buffer` undecoded bytes.
     ///
-    /// # Errors
-    ///
-    /// Returns an error if `limits` are invalid.
-    pub(crate) fn new(transport: Transport, decoder: D, limits: RecvLimits) -> io::Result<Self> {
-        let queue = SendQueue::new(SendLimits::default())?;
-        Ok(Self::from_parts(transport, decoder, RecvBuf::new(limits)?, queue))
-    }
-
-    /// Rebuilds a socket from a transport and previously settled buffers.
-    pub(crate) fn from_parts(transport: Transport, decoder: D, buf: RecvBuf, queue: SendQueue<Bytes>) -> Self {
+    /// `max_buffer` must exceed the largest message the protocol can send, or receiving that
+    /// message fails with `InvalidData`.
+    pub(crate) fn new(transport: Transport, decoder: D, max_buffer: usize) -> Self {
         let (read, write) = karmaio::io::IntoOwnedSplit::into_split(transport);
-        let reader = FramedReader::with_buf(read, decoder, buf);
-        let writer = FramedWriter::with_queue(write, Outbound, queue);
+        let mut reader = FramedRead::with_capacity(read, decoder, READ_CAPACITY);
+        reader.set_max_buffer_size(max_buffer);
+
         Self {
-            framed: Framed::from_halves(reader, writer),
+            framed: Framed::from_halves(reader, FramedWrite::new(write, Raw)),
+            #[cfg(feature = "tls")]
+            max_buffer,
         }
     }
 
-    /// Queues a copy of `bytes`. Small messages are coalesced into one write.
+    /// Returns the bytes queued for the next [`flush`](Self::flush).
     #[inline]
-    pub(crate) fn write(&mut self, bytes: &[u8]) {
-        self.queue(Out::Copy(bytes));
+    pub(crate) fn write_buffer(&self) -> &BytesMut {
+        self.framed.write_half().write_buffer()
     }
 
-    /// Queues `bytes` without copying, for large payloads.
+    /// Returns the bytes queued for the next [`flush`](Self::flush), to encode messages into.
     #[inline]
-    pub(crate) fn write_owned(&mut self, bytes: Bytes) {
-        self.queue(Out::Owned(bytes));
+    pub(crate) fn write_buffer_mut(&mut self) -> &mut BytesMut {
+        self.framed.write_half_mut().write_buffer_mut()
     }
 
-    fn queue(&mut self, out: Out<'_>) {
-        // `Outbound::encode` never fails; it only appends to the queue.
-        let _ = self.framed.enqueue(out);
+    /// Returns `true` if queued output has not been fully written, including output whose
+    /// [`flush`](Self::flush) was dropped part way.
+    #[inline]
+    pub(crate) fn needs_flush(&self) -> bool {
+        !self.write_buffer().is_empty() || self.framed.write_half().is_writing()
     }
 
     /// Writes all queued output and flushes the transport.
@@ -85,7 +76,7 @@ impl<D> Socket<D> {
     ///
     /// Returns the transport's write error.
     pub(crate) async fn flush(&mut self) -> io::Result<()> {
-        poll_fn(|cx| Sink::<Out<'static>>::poll_flush(Pin::new(&mut self.framed), cx)).await
+        Sink::<&[u8]>::flush(self.framed.write_half_mut()).await
     }
 
     /// Flushes queued output, then shuts down the write direction. Over TLS this sends
@@ -94,39 +85,8 @@ impl<D> Socket<D> {
     /// # Errors
     ///
     /// Returns the transport's write or shutdown error.
-    pub(crate) async fn close(mut self) -> io::Result<()> {
-        poll_fn(|cx| Sink::<Out<'static>>::poll_close(Pin::new(&mut self.framed), cx)).await
-    }
-
-    /// Decomposes the socket while neither direction has an operation in flight.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a read is in flight, if output is still queued, or if the transport
-    /// halves cannot be rejoined. The socket is dropped in that case.
-    #[cfg(feature = "tls")]
-    pub(crate) fn try_into_parts(self) -> io::Result<SocketParts<D>> {
-        if self.framed.writer().has_pending_output() || self.framed.writer().is_writing() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the socket has unsent output",
-            ));
-        }
-
-        let (reader, writer) = self.framed.split();
-        let reader = reader
-            .try_into_parts()
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the socket has a read in flight"))?;
-        let writer = writer
-            .try_into_parts()
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the socket has a write in flight"))?;
-
-        Ok(SocketParts {
-            transport: Transport::reunite(reader.io, writer.io)?,
-            buf: reader.buf,
-            decoder: reader.decoder,
-            queue: writer.queue,
-        })
+    pub(crate) async fn close(&mut self) -> io::Result<()> {
+        Sink::<&[u8]>::close(self.framed.write_half_mut()).await
     }
 
     /// Flushes queued output, then performs a TLS handshake over the connection.
@@ -140,23 +100,39 @@ impl<D> Socket<D> {
     /// Returns an error if the flush fails, a read is in flight, plaintext bytes were received
     /// but not decoded, the transport is not plain TCP, or the handshake fails.
     #[cfg(feature = "tls")]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "MySQL, ported next, upgrades to TLS part way through its handshake"
+        )
+    )]
     pub(crate) async fn upgrade_tls(
         mut self,
         connector: &TlsConnector,
         server_name: ServerName<'static>,
     ) -> io::Result<Self> {
         self.flush().await?;
-        let parts = self.try_into_parts()?;
 
-        if !parts.buf.is_empty() {
+        let max_buffer = self.max_buffer;
+        let (reader, writer) = self.framed.split();
+        let reader = reader
+            .try_into_parts()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the socket has a read in flight"))?;
+        let writer = writer
+            .try_into_parts()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the socket has a write in flight"))?;
+
+        if !reader.read_buf.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "the server sent unencrypted data before the TLS handshake",
             ));
         }
 
-        let transport = parts.transport.upgrade_tls(connector, server_name).await?;
-        Ok(Self::from_parts(transport, parts.decoder, parts.buf, parts.queue))
+        let transport = Transport::reunite(reader.io, writer.io)?;
+        let transport = transport.upgrade_tls(connector, server_name).await?;
+        Ok(Self::new(transport, reader.decoder, max_buffer))
     }
 }
 
@@ -170,32 +146,23 @@ impl<D: Decoder> Socket<D> {
     ///
     /// Returns the decoder's error, or `UnexpectedEof` if the server closed the connection.
     pub(crate) async fn recv(&mut self) -> Result<D::Item, D::Error> {
-        match self.framed.next().await {
+        match self.framed.read_half_mut().next().await {
             Some(item) => item,
             None => Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the server closed the connection").into()),
         }
     }
 }
 
-/// The socket's encoder: copies borrowed bytes and queues owned buffers.
-struct Outbound;
+/// The socket's encoder. Messages are encoded into the write buffer directly, so it only
+/// gives the writer an item type to flush with.
+struct Raw;
 
-/// One piece of outbound data.
-enum Out<'a> {
-    Copy(&'a [u8]),
-    Owned(Bytes),
-}
-
-impl<'a> Encoder<Out<'a>, Bytes> for Outbound {
-    // Encoding cannot fail. karmaio requires the error type to absorb transport errors.
+impl<'a> Encoder<&'a [u8]> for Raw {
     type Error = io::Error;
 
     #[inline]
-    fn encode(&mut self, out: Out<'a>, dst: &mut SendQueue<Bytes>) -> io::Result<()> {
-        match out {
-            Out::Copy(bytes) => dst.extend_from_slice(bytes),
-            Out::Owned(bytes) => dst.push(bytes),
-        }
+    fn encode(&mut self, bytes: &'a [u8], dst: &mut BytesMut) -> io::Result<()> {
+        dst.extend_from_slice(bytes);
         Ok(())
     }
 }

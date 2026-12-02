@@ -11,8 +11,42 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/karmaio-rs/samavaya"
 
 [workspace.dependencies]
+atoi = "2"
+base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
+bigdecimal = "0.4"
+bit-vec = "0.8"
+bitflags = { version = "2.4", default-features = false }
+byteorder = { version = "1.4.3", default-features = false, features = ["std"] }
 bytes = "1"
+chrono = { version = "0.4.34", default-features = false, features = ["std", "clock"] }
+either = "1"
+etcetera = "0.11"
+hashlink = "0.11"
+hex = "0.4.3"
+hmac = { version = "0.13", default-features = false }
+ipnet = "2.3"
+ipnetwork = "0.21.1"
+itoa = "1.0.5"
 karmaio = { version = "0.1.1", default-features = false }
+mac_address = "1.1.5"
+md-5 = { version = "0.11", default-features = false }
+memchr = { version = "2.5", default-features = false }
+num-bigint = "0.4.3"
+percent-encoding = "2.3"
+rand = { version = "0.10.1", default-features = false, features = ["thread_rng"] }
+rust_decimal = { version = "1.36", default-features = false, features = ["std"] }
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = { version = "1.0.142", features = ["raw_value"] }
+sha2 = { version = "0.11", default-features = false }
+smallvec = "1.13.1"
+stringprep = "0.1.2"
+thiserror = "2"
+time = { version = "0.3.48", features = ["formatting", "parsing", "macros"] }
+tracing = { version = "0.1.37", default-features = false, features = ["std"] }
+url = "2"
+uuid = "1.12.1"
+webpki-roots = "1"
+whoami = { version = "2.0.2", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 # `unsafe` is only permitted in the SQLite FFI code, behind a scoped `#[allow(unsafe_code)]`.

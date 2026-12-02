@@ -8,7 +8,7 @@ license.workspace = true
 
 version.workspace = true
 
-include = ["/LICENSE-APACHE", "/LICENSE-MIT", "/README.md", "/src/**/*"]
+include = ["/LICENSE-APACHE", "/LICENSE-MIT", "/NOTICE", "/README.md", "/src/**/*"]
 
 categories = ["database", "asynchronous"]
 keywords = ["database", "postgres", "mysql", "sqlite", "karmaio"]
@@ -18,19 +18,102 @@ edition.workspace = true
 
 [features]
 default = []
-postgres = ["dep:bytes", "dep:karmaio"]
-mysql = ["dep:bytes", "dep:karmaio"]
+postgres = [
+    "dep:atoi",
+    "dep:base64",
+    "dep:bitflags",
+    "dep:byteorder",
+    "dep:bytes",
+    "dep:etcetera",
+    "dep:hashlink",
+    "dep:hex",
+    "dep:hmac",
+    "dep:itoa",
+    "dep:md-5",
+    "dep:memchr",
+    "dep:percent-encoding",
+    "dep:rand",
+    "dep:sha2",
+    "dep:smallvec",
+    "dep:stringprep",
+    "dep:whoami",
+    "karmaio/bytes",
+    "karmaio/net",
+]
+# Enabled as the MySQL and SQLite drivers are ported.
+mysql = []
 sqlite = []
-# TLS for the network backends. Callers supply a configured Rustls client config,
-# so no cryptographic provider is selected here.
-tls = ["karmaio?/tls-rustls"]
+# TLS for the network backends. No cryptographic provider is selected here: connections use
+# Rustls's process-wide default provider, or a client config supplied by the caller.
+tls = ["karmaio/tls-rustls", "dep:webpki-roots"]
+
+# Type integrations.
+bigdecimal = ["dep:bigdecimal", "dep:num-bigint"]
+bit-vec = ["dep:bit-vec"]
+chrono = ["dep:chrono"]
+ipnet = ["dep:ipnet"]
+ipnetwork = ["dep:ipnetwork"]
+json = ["dep:serde", "dep:serde_json"]
+mac_address = ["dep:mac_address"]
+rust_decimal = ["dep:rust_decimal", "rust_decimal/maths"]
+time = ["dep:time"]
+uuid = ["dep:uuid"]
 
 [dependencies]
+either = { workspace = true }
+karmaio = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+# Network backends
 bytes = { workspace = true, optional = true }
-karmaio = { workspace = true, optional = true, features = ["bytes", "net"] }
+hashlink = { workspace = true, optional = true }
+memchr = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
+
+# Postgres
+atoi = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+bitflags = { workspace = true, optional = true }
+byteorder = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }
+itoa = { workspace = true, optional = true }
+md-5 = { workspace = true, optional = true }
+percent-encoding = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+smallvec = { workspace = true, optional = true }
+stringprep = { workspace = true, optional = true }
+whoami = { workspace = true, optional = true }
+
+# Type integrations
+bigdecimal = { workspace = true, optional = true }
+bit-vec = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+ipnet = { workspace = true, optional = true }
+ipnetwork = { workspace = true, optional = true }
+mac_address = { workspace = true, optional = true }
+num-bigint = { workspace = true, optional = true }
+rust_decimal = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+time = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+etcetera = { workspace = true, optional = true }
 
 [dev-dependencies]
 karmaio = { workspace = true, features = ["tls-ring"] }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[[test]]
+name = "postgres"
+path = "tests/postgres/main.rs"
+required-features = ["postgres"]
 
 [lints]
 workspace = true

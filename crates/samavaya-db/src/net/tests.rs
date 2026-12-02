@@ -6,13 +6,9 @@
 
 use std::{future::Future, io, net::SocketAddr, time::Duration};
 
-use bytes::Bytes;
 use karmaio::{
     buf::BufResult,
-    io::{
-        AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
-        framed::{LengthDelimited, RecvLimits},
-    },
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, framed::LengthDelimitedCodec},
     net::tcp::TcpListener,
     runtime::spawn_local,
     time::{sleep, timeout},
@@ -31,7 +27,7 @@ fn run<F: Future>(future: F) -> F::Output {
     karmaio::Runtime::new().expect("runtime").block_on(future)
 }
 
-/// Frames `payload` with the 4-byte big-endian length prefix `LengthDelimited` expects.
+/// Frames `payload` with the 4-byte big-endian length prefix `LengthDelimitedCodec` expects.
 fn frame(payload: &[u8]) -> Vec<u8> {
     let len = u32::try_from(payload.len()).expect("payload fits a u32 length");
     let mut frame = len.to_be_bytes().to_vec();
@@ -50,8 +46,8 @@ fn listen() -> (TcpListener, SocketAddr) {
     (listener, addr)
 }
 
-fn socket(transport: Transport) -> Socket<LengthDelimited> {
-    Socket::new(transport, LengthDelimited::new(), RecvLimits::default()).expect("socket")
+fn socket(transport: Transport) -> Socket<LengthDelimitedCodec> {
+    Socket::new(transport, LengthDelimitedCodec::new(), 1024 * 1024)
 }
 
 async fn send<S: AsyncWrite>(stream: &mut S, bytes: Vec<u8>) {
@@ -83,7 +79,7 @@ async fn send_split_frame<S: AsyncWrite>(stream: &mut S) {
 }
 
 /// Drops a `recv` while half a frame has arrived, then receives both frames intact and in order.
-async fn assert_recv_resumes(socket: &mut Socket<LengthDelimited>) {
+async fn assert_recv_resumes(socket: &mut Socket<LengthDelimitedCodec>) {
     let stalled = timeout(STALL, socket.recv()).await;
     assert!(stalled.is_err(), "recv completed before the rest of the frame was sent");
 
@@ -102,8 +98,8 @@ async fn recv_large_frame<S: AsyncRead + AsyncWrite>(stream: &mut S) {
 }
 
 /// Drops a `flush` while the large frame is partly written, then finishes it.
-async fn assert_flush_resumes(mut socket: Socket<LengthDelimited>) {
-    socket.write_owned(Bytes::from(frame(&pattern(LARGE))));
+async fn assert_flush_resumes(mut socket: Socket<LengthDelimitedCodec>) {
+    socket.write_buffer_mut().extend_from_slice(&frame(&pattern(LARGE)));
 
     let stalled = timeout(STALL, socket.flush()).await;
     assert!(
@@ -161,9 +157,9 @@ fn flush_sends_every_queued_message_in_order() {
 
         let transport = Transport::connect_tcp("127.0.0.1", addr.port()).await.expect("connect");
         let mut socket = socket(transport);
-        socket.write(&frame(b"one"));
-        socket.write_owned(Bytes::from(frame(b"two")));
-        socket.write(&frame(b"three"));
+        socket.write_buffer_mut().extend_from_slice(&frame(b"one"));
+        socket.write_buffer_mut().extend_from_slice(&frame(b"two"));
+        socket.write_buffer_mut().extend_from_slice(&frame(b"three"));
         socket.close().await.expect("close");
         server.await.expect("server");
     });
@@ -313,7 +309,7 @@ mod tls {
         acceptor().accept(stream).await.expect("server handshake")
     }
 
-    async fn connect_tls(addr: SocketAddr) -> Socket<LengthDelimited> {
+    async fn connect_tls(addr: SocketAddr) -> Socket<LengthDelimitedCodec> {
         let transport = Transport::connect_tcp("127.0.0.1", addr.port()).await.expect("connect");
         let transport = transport
             .upgrade_tls(&connector(), localhost())
@@ -368,11 +364,11 @@ mod tls {
             let transport = Transport::connect_tcp("127.0.0.1", addr.port()).await.expect("connect");
             let mut socket = socket(transport);
             assert_eq!(socket.recv().await.expect("negotiation"), "tls?");
-            socket.write(&frame(b"yes"));
+            socket.write_buffer_mut().extend_from_slice(&frame(b"yes"));
 
             let mut socket = socket.upgrade_tls(&connector(), localhost()).await.expect("upgrade");
             assert_eq!(socket.recv().await.expect("secure frame"), "secure");
-            socket.write(&frame(b"ack"));
+            socket.write_buffer_mut().extend_from_slice(&frame(b"ack"));
             socket.flush().await.expect("flush");
             server.await.expect("server");
         });

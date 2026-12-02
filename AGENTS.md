@@ -34,7 +34,8 @@ All crates are released together at the same version. `samavaya` depends on `sam
 This is a multi-package cargo workspace. The standard cargo commands work.
 
 - Format: `cargo fmt --all`
-- Lint every backend combination: `cargo hack --feature-powerset clippy --all-targets -- -D warnings`
+- Lint every backend combination, with the type integrations grouped: `cargo hack --feature-powerset --group-features json,chrono,time,uuid,rust_decimal,bigdecimal,ipnet,ipnetwork,mac_address,bit-vec clippy --all-targets -- -D warnings`
+- Lint each type integration with Postgres: `cargo hack --each-feature --features postgres clippy --all-targets -- -D warnings`
 - Test: `cargo test --workspace --all-features`
 
 Like kavi, the workspace patches `karmaio` to a sibling checkout at `../karmaio/karmaio` (`[patch.crates-io]`), so samavaya can track unreleased karmaio changes. Cargo shows that checkout's own compiler warnings; only diagnostics under `crates/` are samavaya's.
@@ -43,7 +44,8 @@ Like kavi, the workspace patches `karmaio` to a sibling checkout at `../karmaio/
 
 Integration tests read connection URLs from environment variables and skip a backend whose variable is unset:
 
-- `SAMAVAYA_POSTGRES_URL`, for example `postgres://postgres:postgres@localhost:5432/samavaya`
+- `SAMAVAYA_POSTGRES_URL`, for example `postgres://postgres:postgres@localhost:5432/samavaya`. The TLS tests run only when the server has TLS enabled; they verify it against `tests/fixtures/tls`, so give the server `localhost.der` and `localhost-key.der` (as PEM) for its certificate.
+- `SAMAVAYA_POSTGRES_SOCKET`, the directory of the server's Unix socket, to test Unix socket connections
 - `SAMAVAYA_MYSQL_URL`, for example `mysql://root:root@localhost:3306/samavaya`
 
 SQLite tests need no server.

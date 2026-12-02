@@ -72,6 +72,47 @@ impl Transport {
         Ok(Self::Unix(UnixStream::connect(path).await?))
     }
 
+    /// Writes `request`, then reads the server's one-byte reply.
+    ///
+    /// This is for plaintext negotiation before a protocol is framed, such as Postgres's
+    /// `SSLRequest`. Exactly one byte is read, so nothing the server sends after it is consumed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error, or `UnexpectedEof` if the server closed the connection.
+    #[cfg(feature = "postgres")]
+    pub(crate) async fn negotiate(&mut self, request: &[u8]) -> io::Result<u8> {
+        use karmaio::io::AsyncWriteExt;
+
+        let reply = match self {
+            Self::Tcp(stream) => {
+                stream.write_all(request.to_vec()).await.0?;
+                stream.read(Vec::with_capacity(1)).await
+            }
+            #[cfg(unix)]
+            Self::Unix(stream) => {
+                stream.write_all(request.to_vec()).await.0?;
+                stream.read(Vec::with_capacity(1)).await
+            }
+            #[cfg(feature = "tls")]
+            Self::Tls(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "plaintext negotiation over an established TLS connection",
+                ));
+            }
+        };
+
+        let BufResult(result, buf) = reply;
+        match (result?, buf.first()) {
+            (1, Some(&byte)) => Ok(byte),
+            _ => Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the server closed the connection during negotiation",
+            )),
+        }
+    }
+
     /// Performs a TLS handshake over this transport.
     ///
     /// # Errors
@@ -104,6 +145,10 @@ impl Transport {
     /// Returns an error if the halves come from different transports, or if an operation still
     /// owns one of them.
     #[cfg(feature = "tls")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by `Socket::upgrade_tls`, which MySQL uses")
+    )]
     pub(crate) fn reunite(read: ReadHalf, write: WriteHalf) -> io::Result<Self> {
         use karmaio::io::ReuniteOwned;
 

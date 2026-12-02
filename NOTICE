@@ -1,0 +1,11 @@
+samavaya
+Copyright 2026 Tarak Sharma
+
+This product includes software ported from SQLx (https://github.com/launchbadge/sqlx),
+licensed under either the Apache License, Version 2.0 or the MIT License, at your option.
+
+    Copyright (C) SQLx Contributors
+    Portions of this work Copyright (C) LaunchBadge, LLC
+
+Ported from SQLx v0.9.1, commit 30f4eae0793ecaafbf6808623c84ff57e8001222.
+Every file derived from SQLx starts with a `// Ported from SQLx: <path>` header naming its origin.
