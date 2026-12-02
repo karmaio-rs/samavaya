@@ -2,7 +2,7 @@
 
 PostgreSQL, MySQL and SQLite drivers for the [karmaio](https://github.com/karmaio-rs/karmaio) completion-based runtime.
 
-> **Status:** pre-alpha. The drivers are being ported from [SQLx](https://github.com/launchbadge/sqlx). The PostgreSQL driver and connection pools work; MySQL and SQLite are next.
+> **Status:** pre-alpha. The drivers are being ported from [SQLx](https://github.com/launchbadge/sqlx). The PostgreSQL and MySQL/MariaDB drivers and connection pools work; SQLite is next.
 
 `samavaya-db` is the driver layer of [samavaya](https://github.com/karmaio-rs/samavaya), the database toolkit and ORM for the karmaio ecosystem. It can be used on its own for raw SQL without the ORM.
 
@@ -37,11 +37,12 @@ No features are enabled by default.
 | Feature    | Enables                   |
 |------------|---------------------------|
 | `postgres` | PostgreSQL driver         |
-| `mysql`    | MySQL and MariaDB driver (not yet ported) |
+| `mysql`    | MySQL and MariaDB driver  |
+| `mysql-rsa` | RSA password encryption for MySQL's `caching_sha2_password` and `sha256_password` over plaintext connections. Not needed over TLS or Unix sockets. |
 | `sqlite`   | SQLite driver (not yet ported) |
 | `tls`      | TLS for the network drivers, with Rustls. No crypto provider is selected: install a process-wide default provider, or pass your own client configuration. |
 
-Type integrations, each mapping a crate's types to SQL types: `json` (`serde_json`), `chrono`, `time`, `uuid`, `rust_decimal`, `bigdecimal`, `ipnet`, `ipnetwork`, `mac_address` and `bit-vec`.
+Type integrations, each mapping a crate's types to SQL types: `json` (`serde_json`), `chrono`, `time`, `uuid`, `rust_decimal`, `bigdecimal`, `ipnet`, `ipnetwork`, `mac_address` and `bit-vec`. Postgres supports all of them; MySQL supports `json`, `chrono`, `time`, `uuid`, `rust_decimal` and `bigdecimal`.
 
 ## Logging
 

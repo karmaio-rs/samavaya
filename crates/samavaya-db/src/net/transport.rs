@@ -146,8 +146,11 @@ impl Transport {
     /// owns one of them.
     #[cfg(feature = "tls")]
     #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by `Socket::upgrade_tls`, which MySQL uses")
+        not(any(test, feature = "mysql")),
+        expect(
+            dead_code,
+            reason = "used by MySQL, which upgrades to TLS part way through its handshake"
+        )
     )]
     pub(crate) fn reunite(read: ReadHalf, write: WriteHalf) -> io::Result<Self> {
         use karmaio::io::ReuniteOwned;

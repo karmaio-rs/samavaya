@@ -187,7 +187,7 @@ where
 }
 
 /// Implements `Encode` for a type by encoding it as `$forward_to`, which it borrows as.
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 macro_rules! forward_encode_impl {
     ($for_type:ty, $forward_to:ty, $db:ident) => {
         impl $crate::encode::Encode<$db> for $for_type {
@@ -201,5 +201,5 @@ macro_rules! forward_encode_impl {
     };
 }
 
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 pub(crate) use forward_encode_impl;

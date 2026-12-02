@@ -22,6 +22,7 @@ impl UStr {
     }
 
     /// Apply [str::strip_prefix], without copying if possible.
+    #[cfg_attr(not(feature = "postgres"), expect(dead_code, reason = "used by the Postgres driver"))]
     pub(crate) fn strip_prefix(this: &Self, prefix: &str) -> Option<Self> {
         match this {
             UStr::Static(s) => s.strip_prefix(prefix).map(Self::Static),

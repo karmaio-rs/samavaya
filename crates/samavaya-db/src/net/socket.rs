@@ -28,7 +28,10 @@ const READ_CAPACITY: usize = 8 * 1024;
 pub(crate) struct Socket<D> {
     framed: Framed<ReadHalf, WriteHalf, D, Raw>,
     #[cfg(feature = "tls")]
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by `upgrade_tls`, which MySQL uses"))]
+    #[cfg_attr(
+        not(any(test, feature = "mysql")),
+        expect(dead_code, reason = "read by `upgrade_tls`, which MySQL uses")
+    )]
     max_buffer: usize,
 }
 
@@ -101,10 +104,10 @@ impl<D> Socket<D> {
     /// but not decoded, the transport is not plain TCP, or the handshake fails.
     #[cfg(feature = "tls")]
     #[cfg_attr(
-        not(test),
+        not(any(test, feature = "mysql")),
         expect(
             dead_code,
-            reason = "MySQL, ported next, upgrades to TLS part way through its handshake"
+            reason = "used by MySQL, which upgrades to TLS part way through its handshake"
         )
     )]
     pub(crate) async fn upgrade_tls(

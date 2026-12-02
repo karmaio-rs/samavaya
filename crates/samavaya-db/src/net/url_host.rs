@@ -20,6 +20,15 @@ enum Brackets {
 }
 
 impl UrlHost {
+    /// Returns `localhost`.
+    #[cfg(feature = "mysql")]
+    pub(crate) fn localhost() -> Self {
+        Self {
+            original: "localhost".into(),
+            brackets: Brackets::None,
+        }
+    }
+
     fn check_brackets(&mut self) {
         if self.original.starts_with('[') && self.original.ends_with(']') {
             self.brackets = Brackets::Included;

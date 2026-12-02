@@ -18,14 +18,14 @@ pub(crate) trait BufExt: Buf {
     fn get_bytes_nul(&mut self) -> Result<Bytes, Error>;
 
     /// Reads a byte sequence of the exact length.
-    #[expect(dead_code, reason = "used by the MySQL protocol, ported next")]
+    #[cfg_attr(not(feature = "mysql"), expect(dead_code, reason = "used by the MySQL protocol"))]
     fn get_bytes(&mut self, len: usize) -> Bytes;
 
     /// Reads a nul-terminated string.
     fn get_str_nul(&mut self) -> Result<String, Error>;
 
     /// Reads a string of the exact length.
-    #[expect(dead_code, reason = "used by the MySQL protocol, ported next")]
+    #[cfg_attr(not(feature = "mysql"), expect(dead_code, reason = "used by the MySQL protocol"))]
     fn get_str(&mut self, len: usize) -> Result<String, Error>;
 }
 
@@ -89,6 +89,10 @@ impl BufMutExt for BytesMut {
 /// A value that can be encoded as a protocol message.
 pub(crate) trait ProtocolEncode<Context = ()> {
     /// Encodes `self` into `buf` with no context.
+    #[cfg_attr(
+        not(feature = "postgres"),
+        expect(dead_code, reason = "used by the Postgres protocol")
+    )]
     fn encode(&self, buf: &mut BytesMut) -> Result<(), Error>
     where
         Self: ProtocolEncode<()>,
@@ -113,6 +117,10 @@ where
     Self: Sized,
 {
     /// Decodes a value from `buf` with no context.
+    #[cfg_attr(
+        not(feature = "postgres"),
+        allow(dead_code, reason = "used by Postgres, and by MySQL only in some builds")
+    )]
     fn decode(buf: Bytes) -> Result<Self, Error>
     where
         Self: ProtocolDecode<'de, ()>,

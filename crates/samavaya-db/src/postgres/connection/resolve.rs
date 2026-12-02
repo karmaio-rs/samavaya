@@ -618,7 +618,7 @@ impl TryFrom<i8> for TypType {
 
 impl<'r> Decode<'r, Postgres> for TypType {
     fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
-        Ok(i8::decode(value)?.try_into()?)
+        Ok(<i8 as Decode<Postgres>>::decode(value)?.try_into()?)
     }
 }
 
@@ -680,7 +680,7 @@ impl TryFrom<i8> for TypCategory {
 
 impl<'r> Decode<'r, Postgres> for TypCategory {
     fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
-        Ok(i8::decode(value)?.try_into()?)
+        Ok(<i8 as Decode<Postgres>>::decode(value)?.try_into()?)
     }
 }
 

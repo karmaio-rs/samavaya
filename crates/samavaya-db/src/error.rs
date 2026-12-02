@@ -129,7 +129,7 @@ impl StdError for Box<dyn DatabaseError> {}
 impl Error {
     /// Builds a [`Error::Protocol`] from any displayable value.
     #[cfg_attr(
-        not(feature = "postgres"),
+        not(any(feature = "postgres", feature = "mysql")),
         expect(dead_code, reason = "only drivers report protocol errors")
     )]
     pub(crate) fn protocol(err: impl Display) -> Self {
@@ -138,7 +138,7 @@ impl Error {
 
     /// Builds a [`Error::Configuration`] from an error.
     #[cfg_attr(
-        not(feature = "postgres"),
+        not(any(feature = "postgres", feature = "mysql")),
         expect(dead_code, reason = "only drivers report configuration errors")
     )]
     pub(crate) fn config(err: impl StdError + Send + Sync + 'static) -> Self {
@@ -146,7 +146,7 @@ impl Error {
     }
 
     /// Builds a [`Error::Tls`] from an error.
-    #[cfg(all(feature = "tls", feature = "postgres"))]
+    #[cfg(all(feature = "tls", any(feature = "postgres", feature = "mysql")))]
     pub(crate) fn tls(err: impl Into<BoxDynError>) -> Self {
         Error::Tls(err.into())
     }
@@ -313,7 +313,7 @@ where
 }
 
 /// Builds an [`Error::Protocol`] from format arguments, noting where it was raised.
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 macro_rules! err_protocol {
     ($($fmt_args:tt)*) => {
         $crate::error::Error::Protocol(

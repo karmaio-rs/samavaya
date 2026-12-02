@@ -2,10 +2,10 @@
 
 //! Logging of executed statements through `tracing`, under the `samavaya::query` target.
 
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 use std::time::Instant;
 
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 use crate::{connection::LogSettings, sql_str::SqlStr};
 
 // `tracing` does not support dynamic levels: https://github.com/tokio-rs/tracing/issues/372
@@ -40,7 +40,7 @@ macro_rules! dynamic_event {
 pub(crate) use {dynamic_enabled, dynamic_event};
 
 /// Logs a statement's summary, row counts and duration when it is dropped.
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 pub(crate) struct QueryLogger {
     sql: SqlStr,
     rows_returned: u64,
@@ -49,7 +49,7 @@ pub(crate) struct QueryLogger {
     settings: LogSettings,
 }
 
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 impl QueryLogger {
     pub(crate) fn new(sql: SqlStr, settings: LogSettings) -> Self {
         Self {
@@ -131,7 +131,7 @@ impl QueryLogger {
     }
 }
 
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 impl Drop for QueryLogger {
     fn drop(&mut self) {
         self.finish();
@@ -139,7 +139,7 @@ impl Drop for QueryLogger {
 }
 
 /// Returns the first four words of `sql`.
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 pub(crate) fn parse_query_summary(sql: &str) -> String {
     sql.split_whitespace().take(4).collect::<Vec<&str>>().join(" ")
 }

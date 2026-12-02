@@ -26,6 +26,7 @@ impl<T> StatementCache<T> {
     }
 
     /// Removes statement by key, returning removed statement if removed
+    #[cfg_attr(not(feature = "postgres"), expect(dead_code, reason = "used by the Postgres driver"))]
     pub(crate) fn remove(&mut self, k: &str) -> Option<T> {
         self.inner.remove(k)
     }

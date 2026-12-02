@@ -79,6 +79,10 @@ impl PgNumericSign {
 
 impl PgNumeric {
     /// Equivalent value of `0::numeric`.
+    #[cfg_attr(
+        not(feature = "rust_decimal"),
+        allow(dead_code, reason = "used by the rust_decimal integration")
+    )]
     pub const ZERO: Self = PgNumeric::Number {
         sign: PgNumericSign::Positive,
         digits: vec![],
@@ -90,6 +94,10 @@ impl PgNumeric {
         (0..10_000).contains(&digit)
     }
 
+    #[cfg_attr(
+        not(feature = "bigdecimal"),
+        allow(dead_code, reason = "used by the bigdecimal integration")
+    )]
     pub(crate) fn size_hint(decimal_digits: u64) -> usize {
         let mut size_hint = Saturating(decimal_digits);
 

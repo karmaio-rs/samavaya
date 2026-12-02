@@ -46,7 +46,8 @@ Integration tests read connection URLs from environment variables and skip a bac
 
 - `SAMAVAYA_POSTGRES_URL`, for example `postgres://postgres:postgres@localhost:5432/samavaya`. The TLS tests run only when the server has TLS enabled; they verify it against `tests/fixtures/tls`, so give the server `localhost.der` and `localhost-key.der` (as PEM) for its certificate.
 - `SAMAVAYA_POSTGRES_SOCKET`, the directory of the server's Unix socket, to test Unix socket connections
-- `SAMAVAYA_MYSQL_URL`, for example `mysql://root:root@localhost:3306/samavaya`
+- `SAMAVAYA_MYSQL_URL`, for example `mysql://root:root@localhost:3306/samavaya`. The user needs to create users and grant them privileges (`WITH GRANT OPTION`), for the authentication tests. MySQL 8.4+ needs `--mysql-native-password=ON` to test `mysql_native_password`; that test is skipped otherwise.
+- `SAMAVAYA_MYSQL_SOCKET`, the path of the server's Unix socket, to test Unix socket connections
 
 SQLite tests need no server.
 

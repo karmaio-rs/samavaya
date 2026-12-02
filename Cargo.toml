@@ -19,6 +19,7 @@ bitflags = { version = "2.4", default-features = false }
 byteorder = { version = "1.4.3", default-features = false, features = ["std"] }
 bytes = "1"
 chrono = { version = "0.4.34", default-features = false, features = ["std", "clock"] }
+curve25519-dalek = "4"
 either = "1"
 etcetera = "0.11"
 hashlink = "0.11"
@@ -35,9 +36,11 @@ memchr = { version = "2.5", default-features = false }
 num-bigint = "0.4.3"
 percent-encoding = "2.3"
 rand = { version = "0.10.1", default-features = false, features = ["thread_rng"] }
+rsa = "0.10.0-rc.18"
 rust_decimal = { version = "1.36", default-features = false, features = ["std"] }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = { version = "1.0.142", features = ["raw_value"] }
+sha1 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 smallvec = "1.13.1"
 stringprep = "0.1.2"

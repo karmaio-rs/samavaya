@@ -41,8 +41,25 @@ postgres = [
     "karmaio/bytes",
     "karmaio/net",
 ]
-# Enabled as the MySQL and SQLite drivers are ported.
-mysql = []
+mysql = [
+    "dep:bitflags",
+    "dep:byteorder",
+    "dep:bytes",
+    "dep:curve25519-dalek",
+    "dep:hashlink",
+    "dep:hmac",
+    "dep:memchr",
+    "dep:percent-encoding",
+    "dep:rand",
+    "dep:sha1",
+    "dep:sha2",
+    "karmaio/bytes",
+    "karmaio/net",
+]
+# RSA password encryption for MySQL's `caching_sha2_password` and `sha256_password` over
+# plaintext connections. Not needed over TLS.
+mysql-rsa = ["mysql", "dep:rsa"]
+# Enabled when the SQLite driver is ported.
 sqlite = []
 # TLS for the network backends. No cryptographic provider is selected here: connections use
 # Rustls's process-wide default provider, or a client config supplied by the caller.
@@ -69,11 +86,12 @@ url = { workspace = true }
 
 # Network backends
 bytes = { workspace = true, optional = true }
+curve25519-dalek = { workspace = true, optional = true }
 hashlink = { workspace = true, optional = true }
 memchr = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
 
-# Postgres
+# Postgres and MySQL
 atoi = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 bitflags = { workspace = true, optional = true }
@@ -85,6 +103,8 @@ itoa = { workspace = true, optional = true }
 md-5 = { workspace = true, optional = true }
 percent-encoding = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
+rsa = { workspace = true, optional = true }
+sha1 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 smallvec = { workspace = true, optional = true }
 stringprep = { workspace = true, optional = true }
@@ -108,6 +128,8 @@ uuid = { workspace = true, optional = true }
 etcetera = { workspace = true, optional = true }
 
 [dev-dependencies]
+base64 = { workspace = true }
+hex = { workspace = true }
 karmaio = { workspace = true, features = ["tls-ring"] }
 tracing = { workspace = true }
 url = { workspace = true }
@@ -116,6 +138,11 @@ url = { workspace = true }
 name = "postgres"
 path = "tests/postgres/main.rs"
 required-features = ["postgres"]
+
+[[test]]
+name = "mysql"
+path = "tests/mysql/main.rs"
+required-features = ["mysql"]
 
 [lints]
 workspace = true
