@@ -10,6 +10,13 @@ rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/karmaio-rs/samavaya"
 
+[workspace.dependencies]
+bytes = "1"
+karmaio = { version = "0.1.1", default-features = false }
+
 [workspace.lints.rust]
 # `unsafe` is only permitted in the SQLite FFI code, behind a scoped `#[allow(unsafe_code)]`.
 unsafe_code = "deny"
+
+[patch.crates-io]
+karmaio = { path = "../karmaio/karmaio" }

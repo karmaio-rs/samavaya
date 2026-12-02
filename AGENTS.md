@@ -37,7 +37,7 @@ This is a multi-package cargo workspace. The standard cargo commands work.
 - Lint every backend combination: `cargo hack --feature-powerset clippy --all-targets -- -D warnings`
 - Test: `cargo test --workspace --all-features`
 
-Like kavi, the workspace patches `karmaio` to a sibling checkout at `../karmaio/karmaio` (`[patch.crates-io]`), so samavaya can track unreleased karmaio changes. The patch is added together with the first code that depends on karmaio.
+Like kavi, the workspace patches `karmaio` to a sibling checkout at `../karmaio/karmaio` (`[patch.crates-io]`), so samavaya can track unreleased karmaio changes. Cargo shows that checkout's own compiler warnings; only diagnostics under `crates/` are samavaya's.
 
 ### Database-backed tests
 

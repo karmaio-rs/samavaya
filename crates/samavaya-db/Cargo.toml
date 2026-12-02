@@ -8,7 +8,7 @@ license.workspace = true
 
 version.workspace = true
 
-include = ["LICENSE-APACHE", "LICENSE-MIT", "README.md", "src/**/*"]
+include = ["/LICENSE-APACHE", "/LICENSE-MIT", "/README.md", "/src/**/*"]
 
 categories = ["database", "asynchronous"]
 keywords = ["database", "postgres", "mysql", "sqlite", "karmaio"]
@@ -18,11 +18,19 @@ edition.workspace = true
 
 [features]
 default = []
-postgres = []
-mysql = []
+postgres = ["dep:bytes", "dep:karmaio"]
+mysql = ["dep:bytes", "dep:karmaio"]
 sqlite = []
+# TLS for the network backends. Callers supply a configured Rustls client config,
+# so no cryptographic provider is selected here.
+tls = ["karmaio?/tls-rustls"]
 
 [dependencies]
+bytes = { workspace = true, optional = true }
+karmaio = { workspace = true, optional = true, features = ["bytes", "net"] }
+
+[dev-dependencies]
+karmaio = { workspace = true, features = ["tls-ring"] }
 
 [lints]
 workspace = true

@@ -21,6 +21,7 @@ No features are enabled by default.
 | `postgres` | PostgreSQL driver         |
 | `mysql`    | MySQL and MariaDB driver  |
 | `sqlite`   | SQLite driver             |
+| `tls`      | TLS for the PostgreSQL and MySQL drivers, using a Rustls client configuration you provide |
 
 ## License
 
