@@ -49,6 +49,8 @@ Integration tests read connection URLs from environment variables and skip a bac
 - `SAMAVAYA_MYSQL_URL`, for example `mysql://root:root@localhost:3306/samavaya`. The user needs to create users and grant them privileges (`WITH GRANT OPTION`), for the authentication tests. MySQL 8.4+ needs `--mysql-native-password=ON` to test `mysql_native_password`; that test is skipped otherwise.
 - `SAMAVAYA_MYSQL_SOCKET`, the path of the server's Unix socket, to test Unix socket connections
 
+The same variables test MariaDB, which the tests detect from the server version. To cover its authentication plugins, start it with `--plugin-load-add=auth_ed25519 --plugin-load-add=auth_parsec --plugin-load-add=auth_mysql_sha2`; plugins loaded at startup generate the RSA keys `caching_sha2_password` needs over plaintext. Also give it `--max-allowed-packet=64M`, MySQL's default, for the large-payload tests.
+
 SQLite tests need no server: they use in-memory databases and files in the system's temporary directory. `sqlite-unbundled` links the system's SQLite and needs `libclang` for its build-time bindings.
 
 `tests/backends` runs one suite against every backend: each file in `tests/backends/suite/` is compiled once per backend, as a module whose parent defines `DB`. Put behaviour that must match across backends there, and backend-specific behaviour in that backend's own tests. Each test gets a schema (Postgres), database (MySQL) or file (SQLite) of its own, dropped afterwards, so tests may use plain table names. The MySQL user therefore needs to create and drop databases.

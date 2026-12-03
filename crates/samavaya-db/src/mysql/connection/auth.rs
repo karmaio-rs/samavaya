@@ -91,9 +91,10 @@ impl AuthPlugin {
                 }
             }
 
-            // The ext-salt packet, answered with the client nonce and the signature.
-            AuthPlugin::Parsec if packet[0] == b'P' => {
-                let response = mariadb_auth::parsec_response(password, &concat(nonce), &packet)?;
+            // The ext-salt packet, answered with the client nonce and the signature. It arrives as
+            // AuthMoreData: a 0x01 byte, which Connector/C strips before the plugin sees it.
+            AuthPlugin::Parsec if packet.get(..2) == Some(&[0x01, b'P'][..]) => {
+                let response = mariadb_auth::parsec_response(password, &concat(nonce), &packet[1..])?;
                 stream.write_packet(&*response)?;
                 stream.flush().await?;
 

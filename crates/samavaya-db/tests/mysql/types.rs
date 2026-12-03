@@ -77,7 +77,8 @@ fn json_round_trips() {
         let value: JsonValue = select(conn, "JSON_OBJECT('a', JSON_ARRAY(1, 2))").await;
         assert_eq!(value["a"][1], 2);
 
-        let got: Json<Vec<i32>> = query_scalar("SELECT CAST(? AS JSON)")
+        // MySQL returns a JSON column; MariaDB, where JSON is an alias of LONGTEXT, a text one.
+        let got: Json<Vec<i32>> = query_scalar("SELECT JSON_EXTRACT(?, '$')")
             .bind(Json(vec![1, 2, 3]))
             .fetch_one(&mut *conn)
             .await

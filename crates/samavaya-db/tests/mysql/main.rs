@@ -2,8 +2,11 @@
 //!
 //! Set `SAMAVAYA_MYSQL_URL` to run them, for example `mysql://root:root@localhost:3306/samavaya`.
 //! Each test is skipped when it is unset. The user in the URL needs to create users and grant
-//! them privileges (`WITH GRANT OPTION`), for the authentication tests. Set `SAMAVAYA_MYSQL_SOCKET` to the server's Unix socket path to
-//! test Unix sockets.
+//! them privileges (`WITH GRANT OPTION`), for the authentication tests. Set
+//! `SAMAVAYA_MYSQL_SOCKET` to the server's Unix socket path to test Unix sockets.
+//!
+//! Against MariaDB, the tests use its syntax where MySQL's differs, and also sign in with
+//! `client_ed25519` and `parsec` when those plugins are loaded.
 
 #[cfg(feature = "mysql-compression")]
 mod compression;
@@ -57,17 +60,48 @@ async fn count(conn: &mut MySqlConnection, table: &str) -> i64 {
 
 /// Creates a user that signs in with `plugin` and may use the test database, replacing any
 /// earlier one.
-async fn create_user(conn: &mut MySqlConnection, name: &str, plugin: &str, password: &str) {
+/// `true` when the server is MariaDB rather than MySQL.
+pub(crate) async fn is_mariadb(conn: &mut MySqlConnection) -> bool {
+    let version: String = query_scalar("SELECT VERSION()").fetch_one(conn).await.expect("version");
+    version.contains("MariaDB")
+}
+
+/// Lets recursive common table expressions run past the server's default of 1000 iterations.
+pub(crate) async fn allow_deep_recursion(conn: &mut MySqlConnection) {
+    let variable = if is_mariadb(conn).await {
+        "max_recursive_iterations"
+    } else {
+        "cte_max_recursion_depth"
+    };
+    raw_sql(samavaya_db::AssertSqlSafe(format!("SET SESSION {variable} = 100000")))
+        .execute(conn)
+        .await
+        .expect("set");
+}
+
+/// Creates a user signing in with `plugin`, with access to the current database.
+async fn try_create_user(conn: &mut MySqlConnection, name: &str, plugin: &str, password: &str) -> Result<(), Error> {
     let database: String = query_scalar("SELECT DATABASE()")
         .fetch_one(&mut *conn)
         .await
         .expect("database");
+    let identified = if is_mariadb(conn).await {
+        format!("IDENTIFIED VIA {plugin} USING PASSWORD('{password}')")
+    } else {
+        format!("IDENTIFIED WITH {plugin} BY '{password}'")
+    };
     let sql = format!(
-        "DROP USER IF EXISTS '{name}'@'%'; CREATE USER '{name}'@'%' IDENTIFIED WITH {plugin} BY '{password}'; \
+        "DROP USER IF EXISTS '{name}'@'%'; CREATE USER '{name}'@'%' {identified}; \
          GRANT ALL ON `{database}`.* TO '{name}'@'%'"
     );
     raw_sql(samavaya_db::AssertSqlSafe(sql))
         .execute(&mut *conn)
+        .await
+        .map(drop)
+}
+
+async fn create_user(conn: &mut MySqlConnection, name: &str, plugin: &str, password: &str) {
+    try_create_user(conn, name, plugin, password)
         .await
         .expect("create user");
 }
@@ -212,10 +246,7 @@ fn transactions_commit_roll_back_and_nest() {
 #[test]
 fn a_dropped_row_stream_is_drained_on_next_use() {
     with_conn(async |conn| {
-        raw_sql("SET SESSION cte_max_recursion_depth = 100000")
-            .execute(&mut *conn)
-            .await
-            .expect("set");
+        allow_deep_recursion(conn).await;
         {
             let mut rows = query(
                 "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000) SELECT i FROM n",
@@ -251,18 +282,18 @@ fn a_query_dropped_mid_flight_is_drained_on_next_use() {
 
 #[test]
 fn a_dropped_prepare_closes_its_statement() {
-    async fn prepared(conn: &mut MySqlConnection) -> i64 {
-        query_scalar(
-            "SELECT COUNT(*) FROM performance_schema.prepared_statements_instances \
-             WHERE OWNER_THREAD_ID = PS_CURRENT_THREAD_ID()",
-        )
-        .fetch_one(conn)
-        .await
-        .expect("count")
+    /// Statements this session has closed. Counting prepares instead would differ between
+    /// servers: MySQL also counts a statement re-prepared for the types bound to it.
+    async fn closed(conn: &mut MySqlConnection) -> i64 {
+        let row = query("SHOW SESSION STATUS LIKE 'Com_stmt_close'")
+            .fetch_one(conn)
+            .await
+            .expect("status");
+        row.get::<String, _>(1).parse().expect("a count")
     }
 
     with_conn(async |conn| {
-        let before = prepared(conn).await;
+        let before = closed(conn).await;
 
         // Polled once, the prepare is sent and then abandoned.
         {
@@ -275,14 +306,16 @@ fn a_dropped_prepare_closes_its_statement() {
         }
 
         // The next use drains the reply and closes the statement nothing refers to.
-        assert_eq!(prepared(conn).await, before);
+        assert_eq!(closed(conn).await, before + 1);
+
+        // A statement prepared to completion is cached, not closed.
         let answer: i64 = query_scalar("SELECT ?")
             .bind(5_i64)
             .fetch_one(&mut *conn)
             .await
             .expect("query");
         assert_eq!(answer, 5);
-        assert_eq!(prepared(conn).await, before + 1, "the cached statement");
+        assert_eq!(closed(conn).await, before + 1);
     });
 }
 
@@ -330,18 +363,28 @@ fn signs_in_with_each_password_plugin() {
     let Some(url) = url() else { return };
     run(async {
         let mut admin = MySqlConnection::connect_with(&options(&url)).await.expect("connect");
-        create_user(&mut admin, "samavaya_sha2", "caching_sha2_password", "sha2 secret").await;
-        let database: String = query_scalar("SELECT DATABASE()")
-            .fetch_one(&mut admin)
-            .await
-            .expect("database");
-        let native = raw_sql(samavaya_db::AssertSqlSafe(format!(
-            "DROP USER IF EXISTS 'samavaya_native'@'%';
-             CREATE USER 'samavaya_native'@'%' IDENTIFIED WITH mysql_native_password BY 'native secret';
-             GRANT ALL ON `{database}`.* TO 'samavaya_native'@'%'"
-        )))
-        .execute(&mut admin)
-        .await;
+        let mariadb = is_mariadb(&mut admin).await;
+
+        // MariaDB offers `caching_sha2_password` only once `auth_mysql_sha2` is loaded.
+        let sha2 = try_create_user(&mut admin, "samavaya_sha2", "caching_sha2_password", "sha2 secret").await;
+        if !mariadb {
+            sha2.as_ref().expect("create user");
+        }
+        // MySQL 8.4+ enables `mysql_native_password` only with `--mysql-native-password=ON`.
+        let native = try_create_user(&mut admin, "samavaya_native", "mysql_native_password", "native secret").await;
+
+        // MariaDB's own plugins, once loaded with `INSTALL SONAME 'auth_ed25519'` and
+        // `INSTALL SONAME 'auth_parsec'` (MariaDB 11.6+).
+        let mut mariadb_plugins = Vec::new();
+        if mariadb {
+            for plugin in ["ed25519", "parsec"] {
+                let name = format!("samavaya_{plugin}");
+                match try_create_user(&mut admin, &name, plugin, &format!("{plugin} secret")).await {
+                    Ok(()) => mariadb_plugins.push((name, plugin)),
+                    Err(error) => eprintln!("skipped {plugin}: {error}"),
+                }
+            }
+        }
         admin.close().await.expect("close");
 
         if native.is_ok() {
@@ -351,6 +394,27 @@ fn signs_in_with_each_password_plugin() {
             assert_eq!(one, 1);
         } else {
             eprintln!("skipped mysql_native_password: the server does not enable it");
+        }
+
+        for (name, plugin) in &mariadb_plugins {
+            let options = options(&url).username(name).password(&format!("{plugin} secret"));
+            let mut conn = MySqlConnection::connect_with(&options)
+                .await
+                .unwrap_or_else(|error| panic!("{plugin}: {error}"));
+            let user: String = query_scalar("SELECT CURRENT_USER()")
+                .fetch_one(&mut conn)
+                .await
+                .expect("query");
+            assert_eq!(user, format!("{name}@%"));
+            conn.close().await.expect("close");
+
+            let wrong = MySqlConnection::connect_with(&options.password("wrong")).await;
+            assert!(matches!(wrong, Err(Error::Database(_))), "{plugin}: {wrong:?}");
+        }
+
+        if sha2.is_err() {
+            eprintln!("skipped caching_sha2_password: the server does not offer it");
+            return;
         }
 
         // A fresh caching_sha2_password user needs full authentication: over plaintext, that

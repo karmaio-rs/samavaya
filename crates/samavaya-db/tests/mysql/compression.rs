@@ -9,7 +9,7 @@ use samavaya_db::{
     query, query_scalar, raw_sql,
 };
 
-use super::{options, run, url};
+use super::{allow_deep_recursion, is_mariadb, options, run, url};
 
 /// Runs `test` with a fresh compressed connection, then closes it. A framing bug tends to
 /// leave both sides waiting, so the test fails after a timeout instead of hanging.
@@ -25,7 +25,18 @@ fn with_compressed_conn(test: impl AsyncFnOnce(&mut MySqlConnection)) {
     });
 }
 
+/// The connection's compression algorithm, or an empty string. MariaDB reports only whether
+/// compression is on, and only offers zlib.
 async fn algorithm(conn: &mut MySqlConnection) -> String {
+    if is_mariadb(conn).await {
+        let row = query("SHOW SESSION STATUS LIKE 'Compression'")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("status");
+        let on = row.get::<String, _>(1) == "ON";
+        return if on { "zlib".to_owned() } else { String::new() };
+    }
+
     let row = query("SHOW SESSION STATUS LIKE 'Compression_algorithm'")
         .fetch_one(&mut *conn)
         .await
@@ -116,10 +127,7 @@ fn large_payloads_span_frames_and_packets() {
 #[test]
 fn dropped_queries_and_streams_are_drained() {
     with_compressed_conn(async |conn| {
-        raw_sql("SET SESSION cte_max_recursion_depth = 100000")
-            .execute(&mut *conn)
-            .await
-            .expect("set");
+        allow_deep_recursion(conn).await;
         {
             let mut rows = query(
                 "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000) SELECT i FROM n",
