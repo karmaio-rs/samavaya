@@ -38,6 +38,7 @@ impl Database for Mock {
     type Arguments = MockArguments;
     type ArgumentBuffer = Vec<MockValue>;
     type Statement = MockStatement;
+    type PoolSharing = samavaya_db::pool::PerCore;
 
     const NAME: &'static str = "Mock";
     const URL_SCHEMES: &'static [&'static str] = &["mock"];

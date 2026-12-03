@@ -58,6 +58,12 @@ impl<T> StatementCache<T> {
         self.inner.remove_lru().map(|(_, v)| v)
     }
 
+    /// Clears all cached statements.
+    #[cfg_attr(not(feature = "_sqlite"), expect(dead_code, reason = "used by the SQLite driver"))]
+    pub(crate) fn clear(&mut self) {
+        self.inner.clear();
+    }
+
     /// True if cache has a value for the given key.
     pub(crate) fn contains_key(&mut self, k: &str) -> bool {
         self.inner.contains_key(k)

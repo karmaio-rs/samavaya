@@ -1,0 +1,142 @@
+// Ported from SQLx: sqlx-sqlite/src/error.rs
+
+use std::error::Error as StdError;
+use std::ffi::CStr;
+use std::fmt::{self, Display, Formatter};
+use std::os::raw::c_int;
+use std::{borrow::Cow, str};
+
+use libsqlite3_sys::{
+    SQLITE_CONSTRAINT_CHECK, SQLITE_CONSTRAINT_FOREIGNKEY, SQLITE_CONSTRAINT_NOTNULL, SQLITE_CONSTRAINT_PRIMARYKEY,
+    SQLITE_CONSTRAINT_UNIQUE, SQLITE_ERROR, SQLITE_NOMEM, sqlite3, sqlite3_errmsg, sqlite3_errstr,
+    sqlite3_extended_errcode,
+};
+
+pub(crate) use crate::error::*;
+
+// Error Codes And Messages
+// https://www.sqlite.org/c3ref/errcode.html
+
+#[derive(Debug)]
+pub struct SqliteError {
+    code: c_int,
+    message: Cow<'static, str>,
+}
+
+impl SqliteError {
+    /// Reads the most recent error of `handle`.
+    ///
+    /// # Safety
+    ///
+    /// `handle` must be an open connection that no other thread is using.
+    pub(crate) unsafe fn new(handle: *mut sqlite3) -> Self {
+        // SAFETY: the caller upholds `try_new`'s contract.
+        unsafe { Self::try_new(handle) }.expect("There should be an error")
+    }
+
+    /// Reads the most recent error of `handle`, if it has one.
+    ///
+    /// # Safety
+    ///
+    /// `handle` must be an open connection that no other thread is using.
+    pub(crate) unsafe fn try_new(handle: *mut sqlite3) -> Option<Self> {
+        // returns the extended result code even when extended result codes are disabled
+        // SAFETY: the caller guarantees `handle` is open and not in use elsewhere.
+        let code: c_int = unsafe { sqlite3_extended_errcode(handle) };
+
+        if code == 0 {
+            return None;
+        }
+
+        // return English-language text that describes the error
+        // SAFETY: as above; the message is NUL-terminated and valid until the next call on
+        // `handle`, and is copied before then.
+        let message = unsafe {
+            let msg = sqlite3_errmsg(handle);
+            debug_assert!(!msg.is_null());
+
+            String::from_utf8_lossy(CStr::from_ptr(msg).to_bytes()).into_owned()
+        };
+
+        Some(Self {
+            code,
+            message: message.into(),
+        })
+    }
+
+    /// For errors during extension load, the error message is supplied via a separate pointer
+    #[allow(dead_code)]
+    pub(crate) fn with_message(mut self, error_msg: String) -> Self {
+        self.message = error_msg.into();
+        self
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn from_code(code: c_int) -> Self {
+        // SAFETY: `sqlite3_errstr` accepts any code and returns a static, NUL-terminated UTF-8
+        // string, or null.
+        let message = unsafe {
+            let errstr = sqlite3_errstr(code);
+
+            if !errstr.is_null() {
+                // SAFETY: `errstr` is guaranteed to be UTF-8
+                // The lifetime of the string is "internally managed";
+                // the implementation just selects from an array of static strings.
+                // We copy to an owned buffer in case `libsqlite3` is dynamically loaded somehow.
+                Cow::Owned(str::from_utf8_unchecked(CStr::from_ptr(errstr).to_bytes()).into())
+            } else {
+                Cow::Borrowed("<error message unavailable>")
+            }
+        };
+
+        SqliteError { code, message }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn generic(message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            code: SQLITE_ERROR,
+            message: message.into(),
+        }
+    }
+
+    /// Return `SQLITE_NOMEM`.
+    pub(crate) fn nomem() -> Self {
+        Self::from_code(SQLITE_NOMEM)
+    }
+}
+
+impl Display for SqliteError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        // We include the code as some produce ambiguous messages:
+        // SQLITE_BUSY: "database is locked"
+        // SQLITE_LOCKED: "database table is locked"
+        // Sadly there's no function to get the string label back from an error code.
+        write!(f, "(code: {}) {}", self.code, self.message)
+    }
+}
+
+impl StdError for SqliteError {}
+
+impl DatabaseError for SqliteError {
+    #[inline]
+    fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// The extended result code.
+    #[inline]
+    fn code(&self) -> Option<Cow<'_, str>> {
+        Some(format!("{}", self.code).into())
+    }
+
+    fn kind(&self) -> ErrorKind {
+        match self.code {
+            SQLITE_CONSTRAINT_UNIQUE | SQLITE_CONSTRAINT_PRIMARYKEY => ErrorKind::UniqueViolation,
+            SQLITE_CONSTRAINT_FOREIGNKEY => ErrorKind::ForeignKeyViolation,
+            SQLITE_CONSTRAINT_NOTNULL => ErrorKind::NotNullViolation,
+            SQLITE_CONSTRAINT_CHECK => ErrorKind::CheckViolation,
+            _ => ErrorKind::Other,
+        }
+    }
+}

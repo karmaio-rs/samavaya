@@ -193,7 +193,7 @@ where
 
 /// Returns the statement that begins a transaction at `depth`: `BEGIN` at depth 0, otherwise a
 /// savepoint.
-#[cfg(any(feature = "postgres", feature = "mysql"))]
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 pub(crate) fn begin_ansi_transaction_sql(depth: usize) -> SqlStr {
     if depth == 0 {
         SqlStr::from_static("BEGIN")
@@ -205,7 +205,7 @@ pub(crate) fn begin_ansi_transaction_sql(depth: usize) -> SqlStr {
 }
 
 /// Returns the statement that commits the transaction at `depth`, or releases its savepoint.
-#[cfg(any(feature = "postgres", feature = "mysql"))]
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 pub(crate) fn commit_ansi_transaction_sql(depth: usize) -> SqlStr {
     if depth == 1 {
         SqlStr::from_static("COMMIT")
@@ -218,7 +218,7 @@ pub(crate) fn commit_ansi_transaction_sql(depth: usize) -> SqlStr {
 }
 
 /// Returns the statement that rolls back the transaction at `depth`, or to its savepoint.
-#[cfg(any(feature = "postgres", feature = "mysql"))]
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 pub(crate) fn rollback_ansi_transaction_sql(depth: usize) -> SqlStr {
     if depth == 1 {
         SqlStr::from_static("ROLLBACK")

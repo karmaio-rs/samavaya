@@ -26,7 +26,8 @@ pub(crate) type Hook<C, T> = Arc<dyn for<'c> Fn(&'c mut C, PoolConnectionMetadat
 ///
 /// One `PoolOptions` configures the pools of every core. `max_connections` is the global limit
 /// shared by all of them; the per-core settings, such as
-/// [`min_connections`](Self::min_connections), apply to each core separately.
+/// [`min_connections`](Self::min_connections), apply to each core separately, except in a SQLite
+/// pool, whose idle connections every core shares.
 pub struct PoolOptions<DB: Database> {
     pub(crate) test_before_acquire: bool,
     pub(crate) after_connect: Option<Hook<DB::Connection, ()>>,
@@ -150,6 +151,9 @@ impl<DB: Database> PoolOptions<DB> {
     /// times the number of cores that use the pool, within
     /// [`max_connections`](Self::max_connections). Defaults to 0, so idle cores hold no
     /// connections.
+    ///
+    /// In a SQLite pool, whose idle connections every core shares, this is the minimum for the
+    /// whole pool instead.
     pub fn min_connections(mut self, min: u32) -> Self {
         self.min_connections = min;
         self

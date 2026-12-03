@@ -1,4 +1,5 @@
-//! State shared by every core's pool: the options and the global connection budget.
+//! State shared by every core's pool: the options, the global connection budget and, for
+//! process-wide pools, the idle connections.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -8,6 +9,11 @@ use std::task::Waker;
 use crate::connection::Connection;
 use crate::database::Database;
 use crate::pool::PoolOptions;
+use crate::pool::sharing::Parked;
+use crate::pool::sharing::sealed::Sealed;
+
+/// The shared idle list of `DB`'s pools; `()` for per-core pools.
+pub(super) type Store<DB> = <<DB as Database>::PoolSharing as Sealed<DB>>::Store;
 
 /// Hands out a registry slot to each pool, so a core finds its local pool by index.
 static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
@@ -23,6 +29,8 @@ pub(super) struct Shared<DB: Database> {
     closed: AtomicBool,
     /// Cores waiting for room under the global limit, longest-waiting first.
     waiters: Mutex<Waiters>,
+    /// Idle connections any core may take, for process-wide pools.
+    store: Store<DB>,
 }
 
 #[derive(Default)]
@@ -40,6 +48,42 @@ impl<DB: Database> Shared<DB> {
             size: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
             waiters: Mutex::new(Waiters::default()),
+            store: Store::<DB>::default(),
+        }
+    }
+
+    /// Returns `true` if idle connections are shared by every core.
+    pub(super) const fn is_process_wide() -> bool {
+        <DB::PoolSharing as Sealed<DB>>::PROCESS_WIDE
+    }
+
+    /// Adds an idle connection to the shared list and wakes the longest-waiting core.
+    pub(super) fn park(&self, parked: Parked<DB>) {
+        <DB::PoolSharing as Sealed<DB>>::push(&self.store, parked);
+        self.wake_next();
+    }
+
+    /// Takes the most recently parked connection.
+    pub(super) fn unpark(&self) -> Option<Parked<DB>> {
+        <DB::PoolSharing as Sealed<DB>>::pop(&self.store)
+    }
+
+    /// Takes the parked connections for which `expired` returns `true`.
+    pub(super) fn unpark_where(&self, expired: impl FnMut(&Parked<DB>) -> bool) -> Vec<Parked<DB>> {
+        <DB::PoolSharing as Sealed<DB>>::take_where(&self.store, expired)
+    }
+
+    /// Returns the number of parked connections.
+    pub(super) fn num_parked(&self) -> usize {
+        <DB::PoolSharing as Sealed<DB>>::len(&self.store)
+    }
+
+    /// Drops every parked connection, after the last handle to the pool is gone. Closing them
+    /// gracefully needs a runtime, which the dropping thread may not have.
+    pub(super) fn drop_parked(&self) {
+        for parked in self.unpark_where(|_| true) {
+            drop(parked);
+            self.release_slot();
         }
     }
 

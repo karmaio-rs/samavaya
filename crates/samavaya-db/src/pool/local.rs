@@ -1,5 +1,8 @@
 //! A core's own pool: idle connections and waiting acquires, with no synchronisation.
 //!
+//! In a process-wide pool (SQLite), idle connections wait in [`Shared`]'s list instead, so any
+//! core can take them; each core still keeps its own waiters, jobs and maintenance task.
+//!
 //! Each thread keeps a registry of its local pools, indexed by [`Shared::slot`]. A local pool is
 //! created on first use and registered together with a maintenance task spawned on the current
 //! runtime. The task owns the registration: when the runtime drops its tasks, the local pool is
@@ -25,6 +28,7 @@ use crate::logger::{dynamic_enabled, dynamic_event};
 use crate::pool::PoolConnectionMetadata;
 use crate::pool::connection::{Idle, Live, SizeGuard};
 use crate::pool::shared::{GlobalWait, Shared};
+use crate::pool::sharing::Parked;
 
 thread_local! {
     /// This thread's local pools, indexed by [`Shared::slot`].
@@ -85,6 +89,19 @@ enum Blocked {
 }
 
 impl<DB: Database> LocalPool<DB> {
+    /// Returns this thread's local pool for `shared`, if it has one.
+    pub(super) fn try_get(shared: &Arc<Shared<DB>>) -> Option<Rc<Self>> {
+        let existing = REGISTRY
+            .try_with(|registry| registry.borrow().get(shared.slot).cloned().flatten())
+            .ok()
+            .flatten()?;
+        Some(
+            existing
+                .downcast()
+                .unwrap_or_else(|_| unreachable!("pool slots are unique per pool")),
+        )
+    }
+
     /// Returns this thread's local pool for `shared`, creating it on first use.
     ///
     /// # Panics
@@ -93,11 +110,8 @@ impl<DB: Database> LocalPool<DB> {
     pub(super) fn get(shared: &Arc<Shared<DB>>) -> Rc<Self> {
         let slot = shared.slot;
 
-        let existing = REGISTRY.with_borrow(|registry| registry.get(slot).cloned().flatten());
-        if let Some(pool) = existing {
-            return pool
-                .downcast()
-                .unwrap_or_else(|_| unreachable!("pool slots are unique per pool"));
+        if let Some(pool) = Self::try_get(shared) {
+            return pool;
         }
 
         let pool = Rc::new(Self {
@@ -217,7 +231,7 @@ impl<DB: Database> LocalPool<DB> {
     /// Takes an idle connection, or reserves room for a new one.
     fn try_step(self: &Rc<Self>) -> Result<Step<DB>, Blocked> {
         loop {
-            let Some(idle) = self.state.borrow_mut().idle.pop() else {
+            let Some(idle) = self.pop_idle()? else {
                 break;
             };
 
@@ -232,15 +246,41 @@ impl<DB: Database> LocalPool<DB> {
         self.reserve().map(Step::Open)
     }
 
-    /// Reserves room for a new connection on this core and in the global budget.
-    fn reserve(self: &Rc<Self>) -> Result<SizeGuard<DB>, Blocked> {
-        let mut state = self.state.borrow_mut();
+    /// Takes the most recently released idle connection: this core's own, or one from the shared
+    /// list of a process-wide pool.
+    fn pop_idle(self: &Rc<Self>) -> Result<Option<Idle<DB>>, Blocked> {
+        if !Shared::<DB>::is_process_wide() {
+            return Ok(self.state.borrow_mut().idle.pop());
+        }
 
-        if let Some(cap) = self.shared.options.max_connections_per_core
-            && state.size >= cap as usize
-        {
+        if self.at_local_cap() {
             return Err(Blocked::Local);
         }
+        Ok(self.shared.unpark().map(|parked| self.adopt(parked)))
+    }
+
+    /// Counts a parked connection against this core.
+    fn adopt(self: &Rc<Self>, parked: Parked<DB>) -> Idle<DB> {
+        self.state.borrow_mut().size += 1;
+        Live::adopt(parked, SizeGuard::new(self))
+    }
+
+    /// Returns `true` if this core holds as many connections as `max_connections_per_core`
+    /// allows.
+    fn at_local_cap(&self) -> bool {
+        self.shared
+            .options
+            .max_connections_per_core
+            .is_some_and(|cap| self.state.borrow().size >= cap as usize)
+    }
+
+    /// Reserves room for a new connection on this core and in the global budget.
+    fn reserve(self: &Rc<Self>) -> Result<SizeGuard<DB>, Blocked> {
+        if self.at_local_cap() {
+            return Err(Blocked::Local);
+        }
+
+        let mut state = self.state.borrow_mut();
 
         if !self.shared.try_reserve() {
             return Err(Blocked::Global);
@@ -339,9 +379,18 @@ impl<DB: Database> LocalPool<DB> {
 
     /// Returns a clean connection to the pool: to the longest-waiting acquire, or to the idle
     /// list.
+    ///
+    /// In a process-wide pool it always goes to the shared list, and the longest-waiting core is
+    /// woken, so one busy core cannot keep its connections from cores that waited longer.
     pub(super) fn release(&self, live: Live<DB>) {
         if self.shared.is_closed() {
             self.queue_job(Job::Close(live));
+            return;
+        }
+
+        if Shared::<DB>::is_process_wide() {
+            // Leaving this core frees room under its cap, so its own first waiter is woken too.
+            self.shared.park(live.park());
             return;
         }
 
@@ -401,10 +450,33 @@ impl<DB: Database> LocalPool<DB> {
     }
 
     fn is_idle_too_long(&self, idle: &Idle<DB>) -> bool {
+        self.is_past_idle_timeout(idle.idle_since)
+    }
+
+    fn is_past_idle_timeout(&self, idle_since: Instant) -> bool {
         self.shared
             .options
             .idle_timeout
-            .is_some_and(|timeout| idle.idle_since.elapsed() > timeout)
+            .is_some_and(|timeout| idle_since.elapsed() > timeout)
+    }
+
+    fn is_past_lifetime(&self, created_at: Instant) -> bool {
+        self.shared
+            .options
+            .max_lifetime
+            .is_some_and(|max| created_at.elapsed() > max)
+    }
+
+    /// Takes parked connections out of the shared list onto this core, to close them: the ones
+    /// past their idle timeout or lifetime, or all of them.
+    fn adopt_parked(self: &Rc<Self>, all: bool) -> Vec<Idle<DB>> {
+        self.shared
+            .unpark_where(|parked| {
+                all || self.is_past_lifetime(parked.created_at) || self.is_past_idle_timeout(parked.idle_since)
+            })
+            .into_iter()
+            .map(|parked| self.adopt(parked))
+            .collect()
     }
 
     /// Drains, checks and returns a released connection, or closes it.
@@ -440,9 +512,9 @@ impl<DB: Database> LocalPool<DB> {
     }
 
     /// Closes idle connections past their idle timeout or lifetime, and opens connections up to
-    /// `min_connections`.
+    /// `min_connections`: on this core, or across the whole pool if it is process-wide.
     async fn maintain(self: &Rc<Self>) {
-        let expired: Vec<Idle<DB>> = {
+        let mut expired: Vec<Idle<DB>> = {
             let mut state = self.state.borrow_mut();
             let (expired, kept) = std::mem::take(&mut state.idle)
                 .into_iter()
@@ -450,12 +522,20 @@ impl<DB: Database> LocalPool<DB> {
             state.idle = kept;
             expired
         };
+        expired.extend(self.adopt_parked(false));
         for idle in expired {
             self.queue_job(Job::Close(idle.live));
         }
 
         let min = self.shared.options.min_connections as usize;
-        while self.size() < min && !self.shared.is_closed() {
+        let size = || {
+            if Shared::<DB>::is_process_wide() {
+                self.shared.size()
+            } else {
+                self.size()
+            }
+        };
+        while size() < min && !self.shared.is_closed() {
             let Some(guard) = self.try_reserve() else {
                 return;
             };
@@ -472,12 +552,15 @@ impl<DB: Database> LocalPool<DB> {
         }
     }
 
-    /// Closes this core's idle connections and wakes its waiting acquires, after the pool closes.
-    pub(super) fn close_idle(&self) {
-        let (idle, waiters) = {
+    /// Closes this core's idle connections, and the shared ones of a process-wide pool, and
+    /// wakes its waiting acquires, after the pool closes.
+    pub(super) fn close_idle(self: &Rc<Self>) {
+        let parked = self.adopt_parked(true);
+        let (mut idle, waiters) = {
             let mut state = self.state.borrow_mut();
             (std::mem::take(&mut state.idle), std::mem::take(&mut state.waiters))
         };
+        idle.extend(parked);
 
         for idle in idle {
             self.queue_job(Job::Close(idle.live));

@@ -2,7 +2,7 @@
 
 PostgreSQL, MySQL and SQLite drivers for the [karmaio](https://github.com/karmaio-rs/karmaio) completion-based runtime.
 
-> **Status:** pre-alpha. The drivers are being ported from [SQLx](https://github.com/launchbadge/sqlx). The PostgreSQL and MySQL/MariaDB drivers and connection pools work; SQLite is next.
+> **Status:** pre-alpha. The drivers are ported from [SQLx](https://github.com/launchbadge/sqlx). The PostgreSQL, MySQL/MariaDB and SQLite drivers and their connection pools work.
 
 `samavaya-db` is the driver layer of [samavaya](https://github.com/karmaio-rs/samavaya), the database toolkit and ORM for the karmaio ecosystem. It can be used on its own for raw SQL without the ORM.
 
@@ -12,7 +12,7 @@ PostgreSQL, MySQL and SQLite drivers for the [karmaio](https://github.com/karmai
 - Network I/O is completion-based with owned buffers.
 - A `Pool` is a `Send + Sync` handle; behind it each worker thread has its own pool, with no locks on the acquire and release paths. `max_connections` is one budget shared by every thread. A caller checks a connection out and runs one query at a time on it.
 - A connection left with unfinished work, such as a dropped transaction or query, is drained before it is reused.
-- SQLite (not yet ported) will run each connection on its own worker thread behind a process-wide pool.
+- SQLite runs each connection on its own worker thread, so queries never block a karmaio core. Its pool keeps idle connections in one list that every thread shares, since each connection costs a thread. Connections default to WAL journaling, a 5-second busy timeout, foreign keys and `BEGIN IMMEDIATE` transactions.
 
 ## Example
 
@@ -39,10 +39,12 @@ No features are enabled by default.
 | `postgres` | PostgreSQL driver         |
 | `mysql`    | MySQL and MariaDB driver  |
 | `mysql-rsa` | RSA password encryption for MySQL's `caching_sha2_password` and `sha256_password` over plaintext connections. Not needed over TLS or Unix sockets. |
-| `sqlite`   | SQLite driver (not yet ported) |
+| `sqlite`   | SQLite driver, with SQLite built from bundled source and linked statically. Needs a C compiler. |
+| `sqlite-unbundled` | SQLite driver, linked against the system's SQLite instead. Generates bindings at build time, which needs `libclang`. |
+| `sqlite-deserialize`, `sqlite-load-extension`, `sqlite-preupdate-hook`, `sqlite-regexp`, `sqlite-unlock-notify` | Optional SQLite features: serializing databases to memory, loading extensions, the preupdate hook, a `REGEXP` function, and waiting on shared-cache locks. The bundled SQLite supports all of them; a system SQLite may be built without some, as macOS's is without extension loading, the preupdate hook and unlock notification. |
 | `tls`      | TLS for the network drivers, with Rustls. No crypto provider is selected: install a process-wide default provider, or pass your own client configuration. |
 
-Type integrations, each mapping a crate's types to SQL types: `json` (`serde_json`), `chrono`, `time`, `uuid`, `rust_decimal`, `bigdecimal`, `ipnet`, `ipnetwork`, `mac_address` and `bit-vec`. Postgres supports all of them; MySQL supports `json`, `chrono`, `time`, `uuid`, `rust_decimal` and `bigdecimal`.
+Type integrations, each mapping a crate's types to SQL types: `json` (`serde_json`), `chrono`, `time`, `uuid`, `rust_decimal`, `bigdecimal`, `ipnet`, `ipnetwork`, `mac_address` and `bit-vec`. Postgres supports all of them; MySQL supports `json`, `chrono`, `time`, `uuid`, `rust_decimal` and `bigdecimal`; SQLite supports `json`, `chrono`, `time` and `uuid`.
 
 ## Logging
 

@@ -34,8 +34,8 @@ All crates are released together at the same version. `samavaya` depends on `sam
 This is a multi-package cargo workspace. The standard cargo commands work.
 
 - Format: `cargo fmt --all`
-- Lint every backend combination, with the type integrations grouped: `cargo hack --feature-powerset --group-features json,chrono,time,uuid,rust_decimal,bigdecimal,ipnet,ipnetwork,mac_address,bit-vec clippy --all-targets -- -D warnings`
-- Lint each type integration with Postgres: `cargo hack --each-feature --features postgres clippy --all-targets -- -D warnings`
+- Lint every backend combination, with the type integrations and the optional SQLite features grouped: `cargo hack --feature-powerset --exclude-features _sqlite,sqlite-unbundled --group-features json,chrono,time,uuid,rust_decimal,bigdecimal,ipnet,ipnetwork,mac_address,bit-vec --group-features sqlite-deserialize,sqlite-load-extension,sqlite-preupdate-hook,sqlite-regexp,sqlite-unlock-notify clippy --all-targets -- -D warnings`
+- Lint each type integration with each backend: `cargo hack --each-feature --features postgres clippy --all-targets -- -D warnings`, and likewise with `mysql` and `sqlite`
 - Test: `cargo test --workspace --all-features`
 
 Like kavi, the workspace patches `karmaio` to a sibling checkout at `../karmaio/karmaio` (`[patch.crates-io]`), so samavaya can track unreleased karmaio changes. Cargo shows that checkout's own compiler warnings; only diagnostics under `crates/` are samavaya's.
@@ -49,7 +49,7 @@ Integration tests read connection URLs from environment variables and skip a bac
 - `SAMAVAYA_MYSQL_URL`, for example `mysql://root:root@localhost:3306/samavaya`. The user needs to create users and grant them privileges (`WITH GRANT OPTION`), for the authentication tests. MySQL 8.4+ needs `--mysql-native-password=ON` to test `mysql_native_password`; that test is skipped otherwise.
 - `SAMAVAYA_MYSQL_SOCKET`, the path of the server's Unix socket, to test Unix socket connections
 
-SQLite tests need no server.
+SQLite tests need no server: they use in-memory databases and files in the system's temporary directory. `sqlite-unbundled` links the system's SQLite and needs `libclang` for its build-time bindings.
 
 ## Porting From SQLx
 

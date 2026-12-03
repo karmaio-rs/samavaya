@@ -14,14 +14,17 @@ use crate::error::Error;
 use crate::pool::PoolConnectionMetadata;
 use crate::pool::local::{Job, LocalPool};
 use crate::pool::shared::Shared;
+use crate::pool::sharing::Parked;
 
 /// A connection checked out of a [`Pool`](crate::pool::Pool).
 ///
-/// It dereferences to the driver's connection. Dropping it returns the connection to its core's
-/// pool: straight away if it is clean, or after the pool drains it if a query or transaction
-/// was left unfinished.
+/// It dereferences to the driver's connection. Dropping it returns the connection to the pool:
+/// straight away if it is clean, or after the pool drains it if a query or transaction was left
+/// unfinished.
 ///
-/// It is `!Send`: a connection stays on the core that opened it.
+/// It is `!Send`: a checked-out connection stays on the core that acquired it. Postgres and MySQL
+/// connections never leave the core that opened them; idle SQLite connections may move to
+/// another core.
 pub struct PoolConnection<DB: Database> {
     live: Option<Live<DB>>,
     pool: Rc<LocalPool<DB>>,
@@ -45,6 +48,8 @@ pub(super) struct Idle<DB: Database> {
 pub(super) struct SizeGuard<DB: Database> {
     local: Weak<LocalPool<DB>>,
     shared: Arc<Shared<DB>>,
+    /// `false` once the global slot has passed to a parked connection.
+    owns_global: bool,
 }
 
 impl<DB: Database> SizeGuard<DB> {
@@ -53,7 +58,16 @@ impl<DB: Database> SizeGuard<DB> {
         Self {
             local: Rc::downgrade(local),
             shared: local.shared.clone(),
+            owns_global: true,
         }
+    }
+
+    /// Frees the local share of this slot and hands the global share to a parked connection.
+    fn release_local(mut self) {
+        if let Some(local) = std::mem::take(&mut self.local).upgrade() {
+            local.connection_closed();
+        }
+        self.owns_global = false;
     }
 }
 
@@ -62,7 +76,9 @@ impl<DB: Database> Drop for SizeGuard<DB> {
         if let Some(local) = self.local.upgrade() {
             local.connection_closed();
         }
-        self.shared.release_slot();
+        if self.owns_global {
+            self.shared.release_slot();
+        }
     }
 }
 
@@ -72,6 +88,30 @@ impl<DB: Database> Live<DB> {
             raw,
             created_at: Instant::now(),
             guard,
+        }
+    }
+
+    /// Takes a parked connection onto the core that `guard` counts it against.
+    pub(super) fn adopt(parked: Parked<DB>, guard: SizeGuard<DB>) -> Idle<DB> {
+        Idle {
+            live: Self {
+                raw: parked.raw,
+                created_at: parked.created_at,
+                guard,
+            },
+            idle_since: parked.idle_since,
+        }
+    }
+
+    /// Turns this connection into a parked one, which no core counts but which keeps its slot in
+    /// the global budget.
+    pub(super) fn park(self) -> Parked<DB> {
+        let Self { raw, created_at, guard } = self;
+        guard.release_local();
+        Parked {
+            raw,
+            created_at,
+            idle_since: Instant::now(),
         }
     }
 

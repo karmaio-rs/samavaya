@@ -34,9 +34,9 @@ mod io;
 mod logger;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 mod net;
-#[cfg(any(feature = "postgres", feature = "mysql"))]
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 mod statement_cache;
-#[cfg(any(feature = "postgres", feature = "mysql"))]
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 mod ustr;
 
 #[cfg(feature = "postgres")]
@@ -47,8 +47,8 @@ pub mod postgres;
 #[cfg_attr(docsrs, doc(cfg(feature = "mysql")))]
 pub mod mysql;
 
-#[cfg(feature = "sqlite")]
-#[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
+#[cfg(feature = "_sqlite")]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "sqlite", feature = "sqlite-unbundled"))))]
 pub mod sqlite;
 
 pub use acquire::Acquire;

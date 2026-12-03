@@ -33,6 +33,8 @@ impl Database for Postgres {
 
     type Statement = PgStatement;
 
+    type PoolSharing = crate::pool::PerCore;
+
     const NAME: &'static str = "PostgreSQL";
 
     const URL_SCHEMES: &'static [&'static str] = &["postgres", "postgresql"];

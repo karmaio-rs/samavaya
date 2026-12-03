@@ -32,6 +32,8 @@ impl Database for MySql {
 
     type Statement = MySqlStatement;
 
+    type PoolSharing = crate::pool::PerCore;
+
     const NAME: &'static str = "MySQL";
 
     const URL_SCHEMES: &'static [&'static str] = &["mysql", "mariadb"];

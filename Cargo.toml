@@ -22,13 +22,17 @@ chrono = { version = "0.4.34", default-features = false, features = ["std", "clo
 curve25519-dalek = "4"
 either = "1"
 etcetera = "0.11"
+flume = { version = "0.12", default-features = false, features = ["async"] }
 hashlink = "0.11"
 hex = "0.4.3"
 hkdf = "0.13"
 hmac = { version = "0.13", default-features = false }
+indexmap = "2"
 ipnet = "2.3"
 ipnetwork = "0.21.1"
 itoa = "1.0.5"
+# A range, so the version can be shared with other crates that link SQLite, such as rusqlite.
+libsqlite3-sys = { version = ">=0.30.1, <0.41.0", default-features = false, features = ["pkg-config", "vcpkg"] }
 karmaio = { version = "0.1.1", default-features = false }
 mac_address = "1.1.5"
 md-5 = { version = "0.11", default-features = false }
@@ -36,6 +40,7 @@ memchr = { version = "2.5", default-features = false }
 num-bigint = "0.4.3"
 percent-encoding = "2.3"
 rand = { version = "0.10.1", default-features = false, features = ["thread_rng"] }
+regex = "1.6"
 rsa = "0.10.0-rc.18"
 rust_decimal = { version = "1.36", default-features = false, features = ["std"] }
 serde = { version = "1.0.219", features = ["derive"] }

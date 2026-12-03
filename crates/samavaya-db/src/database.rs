@@ -57,6 +57,10 @@ pub trait Database: 'static + Sized + Debug {
     /// The concrete `Statement` implementation for this database.
     type Statement: Statement<Database = Self>;
 
+    /// How a [`Pool`](crate::pool::Pool) of this database shares idle connections between
+    /// cores: [`PerCore`](crate::pool::PerCore) or [`ProcessWide`](crate::pool::ProcessWide).
+    type PoolSharing: crate::pool::Sharing<Self>;
+
     /// The display name for this database driver.
     const NAME: &'static str;
 

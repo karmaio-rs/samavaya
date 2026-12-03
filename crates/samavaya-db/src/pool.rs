@@ -15,6 +15,11 @@
 //! - A released connection that still has work queued, such as a rollback or the replies of a
 //!   dropped query, is drained by the pool before it is reused.
 //!
+//! A SQLite pool differs: its connections run on their own worker threads and cost a thread
+//! each, so idle connections wait in one list that every core shares (see
+//! [`Database::PoolSharing`]). A released connection goes to that
+//! list and wakes whichever core has waited longest.
+//!
 //! ```rust,ignore
 //! use samavaya_db::postgres::PgPoolOptions;
 //!
@@ -43,10 +48,12 @@ mod local;
 mod maybe;
 mod options;
 mod shared;
+mod sharing;
 
 pub use connection::PoolConnection;
 pub(crate) use maybe::MaybePoolConnection;
 pub use options::{PoolConnectionMetadata, PoolOptions};
+pub use sharing::{PerCore, ProcessWide, Sharing};
 
 use local::LocalPool;
 use shared::Shared;
@@ -64,6 +71,7 @@ struct Handle<DB: Database> {
 impl<DB: Database> Drop for Handle<DB> {
     fn drop(&mut self) {
         self.shared.close();
+        self.shared.drop_parked();
     }
 }
 
@@ -160,13 +168,18 @@ impl<DB: Database> Pool<DB> {
     /// Closes the pool.
     ///
     /// Acquires on every core fail with [`Error::PoolClosed`] from now on. This core's idle
-    /// connections are closed now; other cores close theirs within a few seconds, and checked-out
-    /// connections close when they are released.
+    /// connections, and the shared ones of a SQLite pool, are closed now; other cores close
+    /// theirs within a few seconds, and checked-out connections close when they are released.
     ///
     /// Dropping the last clone of the pool closes it too.
     pub fn close(&self) {
         self.shared().close();
-        self.local().close_idle();
+        match LocalPool::try_get(self.shared()) {
+            Some(local) => local.close_idle(),
+            // Outside a runtime, or on a thread that never used the pool: shared idle
+            // connections cannot be closed gracefully here, so they are dropped.
+            None => self.shared().drop_parked(),
+        }
     }
 
     /// Returns `true` if the pool is closed.
@@ -181,12 +194,16 @@ impl<DB: Database> Pool<DB> {
 
     /// Returns the connections this core holds, including ones being opened.
     pub fn local_size(&self) -> usize {
-        self.local().size()
+        LocalPool::try_get(self.shared()).map_or(0, |local| local.size())
     }
 
-    /// Returns the connections idle on this core.
+    /// Returns the idle connections this core can take: its own, or for a SQLite pool, the ones
+    /// every core shares.
     pub fn num_idle(&self) -> usize {
-        self.local().num_idle()
+        if Shared::<DB>::is_process_wide() {
+            return self.shared().num_parked();
+        }
+        LocalPool::try_get(self.shared()).map_or(0, |local| local.num_idle())
     }
 
     /// Returns the options connections are opened with.

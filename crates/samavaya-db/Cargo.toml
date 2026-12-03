@@ -59,8 +59,28 @@ mysql = [
 # RSA password encryption for MySQL's `caching_sha2_password` and `sha256_password` over
 # plaintext connections. Not needed over TLS.
 mysql-rsa = ["mysql", "dep:rsa"]
-# Enabled when the SQLite driver is ported.
-sqlite = []
+# SQLite, built from the bundled source and linked statically.
+sqlite = ["_sqlite", "libsqlite3-sys/bundled"]
+# SQLite, linked against the system's library instead of the bundled source.
+sqlite-unbundled = ["_sqlite", "libsqlite3-sys/buildtime_bindgen"]
+# The SQLite driver without a choice of how SQLite is linked; enable `sqlite` or
+# `sqlite-unbundled` instead.
+_sqlite = [
+    "dep:atoi",
+    "dep:bytes",
+    "dep:flume",
+    "dep:hashlink",
+    "dep:indexmap",
+    "dep:libsqlite3-sys",
+    "dep:percent-encoding",
+    "dep:smallvec",
+]
+# Optional SQLite features.
+sqlite-deserialize = []
+sqlite-load-extension = []
+sqlite-preupdate-hook = ["libsqlite3-sys?/preupdate_hook"]
+sqlite-regexp = ["dep:regex"]
+sqlite-unlock-notify = ["libsqlite3-sys?/unlock_notify"]
 # TLS for the network backends. No cryptographic provider is selected here: connections use
 # Rustls's process-wide default provider, or a client config supplied by the caller.
 tls = ["karmaio/tls-rustls", "dep:webpki-roots"]
@@ -90,6 +110,12 @@ curve25519-dalek = { workspace = true, optional = true }
 hashlink = { workspace = true, optional = true }
 memchr = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
+
+# SQLite
+flume = { workspace = true, optional = true }
+indexmap = { workspace = true, optional = true }
+libsqlite3-sys = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
 
 # Postgres and MySQL
 atoi = { workspace = true, optional = true }
@@ -143,6 +169,11 @@ required-features = ["postgres"]
 name = "mysql"
 path = "tests/mysql/main.rs"
 required-features = ["mysql"]
+
+[[test]]
+name = "sqlite"
+path = "tests/sqlite/main.rs"
+required-features = ["_sqlite"]
 
 [lints]
 workspace = true

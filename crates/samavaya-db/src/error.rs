@@ -138,7 +138,7 @@ impl Error {
 
     /// Builds a [`Error::Configuration`] from an error.
     #[cfg_attr(
-        not(any(feature = "postgres", feature = "mysql")),
+        not(any(feature = "postgres", feature = "mysql", feature = "_sqlite")),
         expect(dead_code, reason = "only drivers report configuration errors")
     )]
     pub(crate) fn config(err: impl StdError + Send + Sync + 'static) -> Self {
@@ -313,7 +313,7 @@ where
 }
 
 /// Builds an [`Error::Protocol`] from format arguments, noting where it was raised.
-#[cfg(any(feature = "postgres", feature = "mysql"))]
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 macro_rules! err_protocol {
     ($($fmt_args:tt)*) => {
         $crate::error::Error::Protocol(
