@@ -28,7 +28,7 @@ impl Encode<Sqlite> for &'_ str {
 
 impl<'r> Decode<'r, Sqlite> for &'r str {
     fn decode(value: SqliteValueRef<'r>) -> Result<Self, BoxDynError> {
-        Ok(value.text_borrowed()?)
+        value.text_borrowed()
     }
 }
 
@@ -68,7 +68,7 @@ impl Encode<Sqlite> for String {
 
 impl<'r> Decode<'r, Sqlite> for String {
     fn decode(value: SqliteValueRef<'r>) -> Result<Self, BoxDynError> {
-        Ok(value.text_owned()?)
+        value.text_owned()
     }
 }
 

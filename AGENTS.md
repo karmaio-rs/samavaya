@@ -51,6 +51,8 @@ Integration tests read connection URLs from environment variables and skip a bac
 
 SQLite tests need no server: they use in-memory databases and files in the system's temporary directory. `sqlite-unbundled` links the system's SQLite and needs `libclang` for its build-time bindings.
 
+`tests/backends` runs one suite against every backend: each file in `tests/backends/suite/` is compiled once per backend, as a module whose parent defines `DB`. Put behaviour that must match across backends there, and backend-specific behaviour in that backend's own tests. Each test gets a schema (Postgres), database (MySQL) or file (SQLite) of its own, dropped afterwards, so tests may use plain table names. The MySQL user therefore needs to create and drop databases.
+
 ## Porting From SQLx
 
 The Postgres, MySQL and SQLite drivers and the core traits are ported from SQLx (MIT OR Apache-2.0), per decisions 0001–0004.

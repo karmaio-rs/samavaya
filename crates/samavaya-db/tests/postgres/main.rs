@@ -324,9 +324,19 @@ fn copies_data_in_and_out() {
         }
         assert_eq!(count(conn, "copied").await, 3);
 
-        // An abandoned `COPY FROM` reports its failure once, then the connection recovers.
-        drop(conn.copy_in_raw("COPY copied FROM STDIN").await.expect("copy in"));
-        assert!(query("SELECT 1").execute(&mut *conn).await.is_err());
+        // An abandoned `COPY FROM` is aborted, and drained on next use.
+        let mut copy = conn.copy_in_raw("COPY copied FROM STDIN").await.expect("copy in");
+        copy.send(
+            &b"4	four
+"[..],
+        )
+        .await
+        .expect("send");
+        drop(copy);
+        query("SELECT 1")
+            .execute(&mut *conn)
+            .await
+            .expect("query after an abandoned copy");
         assert_eq!(count(conn, "copied").await, 3);
     });
 }

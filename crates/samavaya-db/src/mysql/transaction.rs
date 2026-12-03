@@ -26,11 +26,19 @@ impl TransactionManager for MySqlTransactionManager {
             Some(statement) => statement,
             None => begin_ansi_transaction_sql(depth),
         };
-        conn.execute(statement).await?;
-        if !conn.in_transaction() {
-            return Err(Error::BeginFailed);
-        }
+        // Claim the depth before the round trip, as the Postgres driver does: `start_rollback`
+        // is a no-op at depth zero, so a `begin` cancelled while the statement is in flight
+        // would otherwise leave the server in a transaction that nothing ends. Not in SQLx.
         conn.inner.transaction_depth += 1;
+        let guard = Rollback::new(conn);
+        let result = guard.conn.execute(statement).await;
+        if result.is_err() || !guard.conn.in_transaction() {
+            // The statement ran and failed, so there is nothing to roll back.
+            guard.conn.inner.transaction_depth -= 1;
+            guard.defuse();
+            return Err(result.err().unwrap_or(Error::BeginFailed));
+        }
+        guard.defuse();
 
         Ok(())
     }
@@ -74,5 +82,29 @@ impl TransactionManager for MySqlTransactionManager {
 
     fn get_transaction_depth(conn: &MySqlConnection) -> usize {
         conn.inner.transaction_depth
+    }
+}
+
+/// Queues a rollback when dropped before [`defuse`](Rollback::defuse): a cancelled `begin`.
+struct Rollback<'c> {
+    conn: &'c mut MySqlConnection,
+    defused: bool,
+}
+
+impl<'c> Rollback<'c> {
+    fn new(conn: &'c mut MySqlConnection) -> Self {
+        Self { conn, defused: false }
+    }
+
+    fn defuse(mut self) {
+        self.defused = true;
+    }
+}
+
+impl Drop for Rollback<'_> {
+    fn drop(&mut self) {
+        if !self.defused {
+            MySqlTransactionManager::start_rollback(self.conn);
+        }
     }
 }

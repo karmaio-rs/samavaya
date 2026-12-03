@@ -104,6 +104,6 @@ impl Encode<Sqlite> for i64 {
 
 impl<'r> Decode<'r, Sqlite> for i64 {
     fn decode(value: SqliteValueRef<'r>) -> Result<Self, BoxDynError> {
-        Ok(value.int64()?)
+        value.int64()
     }
 }

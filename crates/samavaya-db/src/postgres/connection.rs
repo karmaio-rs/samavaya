@@ -87,13 +87,36 @@ impl PgConnection {
     }
 
     // will return when the connection is ready for another query
+    /// Sends queued messages and drains the replies owed to earlier commands, such as a dropped
+    /// query's rows or a queued rollback.
+    ///
+    /// Those commands were abandoned, so a database error among their replies is discarded
+    /// rather than returned to whoever uses the connection next. Not in SQLx.
     pub(crate) async fn wait_until_ready(&mut self) -> Result<(), Error> {
+        self.drain(true).await
+    }
+
+    /// Like [`wait_until_ready`](Self::wait_until_ready), but returns database errors: for a
+    /// caller waiting on replies to its own commands.
+    pub(crate) async fn recv_until_ready(&mut self) -> Result<(), Error> {
+        self.drain(false).await
+    }
+
+    async fn drain(&mut self, discard_errors: bool) -> Result<(), Error> {
         if self.inner.stream.needs_flush() {
             self.inner.stream.flush().await?;
         }
 
         while self.inner.pending_ready_for_query_count > 0 {
-            let message = self.inner.stream.recv().await?;
+            let message = match self.inner.stream.recv().await {
+                Ok(message) => message,
+                // `ReadyForQuery` still follows the error.
+                Err(Error::Database(error)) if discard_errors => {
+                    tracing::debug!(%error, "discarding the error of an abandoned command");
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
 
             if let BackendMessageFormat::ReadyForQuery = message.format {
                 self.handle_ready_for_query(message)?;

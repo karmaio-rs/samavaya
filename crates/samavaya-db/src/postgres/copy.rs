@@ -32,8 +32,7 @@ impl PgConnection {
     /// <https://www.postgresql.org/docs/current/sql-copy.html>
     ///
     /// ### Note
-    /// [PgCopyIn::finish] or [PgCopyIn::abort] *must* be called when finished or the connection
-    /// will return an error the next time it is used.
+    /// Call [PgCopyIn::finish] to complete the copy. Dropping the [PgCopyIn] aborts it.
     pub async fn copy_in_raw(&mut self, statement: &str) -> Result<PgCopyIn<&mut Self>> {
         PgCopyIn::begin(self, statement).await
     }
@@ -92,9 +91,11 @@ pub const PG_COPY_MAX_DATA_LEN: usize = 0x3fffffff - 1 - 4;
 /// Created by [PgConnection::copy_in_raw].
 ///
 /// ### Note
-/// [PgCopyIn::finish] or [PgCopyIn::abort] *must* be called when finished or the connection
-/// will return an error the next time it is used.
-#[must_use = "connection will error on next use if `.finish()` or `.abort()` is not called"]
+/// Call [PgCopyIn::finish] to complete the copy. A `PgCopyIn` dropped without calling
+/// [`finish`](PgCopyIn::finish) or [`abort`](PgCopyIn::abort) aborts the copy: nothing is
+/// written, and the connection drains the server's reply on its next use. Inside a transaction,
+/// the failed copy also aborts the transaction.
+#[must_use = "dropping a `PgCopyIn` aborts the copy; call `.finish()` to complete it"]
 pub struct PgCopyIn<C: DerefMut<Target = PgConnection>> {
     conn: Option<C>,
     response: CopyResponseData,
@@ -237,7 +238,8 @@ impl<C: DerefMut<Target = PgConnection>> Drop for PgCopyIn<C> {
                 .expect("BUG: PgCopyIn abort message should not be too large");
 
             // The server answers the `CopyFail` with an error and then the `ReadyForQuery`
-            // counted in `begin`, which the next use of the connection drains.
+            // counted in `begin`. The next use of the connection drains both, discarding the
+            // error.
         }
     }
 }

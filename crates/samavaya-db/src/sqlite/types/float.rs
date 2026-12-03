@@ -46,6 +46,6 @@ impl Encode<Sqlite> for f64 {
 
 impl<'r> Decode<'r, Sqlite> for f64 {
     fn decode(value: SqliteValueRef<'r>) -> Result<f64, BoxDynError> {
-        Ok(value.double()?)
+        value.double()
     }
 }

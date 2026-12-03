@@ -6,6 +6,7 @@ use std::ptr::NonNull;
 use std::slice;
 use std::str;
 
+use crate::error::{BoxDynError, UnexpectedNullError};
 use crate::type_info::TypeInfo;
 pub(crate) use crate::value::{Value, ValueRef};
 use libsqlite3_sys::{
@@ -162,38 +163,55 @@ impl<'r> SqliteValueRef<'r> {
     // which is likely to cause bugs:
     // https://github.com/launchbadge/sqlx/issues/3179
     // (Similar bug in Postgres): https://github.com/launchbadge/sqlx/issues/3161
-    pub(super) fn int64(&self) -> Result<i64, BorrowedBlobError> {
-        self.0.int64()
+    pub(super) fn int64(&self) -> Result<i64, BoxDynError> {
+        self.not_null()?;
+        Ok(self.0.int64()?)
     }
 
-    pub(super) fn double(&self) -> Result<f64, BorrowedBlobError> {
-        self.0.double()
+    pub(super) fn double(&self) -> Result<f64, BoxDynError> {
+        self.not_null()?;
+        Ok(self.0.double()?)
     }
 
-    pub(super) fn blob_borrowed(&self) -> &'r [u8] {
+    pub(super) fn blob_borrowed(&self) -> Result<&'r [u8], BoxDynError> {
+        self.not_null()?;
         // SAFETY: lifetime is matched to `'r`
-        unsafe { self.0.blob_borrowed() }
+        Ok(unsafe { self.0.blob_borrowed() })
     }
 
-    pub(super) fn with_temp_blob<R>(&self, op: impl FnOnce(&[u8]) -> R) -> R {
-        self.0.with_blob(op)
+    pub(super) fn with_temp_blob<R>(&self, op: impl FnOnce(&[u8]) -> R) -> Result<R, BoxDynError> {
+        self.not_null()?;
+        Ok(self.0.with_blob(op))
     }
 
-    pub(super) fn blob_owned(&self) -> Vec<u8> {
+    pub(super) fn blob_owned(&self) -> Result<Vec<u8>, BoxDynError> {
         self.with_temp_blob(|blob| blob.to_vec())
     }
 
-    pub(super) fn text_borrowed(&self) -> Result<&'r str, str::Utf8Error> {
+    pub(super) fn text_borrowed(&self) -> Result<&'r str, BoxDynError> {
+        self.not_null()?;
         // SAFETY: lifetime is matched to `'r`
-        unsafe { self.0.text_borrowed() }
+        Ok(unsafe { self.0.text_borrowed() }?)
     }
 
-    pub(super) fn with_temp_text<R>(&self, op: impl FnOnce(&str) -> R) -> Result<R, str::Utf8Error> {
-        self.0.with_blob(|blob| str::from_utf8(blob).map(op))
+    pub(super) fn with_temp_text<R>(&self, op: impl FnOnce(&str) -> R) -> Result<R, BoxDynError> {
+        self.not_null()?;
+        Ok(self.0.with_blob(|blob| str::from_utf8(blob).map(op))?)
     }
 
-    pub(super) fn text_owned(&self) -> Result<String, str::Utf8Error> {
+    pub(super) fn text_owned(&self) -> Result<String, BoxDynError> {
         self.with_temp_text(|text| text.to_string())
+    }
+
+    /// Fails on NULL, as the Postgres and MySQL drivers do. SQLite would otherwise convert NULL
+    /// to 0 or an empty string, so a NULL decoded into a type that is not an `Option` would be
+    /// silently replaced. `Option<T>` checks for NULL before decoding `T`. Not in SQLx.
+    fn not_null(&self) -> Result<(), UnexpectedNullError> {
+        if self.0.is_null() {
+            Err(UnexpectedNullError)
+        } else {
+            Ok(())
+        }
     }
 }
 

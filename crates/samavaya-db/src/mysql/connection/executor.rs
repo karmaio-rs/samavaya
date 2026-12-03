@@ -11,6 +11,7 @@ use crate::mysql::io::MySqlBufExt;
 use crate::mysql::protocol::response::Status;
 use crate::mysql::protocol::statement::{BinaryRow, Execute as StatementExecute, Prepare, PrepareOk, StmtClose};
 use crate::mysql::protocol::text::{ColumnDefinition, Query, TextRow};
+use crate::mysql::protocol::{Capabilities, Packet};
 use crate::mysql::statement::{MySqlStatement, MySqlStatementMetadata};
 use crate::mysql::{
     MySql, MySqlArguments, MySqlColumn, MySqlConnection, MySqlQueryResult, MySqlRow, MySqlTypeInfo, MySqlValueFormat,
@@ -18,6 +19,7 @@ use crate::mysql::{
 use crate::sql_str::SqlStr;
 use crate::stream::try_stream;
 use crate::ustr::UStr;
+use bytes::Bytes;
 use either::Either;
 use karmaio::io::Stream;
 use std::sync::Arc;
@@ -27,19 +29,40 @@ impl MySqlConnection {
         // https://dev.mysql.com/doc/internals/en/com-stmt-prepare.html
         // https://dev.mysql.com/doc/internals/en/com-stmt-prepare-response.html#packet-COM_STMT_PREPARE_OK
 
-        self.inner.stream.send_packet(Prepare { query: sql }).await?;
+        // Tracked until fully received, so a dropped prepare is drained on next use. Callers
+        // have waited until ready, so this is the only reply owed.
+        let stream = &mut self.inner.stream;
+        stream.waiting.push_back(Waiting::Prepare);
+        stream.send_packet(Prepare { query: sql }).await?;
 
-        let ok: PrepareOk = self.inner.stream.recv().await?;
+        let ok: PrepareOk = stream.recv().await?;
+        *stream.waiting.front_mut().expect("a prepare is waiting") =
+            Waiting::prepare_metadata(&ok, stream.capabilities);
+
+        // The metadata is received whole before it is parsed, counting down as it arrives.
+        let mut packets = Vec::new();
+        while let Some(&Waiting::PrepareMetadata { packets: remaining, .. }) = stream.waiting.front()
+            && remaining > 0
+        {
+            packets.push(stream.recv_packet().await?);
+            if let Some(Waiting::PrepareMetadata { packets, .. }) = stream.waiting.front_mut() {
+                *packets -= 1;
+            }
+        }
+        stream.waiting.pop_front();
+        let mut packets = packets.into_iter();
 
         // the parameter definitions are very unreliable so we skip over them
         // as we have little use
 
         if ok.params > 0 {
             for _ in 0..ok.params {
-                let _def: ColumnDefinition = self.inner.stream.recv().await?;
+                let _def: ColumnDefinition = next_packet(&mut packets)?.decode_with(stream.capabilities)?;
             }
 
-            self.inner.stream.maybe_recv_eof().await?;
+            if !stream.capabilities.contains(Capabilities::DEPRECATE_EOF) {
+                next_packet(&mut packets)?;
+            }
         }
 
         // the column definitions are berefit the type information from the
@@ -49,7 +72,7 @@ impl MySqlConnection {
         let mut columns = Vec::new();
 
         let column_names = if ok.columns > 0 {
-            recv_result_metadata(&mut self.inner.stream, ok.columns as usize, &mut columns).await?
+            parse_result_metadata(&mut packets, stream.capabilities, ok.columns as usize, &mut columns)?
         } else {
             Default::default()
         };
@@ -89,8 +112,9 @@ impl MySqlConnection {
         let mut logger = QueryLogger::new(sql, self.inner.log_settings.clone());
 
         self.inner.stream.wait_until_ready().await?;
-        self.inner.stream.waiting.push_back(Waiting::Result);
 
+        // Each command's reply is marked as owed as the command is written, not before: a
+        // stream dropped before then must not leave the next use waiting for it.
         Ok(try_stream! {
         let sql = logger.sql().as_str();
 
@@ -116,6 +140,7 @@ impl MySqlConnection {
                     }
 
                     // https://dev.mysql.com/doc/internals/en/com-stmt-execute.html
+                    self.inner.stream.waiting.push_back(Waiting::Result);
                     self.inner.stream
                         .send_packet(StatementExecute {
                             statement: id,
@@ -130,6 +155,7 @@ impl MySqlConnection {
                         .await?;
 
                     if arguments.types.len() != metadata.parameters {
+                        self.inner.stream.send_packet(StmtClose { statement: id }).await?;
                         return Err(
                             err_protocol!(
                                 "prepared statement expected {} parameters but {} parameters were provided",
@@ -140,6 +166,7 @@ impl MySqlConnection {
                     }
 
                     // https://dev.mysql.com/doc/internals/en/com-stmt-execute.html
+                    self.inner.stream.waiting.push_back(Waiting::Result);
                     self.inner.stream
                         .send_packet(StatementExecute {
                             statement: id,
@@ -153,6 +180,7 @@ impl MySqlConnection {
                 }
             } else {
                 // https://dev.mysql.com/doc/internals/en/com-query.html
+                self.inner.stream.waiting.push_back(Waiting::Result);
                 self.inner.stream.send_packet(Query(sql)).await?;
 
                 MySqlValueFormat::Text
@@ -347,6 +375,17 @@ fn recv_next_result_column(def: &ColumnDefinition, ordinal: usize) -> Result<MyS
     })
 }
 
+/// Rejects claimed column counts above the limit MySQL and MariaDB enforce, 4096 per result set,
+/// before they size allocations: a hostile server could otherwise force an arbitrarily large one.
+fn check_column_count(num_columns: usize) -> Result<(), Error> {
+    if num_columns > 4096 {
+        return Err(err_protocol!(
+            "result-set metadata claims {num_columns} columns but the maximum supported is 4096"
+        ));
+    }
+    Ok(())
+}
+
 async fn recv_result_metadata(
     stream: &mut MySqlStream,
     num_columns: usize,
@@ -355,14 +394,7 @@ async fn recv_result_metadata(
     // the result-set metadata is primarily a listing of each output
     // column in the result-set
 
-    // MySQL (and MariaDB) enforce a hard limit of 4096 columns per result set;
-    // reject larger claimed counts before they are used to size allocations,
-    // as a hostile server could otherwise force an arbitrarily large allocation
-    if num_columns > 4096 {
-        return Err(err_protocol!(
-            "result-set metadata claims {num_columns} columns but the maximum supported is 4096"
-        ));
-    }
+    check_column_count(num_columns)?;
 
     let mut column_names = HashMap::with_capacity(num_columns);
 
@@ -381,4 +413,40 @@ async fn recv_result_metadata(
     stream.maybe_recv_eof().await?;
 
     Ok(column_names)
+}
+
+/// Like [`recv_result_metadata`], from packets already received. Not in SQLx.
+fn parse_result_metadata(
+    packets: &mut impl Iterator<Item = Packet<Bytes>>,
+    capabilities: Capabilities,
+    num_columns: usize,
+    columns: &mut Vec<MySqlColumn>,
+) -> Result<HashMap<UStr, usize>, Error> {
+    check_column_count(num_columns)?;
+
+    let mut column_names = HashMap::with_capacity(num_columns);
+
+    columns.clear();
+    columns.reserve(num_columns);
+
+    for ordinal in 0..num_columns {
+        let def: ColumnDefinition = next_packet(packets)?.decode_with(capabilities)?;
+
+        let column = recv_next_result_column(&def, ordinal)?;
+
+        column_names.insert(column.name.clone(), ordinal);
+        columns.push(column);
+    }
+
+    if !capabilities.contains(Capabilities::DEPRECATE_EOF) {
+        next_packet(packets)?;
+    }
+
+    Ok(column_names)
+}
+
+fn next_packet(packets: &mut impl Iterator<Item = Packet<Bytes>>) -> Result<Packet<Bytes>, Error> {
+    packets
+        .next()
+        .ok_or_else(|| err_protocol!("prepared statement metadata ended early"))
 }

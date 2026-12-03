@@ -13,7 +13,7 @@ use crate::transaction::Transaction;
 /// Acquire connections or transactions from a database in a generic way.
 ///
 /// Write functions that need a connection, or that start a transaction, against `Acquire` to
-/// accept a [`Pool`], a `&mut` connection or a `&mut` [`PoolConnection`]:
+/// accept a [`Pool`], a `&mut` connection, a `&mut` [`PoolConnection`] or a `&mut` [`Transaction`]:
 ///
 /// ```rust,ignore
 /// async fn insert_user<'a, A>(conn: A, name: &str) -> samavaya_db::Result<()>
@@ -68,6 +68,24 @@ impl<'c, C: Connection> Acquire<'c> for &'c mut C {
 
     async fn begin(self) -> Result<Transaction<'c, C::Database>, Error> {
         Transaction::begin(self, None).await
+    }
+}
+
+// Upstream keeps this impl in `transaction.rs`.
+impl<'t, DB: Database> Acquire<'t> for &'t mut Transaction<'_, DB> {
+    type Database = DB;
+
+    type Connection = &'t mut DB::Connection;
+
+    #[inline]
+    async fn acquire(self) -> Result<Self::Connection, Error> {
+        Ok(&mut **self)
+    }
+
+    /// Begins a nested transaction: a savepoint.
+    #[inline]
+    async fn begin(self) -> Result<Transaction<'t, DB>, Error> {
+        Transaction::begin(&mut **self, None).await
     }
 }
 

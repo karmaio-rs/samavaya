@@ -250,6 +250,43 @@ fn a_query_dropped_mid_flight_is_drained_on_next_use() {
 }
 
 #[test]
+fn a_dropped_prepare_closes_its_statement() {
+    async fn prepared(conn: &mut MySqlConnection) -> i64 {
+        query_scalar(
+            "SELECT COUNT(*) FROM performance_schema.prepared_statements_instances \
+             WHERE OWNER_THREAD_ID = PS_CURRENT_THREAD_ID()",
+        )
+        .fetch_one(conn)
+        .await
+        .expect("count")
+    }
+
+    with_conn(async |conn| {
+        let before = prepared(conn).await;
+
+        // Polled once, the prepare is sent and then abandoned.
+        {
+            let mut fetch = std::pin::pin!(query_scalar::<_, i64>("SELECT ?").bind(1_i64).fetch_one(&mut *conn));
+            std::future::poll_fn(|cx| {
+                let _ = fetch.as_mut().poll(cx);
+                std::task::Poll::Ready(())
+            })
+            .await;
+        }
+
+        // The next use drains the reply and closes the statement nothing refers to.
+        assert_eq!(prepared(conn).await, before);
+        let answer: i64 = query_scalar("SELECT ?")
+            .bind(5_i64)
+            .fetch_one(&mut *conn)
+            .await
+            .expect("query");
+        assert_eq!(answer, 5);
+        assert_eq!(prepared(conn).await, before + 1, "the cached statement");
+    });
+}
+
+#[test]
 fn fetch_one_leaves_the_connection_usable() {
     with_conn(async |conn| {
         let first: i64 = query_scalar("SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3")

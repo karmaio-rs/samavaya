@@ -27,6 +27,10 @@ impl TransactionManager for PgTransactionManager {
             None => begin_ansi_transaction_sql(depth),
         };
 
+        // Drain abandoned commands first, so the wait below receives only this statement's
+        // replies, errors included.
+        conn.wait_until_ready().await?;
+
         let rollback = Rollback::new(conn);
         rollback.conn.queue_simple_query(statement.as_str())?;
         // Claim the depth before the round trip, not after. `start_rollback` -- which both
@@ -36,7 +40,7 @@ impl TransactionManager for PgTransactionManager {
         // to the next borrower, whose statements silently run inside it. Unwound just below
         // if the BEGIN did not take.
         rollback.conn.inner.transaction_depth += 1;
-        rollback.conn.wait_until_ready().await?;
+        rollback.conn.recv_until_ready().await?;
         if !rollback.conn.in_transaction() {
             rollback.conn.inner.transaction_depth -= 1;
             return Err(Error::BeginFailed);

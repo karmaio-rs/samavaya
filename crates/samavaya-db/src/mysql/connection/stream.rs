@@ -11,6 +11,7 @@ use crate::mysql::MySqlConnectOptions;
 use crate::mysql::MySqlDatabaseError;
 use crate::mysql::io::MySqlBufExt;
 use crate::mysql::protocol::response::{EofPacket, ErrPacket, OkPacket, Status};
+use crate::mysql::protocol::statement::{PrepareOk, StmtClose};
 use crate::mysql::protocol::{Capabilities, Packet};
 use crate::net::socket::Socket;
 use crate::net::transport::Transport;
@@ -47,6 +48,7 @@ pub struct MySqlStream {
     deflater: Option<Deflater>,
 }
 
+/// A reply owed by the server, in the order the commands were sent.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Waiting {
     // waiting for a result set
@@ -54,6 +56,29 @@ pub(crate) enum Waiting {
 
     // waiting for a row within a result set
     Row,
+
+    /// The reply to `COM_STMT_PREPARE`, not yet received. Not in SQLx.
+    Prepare,
+
+    /// The column definitions that follow `PREPARE_OK`: `packets` more of them. A prepare
+    /// abandoned here created a statement nothing refers to, so draining it closes `statement`.
+    PrepareMetadata {
+        statement: u32,
+        packets: usize,
+    },
+}
+
+impl Waiting {
+    /// The packets that follow a `PREPARE_OK`: a definition for each parameter and column, each
+    /// group ending with an EOF packet unless `DEPRECATE_EOF` was negotiated.
+    pub(crate) fn prepare_metadata(ok: &PrepareOk, capabilities: Capabilities) -> Self {
+        let eof = usize::from(!capabilities.contains(Capabilities::DEPRECATE_EOF));
+        let group = |n: u16| if n > 0 { usize::from(n) + eof } else { 0 };
+        Self::PrepareMetadata {
+            statement: ok.statement_id,
+            packets: group(ok.params) + group(ok.columns),
+        }
+    }
 }
 
 impl MySqlStream {
@@ -131,38 +156,81 @@ impl MySqlStream {
         }
     }
 
+    /// Sends queued packets and drains the replies owed to earlier commands, such as a dropped
+    /// query's rows or a queued rollback.
+    ///
+    /// Those commands were abandoned, so a database error among their replies is discarded
+    /// rather than returned to whoever uses the connection next. Not in SQLx.
     pub(crate) async fn wait_until_ready(&mut self) -> Result<(), Error> {
         if self.needs_flush() {
             self.flush().await?;
         }
 
         while !self.waiting.is_empty() {
-            while self.waiting.front() == Some(&Waiting::Row) {
-                let packet = self.recv_packet().await?;
-
-                if !packet.is_empty() && packet[0] == 0xfe && packet.len() < 9 {
-                    let eof = packet.eof(self.capabilities)?;
-
-                    if eof.status.contains(Status::SERVER_MORE_RESULTS_EXISTS) {
-                        *self.waiting.front_mut().unwrap() = Waiting::Result;
-                    } else {
-                        self.waiting.pop_front();
-                    };
+            match self.drain_one().await {
+                // `recv_packet` has popped the command the error answered.
+                Err(Error::Database(error)) => {
+                    tracing::debug!(%error, "discarding the error of an abandoned command");
                 }
+                result => result?,
             }
+        }
 
-            while self.waiting.front() == Some(&Waiting::Result) {
-                let packet = self.recv_packet().await?;
+        Ok(())
+    }
 
-                if !packet.is_empty() && (packet[0] == 0x00 || packet[0] == 0xff) {
-                    let ok = packet.ok()?;
+    /// Receives one packet, or a few, owed to the oldest abandoned command.
+    async fn drain_one(&mut self) -> Result<(), Error> {
+        if let Some(waiting) = self.waiting.front() {
+            match *waiting {
+                Waiting::Row => {
+                    let packet = self.recv_packet().await?;
 
-                    if !ok.status.contains(Status::SERVER_MORE_RESULTS_EXISTS) {
-                        self.waiting.pop_front();
+                    if !packet.is_empty() && packet[0] == 0xfe && packet.len() < 9 {
+                        let eof = packet.eof(self.capabilities)?;
+
+                        if eof.status.contains(Status::SERVER_MORE_RESULTS_EXISTS) {
+                            *self.waiting.front_mut().unwrap() = Waiting::Result;
+                        } else {
+                            self.waiting.pop_front();
+                        };
                     }
-                } else {
-                    *self.waiting.front_mut().unwrap() = Waiting::Row;
-                    self.skip_result_metadata(packet).await?;
+                }
+
+                Waiting::Result => {
+                    let packet = self.recv_packet().await?;
+
+                    if !packet.is_empty() && (packet[0] == 0x00 || packet[0] == 0xff) {
+                        let ok = packet.ok()?;
+
+                        if !ok.status.contains(Status::SERVER_MORE_RESULTS_EXISTS) {
+                            self.waiting.pop_front();
+                        }
+                    } else {
+                        *self.waiting.front_mut().unwrap() = Waiting::Row;
+                        self.skip_result_metadata(packet).await?;
+                    }
+                }
+
+                // A failed prepare's ERR packet is consumed, and the entry popped, by
+                // `recv_packet`.
+                Waiting::Prepare => {
+                    let ok: PrepareOk = self.recv().await?;
+                    *self.waiting.front_mut().unwrap() = Waiting::prepare_metadata(&ok, self.capabilities);
+                }
+
+                Waiting::PrepareMetadata { statement, packets: 0 } => {
+                    self.waiting.pop_front();
+                    // No reply; sent with the next command.
+                    self.start_command();
+                    self.write_packet(StmtClose { statement })?;
+                }
+
+                Waiting::PrepareMetadata { .. } => {
+                    self.recv_packet().await?;
+                    if let Some(Waiting::PrepareMetadata { packets, .. }) = self.waiting.front_mut() {
+                        *packets -= 1;
+                    }
                 }
             }
         }
