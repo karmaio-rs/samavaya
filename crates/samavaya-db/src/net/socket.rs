@@ -64,6 +64,13 @@ impl<D> Socket<D> {
         self.framed.write_half_mut().write_buffer_mut()
     }
 
+    /// Returns the decoder, to change how it decodes the bytes still to come.
+    #[cfg(feature = "mysql-compression")]
+    #[inline]
+    pub(crate) fn decoder_mut(&mut self) -> &mut D {
+        self.framed.read_half_mut().decoder_mut()
+    }
+
     /// Returns `true` if queued output has not been fully written, including output whose
     /// [`flush`](Self::flush) was dropped part way.
     #[inline]

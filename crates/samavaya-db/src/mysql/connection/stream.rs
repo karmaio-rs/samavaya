@@ -15,6 +15,9 @@ use crate::mysql::protocol::{Capabilities, Packet};
 use crate::net::socket::Socket;
 use crate::net::transport::Transport;
 
+#[cfg(feature = "mysql-compression")]
+use super::compression::{Deflater, Inflater};
+
 /// The maximum total payload that we accept for a single (possibly reassembled)
 /// packet: 1 GiB, MySQL's own hard maximum for `max_allowed_packet`.
 ///
@@ -39,6 +42,9 @@ pub struct MySqlStream {
     pub(crate) waiting: VecDeque<Waiting>,
     /// `true` over TLS or a Unix socket, where a password may be sent in cleartext.
     pub(crate) is_secure: bool,
+    /// Compresses outgoing packets, once compression is on.
+    #[cfg(feature = "mysql-compression")]
+    deflater: Option<Deflater>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -72,6 +78,12 @@ impl MySqlStream {
             capabilities |= Capabilities::FOUND_ROWS;
         }
 
+        // Dropped when intersected with the server's capabilities if it does not offer zlib.
+        #[cfg(feature = "mysql-compression")]
+        if options.compression == crate::mysql::MySqlCompression::Zlib {
+            capabilities |= Capabilities::COMPRESS;
+        }
+
         #[cfg(unix)]
         let is_secure = matches!(transport, Transport::Unix(_));
         #[cfg(not(unix))]
@@ -84,11 +96,43 @@ impl MySqlStream {
             sequence_id: 0,
             socket: Socket::new(transport, MySqlCodec::default(), MAX_BUFFER),
             is_secure,
+            #[cfg(feature = "mysql-compression")]
+            deflater: None,
+        }
+    }
+
+    /// Switches to the compressed protocol, if it was negotiated. Called once authentication
+    /// succeeds: the server compresses everything after its final OK packet.
+    #[cfg(feature = "mysql-compression")]
+    pub(crate) fn start_compression(&mut self) -> Result<(), Error> {
+        if !self.capabilities.contains(Capabilities::COMPRESS) {
+            return Ok(());
+        }
+
+        let codec = self.socket.decoder_mut();
+        if codec.partial.is_some() {
+            return Err(err_protocol!("a packet was cut short when compression began"));
+        }
+        codec.inflater = Some(Inflater::default());
+        self.deflater = Some(Deflater::default());
+        Ok(())
+    }
+
+    /// Starts writing a new command: resets the sequence ids, and wraps the packets of earlier
+    /// commands, such as a queued rollback, into frames of their own. MySQL 8.4 also accepts
+    /// two commands in one frame, but libmysqlclient never sends that, so proxies may not.
+    pub(crate) fn start_command(&mut self) {
+        self.sequence_id = 0;
+
+        #[cfg(feature = "mysql-compression")]
+        if let Some(deflater) = &mut self.deflater {
+            deflater.seal(self.socket.write_buffer_mut());
+            deflater.sequence_id = 0;
         }
     }
 
     pub(crate) async fn wait_until_ready(&mut self) -> Result<(), Error> {
-        if self.socket.needs_flush() {
+        if self.needs_flush() {
             self.flush().await?;
         }
 
@@ -130,7 +174,7 @@ impl MySqlStream {
     where
         T: ProtocolEncode<Capabilities>,
     {
-        self.sequence_id = 0;
+        self.start_command();
         self.write_packet(payload)?;
         self.flush().await?;
         Ok(())
@@ -140,24 +184,48 @@ impl MySqlStream {
     where
         T: ProtocolEncode<Capabilities>,
     {
-        Packet(payload).encode_with(
-            self.socket.write_buffer_mut(),
-            (self.capabilities, &mut self.sequence_id),
-        )
+        #[cfg(feature = "mysql-compression")]
+        let buf = match &mut self.deflater {
+            Some(deflater) => &mut deflater.staging,
+            None => self.socket.write_buffer_mut(),
+        };
+        #[cfg(not(feature = "mysql-compression"))]
+        let buf = self.socket.write_buffer_mut();
+
+        Packet(payload).encode_with(buf, (self.capabilities, &mut self.sequence_id))
     }
 
     /// Returns `true` if queued packets have not been fully written.
     pub(crate) fn needs_flush(&self) -> bool {
+        #[cfg(feature = "mysql-compression")]
+        if self
+            .deflater
+            .as_ref()
+            .is_some_and(|deflater| !deflater.staging.is_empty())
+        {
+            return true;
+        }
+
         self.socket.needs_flush()
+    }
+
+    /// Wraps packets written since the last flush into compressed frames, if compression is on.
+    fn seal(&mut self) {
+        #[cfg(feature = "mysql-compression")]
+        if let Some(deflater) = &mut self.deflater {
+            deflater.seal(self.socket.write_buffer_mut());
+        }
     }
 
     /// Writes all queued packets. Dropping the future pauses the write; the next call resumes it.
     pub(crate) async fn flush(&mut self) -> Result<(), Error> {
+        self.seal();
         Ok(self.socket.flush().await?)
     }
 
     /// Flushes queued packets, then shuts down the write direction.
     pub(crate) async fn shutdown(&mut self) -> Result<(), Error> {
+        self.seal();
         Ok(self.socket.close().await?)
     }
 
@@ -169,8 +237,18 @@ impl MySqlStream {
 
         // The codec reassembles a payload split across parts, so a dropped receive loses
         // nothing.
+        // With compression, packets after the first of a frame wait in the codec; the reader
+        // asks it again after each packet, so they come out before the next read.
         let (payload, sequence_id) = self.socket.recv().await?;
         self.sequence_id = sequence_id.wrapping_add(1);
+
+        // A reply within the same command continues the frame sequence too.
+        #[cfg(feature = "mysql-compression")]
+        if let Some(deflater) = &mut self.deflater
+            && let Some(inflater) = &self.socket.decoder_mut().inflater
+        {
+            deflater.sequence_id = inflater.sequence_id.wrapping_add(1);
+        }
 
         if payload.first().ok_or(err_protocol!("Packet empty"))?.eq(&0xff) {
             self.waiting.pop_front();
@@ -219,9 +297,14 @@ impl MySqlStream {
 ///
 /// A payload of 16 MiB or more arrives as parts of exactly `0xFF_FF_FF` bytes followed by a
 /// shorter one. The parts received so far live in the codec, so a dropped receive keeps them.
+///
+/// Once compression is on, received bytes are first unwrapped from compressed frames into a
+/// buffer the codec also keeps.
 #[derive(Default)]
 pub(crate) struct MySqlCodec {
     partial: Option<BytesMut>,
+    #[cfg(feature = "mysql-compression")]
+    inflater: Option<Inflater>,
 }
 
 impl Decoder for MySqlCodec {
@@ -230,49 +313,66 @@ impl Decoder for MySqlCodec {
     type Error = Error;
 
     fn decode(&mut self, buf: &mut BytesMut) -> Result<Option<(Bytes, u8)>, Error> {
-        loop {
-            // every packet part starts with a 3-byte length and a 1-byte sequence id
-            let Some(header) = buf.get(..4) else {
-                buf.reserve(4 - buf.len());
-                return Ok(None);
-            };
-
-            let len = usize::from(header[0]) | (usize::from(header[1]) << 8) | (usize::from(header[2]) << 16);
-            let sequence_id = header[3];
-
-            if buf.len() < 4 + len {
-                // tell the reader how much more to read
-                buf.reserve(4 + len - buf.len());
-                return Ok(None);
+        #[cfg(feature = "mysql-compression")]
+        if let Some(inflater) = &mut self.inflater {
+            loop {
+                if let Some(packet) = decode_packet(&mut self.partial, &mut inflater.plain)? {
+                    return Ok(Some(packet));
+                }
+                if !inflater.read_frame(buf)? {
+                    return Ok(None);
+                }
             }
-
-            buf.advance(4);
-            let part = buf.split_to(len);
-
-            let assembled = self.partial.as_ref().map_or(0, BytesMut::len);
-            if assembled + len > MAX_PACKET_PAYLOAD_LEN {
-                return Err(err_protocol!(
-                    "reassembled packet payload of {} bytes exceeds maximum packet payload of {MAX_PACKET_PAYLOAD_LEN} bytes",
-                    assembled + len
-                ));
-            }
-
-            if len < MAX_PART_LEN {
-                let payload = match self.partial.take() {
-                    None => part.freeze(),
-                    Some(mut payload) => {
-                        payload.extend_from_slice(&part);
-                        payload.freeze()
-                    }
-                };
-                return Ok(Some((payload, sequence_id)));
-            }
-
-            // a full part: more follow
-            self.partial
-                .get_or_insert_with(|| BytesMut::with_capacity(MAX_PART_LEN * 2))
-                .extend_from_slice(&part);
         }
+
+        decode_packet(&mut self.partial, buf)
+    }
+}
+
+/// Takes the next packet out of `buf`, keeping the parts of a split payload in `partial`.
+fn decode_packet(partial: &mut Option<BytesMut>, buf: &mut BytesMut) -> Result<Option<(Bytes, u8)>, Error> {
+    loop {
+        // every packet part starts with a 3-byte length and a 1-byte sequence id
+        let Some(header) = buf.get(..4) else {
+            buf.reserve(4 - buf.len());
+            return Ok(None);
+        };
+
+        let len = usize::from(header[0]) | (usize::from(header[1]) << 8) | (usize::from(header[2]) << 16);
+        let sequence_id = header[3];
+
+        if buf.len() < 4 + len {
+            // tell the reader how much more to read
+            buf.reserve(4 + len - buf.len());
+            return Ok(None);
+        }
+
+        buf.advance(4);
+        let part = buf.split_to(len);
+
+        let assembled = partial.as_ref().map_or(0, BytesMut::len);
+        if assembled + len > MAX_PACKET_PAYLOAD_LEN {
+            return Err(err_protocol!(
+                "reassembled packet payload of {} bytes exceeds maximum packet payload of {MAX_PACKET_PAYLOAD_LEN} bytes",
+                assembled + len
+            ));
+        }
+
+        if len < MAX_PART_LEN {
+            let payload = match partial.take() {
+                None => part.freeze(),
+                Some(mut payload) => {
+                    payload.extend_from_slice(&part);
+                    payload.freeze()
+                }
+            };
+            return Ok(Some((payload, sequence_id)));
+        }
+
+        // a full part: more follow
+        partial
+            .get_or_insert_with(|| BytesMut::with_capacity(MAX_PART_LEN * 2))
+            .extend_from_slice(&part);
     }
 }
 

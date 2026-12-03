@@ -6,12 +6,16 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+#[cfg(feature = "mysql-compression")]
+mod compression;
 mod connect;
 mod parse;
 mod ssl_mode;
 
 use crate::connection::LogSettings;
 use crate::net::tls::{CertificateInput, TlsConnector};
+#[cfg(feature = "mysql-compression")]
+pub use compression::MySqlCompression;
 pub use ssl_mode::MySqlSslMode;
 
 /// Options and flags which can be used to configure a MySQL connection.
@@ -36,6 +40,7 @@ pub use ssl_mode::MySqlSslMode;
 /// | `ssl-ca` | `None` | Sets the name of a file containing a list of trusted SSL Certificate Authorities. |
 /// | `statement-cache-capacity` | `100` | The maximum number of prepared statements stored in the cache. Set to `0` to disable. |
 /// | `socket` | `None` | Path to the unix domain socket, which will be used instead of TCP if set. |
+/// | `compression` | `disabled` | `zlib` to compress traffic; needs the `mysql-compression` feature. See `MySqlConnectOptions::compression`. |
 ///
 /// # Example
 ///
@@ -86,6 +91,8 @@ pub struct MySqlConnectOptions {
     pub(crate) timezone: Option<String>,
     pub(crate) set_names: bool,
     pub(crate) found_rows: bool,
+    #[cfg(feature = "mysql-compression")]
+    pub(crate) compression: MySqlCompression,
 }
 
 impl Default for MySqlConnectOptions {
@@ -137,6 +144,8 @@ impl MySqlConnectOptions {
             timezone: Some(String::from("+00:00")),
             set_names: true,
             found_rows: true,
+            #[cfg(feature = "mysql-compression")]
+            compression: MySqlCompression::Disabled,
         }
     }
 
@@ -469,6 +478,18 @@ impl MySqlConnectOptions {
     /// The default value is set to true.
     pub fn found_rows(mut self, flag_val: bool) -> Self {
         self.found_rows = flag_val;
+        self
+    }
+
+    /// Sets whether the connection compresses its traffic. Disabled by default.
+    ///
+    /// With [`MySqlCompression::Zlib`], a server that does not offer zlib gets an uncompressed
+    /// connection rather than an error, as with libmysqlclient. Also set by the `compression`
+    /// URL parameter (`zlib` or `disabled`).
+    #[cfg(feature = "mysql-compression")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "mysql-compression")))]
+    pub fn compression(mut self, compression: MySqlCompression) -> Self {
+        self.compression = compression;
         self
     }
 }

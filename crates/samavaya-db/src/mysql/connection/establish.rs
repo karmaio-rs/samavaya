@@ -146,6 +146,9 @@ impl<'a> DoHandshake<'a> {
             }
         }
 
+        #[cfg(feature = "mysql-compression")]
+        stream.start_compression()?;
+
         Ok(stream)
     }
 }

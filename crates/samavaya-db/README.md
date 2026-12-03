@@ -39,6 +39,7 @@ No features are enabled by default.
 | `postgres` | PostgreSQL driver         |
 | `mysql`    | MySQL and MariaDB driver  |
 | `mysql-rsa` | RSA password encryption for MySQL's `caching_sha2_password` and `sha256_password` over plaintext connections. Not needed over TLS or Unix sockets. |
+| `mysql-compression` | zlib protocol compression for MySQL and MariaDB, in pure Rust. Off on each connection until enabled with `MySqlConnectOptions::compression` or `?compression=zlib`; worth it on slow links, not usually within a data centre. zstd is not supported. |
 | `sqlite`   | SQLite driver, with SQLite built from bundled source and linked statically. Needs a C compiler. |
 | `sqlite-unbundled` | SQLite driver, linked against the system's SQLite instead. Generates bindings at build time, which needs `libclang`. |
 | `sqlite-deserialize`, `sqlite-load-extension`, `sqlite-preupdate-hook`, `sqlite-regexp`, `sqlite-unlock-notify` | Optional SQLite features: serializing databases to memory, loading extensions, the preupdate hook, a `REGEXP` function, and waiting on shared-cache locks. The bundled SQLite supports all of them; a system SQLite may be built without some, as macOS's is without extension loading, the preupdate hook and unlock notification. |

@@ -15,6 +15,8 @@ use crate::mysql::{MySql, MySqlConnectOptions};
 use crate::statement_cache::StatementCache;
 
 mod auth;
+#[cfg(feature = "mysql-compression")]
+mod compression;
 mod establish;
 mod executor;
 mod mariadb_auth;

@@ -71,6 +71,18 @@ impl MySqlConnectOptions {
                     options = options.timezone(Some(value.to_string()));
                 }
 
+                #[cfg(feature = "mysql-compression")]
+                "compression" => {
+                    options = options.compression(value.parse()?);
+                }
+
+                #[cfg(not(feature = "mysql-compression"))]
+                "compression" => {
+                    return Err(Error::Configuration(
+                        "the `compression` URL parameter needs the `mysql-compression` feature".into(),
+                    ));
+                }
+
                 _ => {}
             }
         }
@@ -105,6 +117,11 @@ impl MySqlConnectOptions {
         }
 
         url.query_pairs_mut().append_pair("charset", &self.charset);
+
+        #[cfg(feature = "mysql-compression")]
+        if self.compression == crate::mysql::MySqlCompression::Zlib {
+            url.query_pairs_mut().append_pair("compression", "zlib");
+        }
 
         if let Some(collation) = &self.collation {
             url.query_pairs_mut().append_pair("charset", collation);

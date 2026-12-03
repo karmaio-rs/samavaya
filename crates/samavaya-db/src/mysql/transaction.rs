@@ -62,7 +62,7 @@ impl TransactionManager for MySqlTransactionManager {
 
         if depth > 0 {
             conn.inner.stream.waiting.push_back(Waiting::Result);
-            conn.inner.stream.sequence_id = 0;
+            conn.inner.stream.start_command();
             conn.inner
                 .stream
                 .write_packet(Query(rollback_ansi_transaction_sql(depth).as_str()))

@@ -5,6 +5,8 @@
 //! them privileges (`WITH GRANT OPTION`), for the authentication tests. Set `SAMAVAYA_MYSQL_SOCKET` to the server's Unix socket path to
 //! test Unix sockets.
 
+#[cfg(feature = "mysql-compression")]
+mod compression;
 mod types;
 
 use std::{env, future::Future, time::Duration};

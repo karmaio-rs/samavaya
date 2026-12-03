@@ -59,6 +59,9 @@ mysql = [
 # RSA password encryption for MySQL's `caching_sha2_password` and `sha256_password` over
 # plaintext connections. Not needed over TLS.
 mysql-rsa = ["mysql", "dep:rsa"]
+# zlib protocol compression for MySQL, enabled per connection with
+# `MySqlConnectOptions::compression`. Pure Rust; no C toolchain needed.
+mysql-compression = ["mysql", "dep:flate2"]
 # SQLite, built from the bundled source and linked statically.
 sqlite = ["_sqlite", "libsqlite3-sys/bundled"]
 # SQLite, linked against the system's library instead of the bundled source.
@@ -116,6 +119,9 @@ flume = { workspace = true, optional = true }
 indexmap = { workspace = true, optional = true }
 libsqlite3-sys = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
+
+# MySQL
+flate2 = { workspace = true, optional = true }
 
 # Postgres and MySQL
 atoi = { workspace = true, optional = true }

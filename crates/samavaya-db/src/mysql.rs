@@ -52,6 +52,9 @@ pub use column::MySqlColumn;
 pub use connection::MySqlConnection;
 pub use database::MySql;
 pub use error::MySqlDatabaseError;
+#[cfg(feature = "mysql-compression")]
+#[cfg_attr(docsrs, doc(cfg(feature = "mysql-compression")))]
+pub use options::MySqlCompression;
 pub use options::{MySqlConnectOptions, MySqlSslMode};
 pub use query_result::MySqlQueryResult;
 pub use row::MySqlRow;
