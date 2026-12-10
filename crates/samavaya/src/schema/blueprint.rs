@@ -1,8 +1,8 @@
 //! The blueprint of a table: the columns, keys and indexes a create or alter declares.
 
 use crate::sql::ast::ddl::{
-    AlterCommand, AlterTable, ColumnDef, ColumnType, Constraint, CreateTable, DefaultValue, ForeignAction, ForeignKey,
-    ForeignRef, Key, SchemaStatement,
+    Algorithm, AlterCommand, AlterLock, AlterTable, ColumnDef, ColumnType, Constraint, CreateTable, DefaultValue,
+    ForeignAction, ForeignKey, ForeignRef, Generated, Key, SchemaStatement,
 };
 use crate::sql::ast::{Name, Table};
 
@@ -69,12 +69,15 @@ pub struct Blueprint {
     indexes: Vec<IndexDefinition>,
     foreign_keys: Vec<ForeignKeyDefinition>,
     commands: Vec<Command>,
+    algorithm: Option<Algorithm>,
+    lock: Option<AlterLock>,
 }
 
 enum Command {
     Column(usize),
     Index(usize),
     Foreign(usize),
+    Check { name: Name, expression: String },
     Alter(AlterCommand),
 }
 
@@ -190,6 +193,8 @@ impl Blueprint {
             indexes: Vec::new(),
             foreign_keys: Vec::new(),
             commands: Vec::new(),
+            algorithm: None,
+            lock: None,
         }
     }
 
@@ -348,6 +353,7 @@ impl Blueprint {
             kind,
             columns,
             name: None,
+            concurrently: false,
         });
         self.indexes.last_mut().expect("just added")
     }
@@ -376,6 +382,27 @@ impl Blueprint {
             ..ForeignKeyDefinition::default()
         });
         self.foreign_keys.last_mut().expect("just added")
+    }
+
+    /// Adds a check constraint named `name`, whose condition is the SQL `sql`:
+    /// `t.check("price_positive", "price >= 0")`. MySQL enforces checks from version 8.0.16.
+    pub fn check(&mut self, name: &str, sql: &str) {
+        self.commands.push(Command::Check {
+            name: name.to_owned().into(),
+            expression: sql.to_owned(),
+        });
+    }
+
+    /// Carries out each `ALTER TABLE` with `ALGORITHM=..` on MySQL and MariaDB, failing if the
+    /// change can't be made that way. Other databases ignore it.
+    pub fn algorithm(&mut self, algorithm: Algorithm) {
+        self.algorithm = Some(algorithm);
+    }
+
+    /// Carries out each `ALTER TABLE` with `LOCK=..` on MySQL and MariaDB, failing if the change
+    /// needs a stronger lock. Other databases ignore it.
+    pub fn lock(&mut self, lock: AlterLock) {
+        self.lock = Some(lock);
     }
 
     // Changes.
@@ -433,6 +460,11 @@ impl Blueprint {
             },
         };
         self.alter(AlterCommand::DropForeign(foreign));
+    }
+
+    /// Drops the check constraint named `name`.
+    pub fn drop_check(&mut self, name: &str) {
+        self.alter(AlterCommand::DropCheck(name.to_owned().into()));
     }
 
     /// Drops the foreign key on `column`, then the column.
@@ -498,6 +530,7 @@ impl Blueprint {
                 .unwrap_or_else(|| key_name(&self.table.name, &index.columns, kind)),
             columns: index.columns.clone(),
             named: index.name.is_some(),
+            concurrently: index.concurrently,
         };
         match index.kind {
             IndexKind::Primary => Constraint::Primary(key),
@@ -515,6 +548,7 @@ impl Blueprint {
                 kind: IndexKind::Primary,
                 columns: columns.clone(),
                 name: None,
+                concurrently: false,
             }));
         }
         if column.unique {
@@ -522,6 +556,7 @@ impl Blueprint {
                 kind: IndexKind::Unique,
                 columns: columns.clone(),
                 name: None,
+                concurrently: false,
             }));
         }
         if column.index {
@@ -529,6 +564,7 @@ impl Blueprint {
                 kind: IndexKind::Index,
                 columns: columns.clone(),
                 name: None,
+                concurrently: false,
             }));
         }
         match &column.foreign {
@@ -568,6 +604,10 @@ impl Blueprint {
                 }
                 Command::Index(i) => constraints.push(self.index_constraint(&self.indexes[*i])),
                 Command::Foreign(i) => constraints.push(Constraint::Foreign(self.foreign_key(&self.foreign_keys[*i])?)),
+                Command::Check { name, expression } => constraints.push(Constraint::Check {
+                    name: name.clone(),
+                    expression: expression.clone(),
+                }),
                 Command::Alter(_) => return Err("a table being created has nothing to drop or rename"),
             }
         }
@@ -576,6 +616,7 @@ impl Blueprint {
                 name: key_name(&self.table.name, &primary, "primary"),
                 columns: primary,
                 named: false,
+                concurrently: false,
             };
             constraints.insert(0, Constraint::Primary(key));
         }
@@ -606,12 +647,18 @@ impl Blueprint {
                         self.foreign_key(&self.foreign_keys[*i])?,
                     )));
                 }
+                Command::Check { name, expression } => commands.push(AlterCommand::Add(Constraint::Check {
+                    name: name.clone(),
+                    expression: expression.clone(),
+                })),
                 Command::Alter(command) => commands.push(command.clone()),
             }
         }
         Ok(SchemaStatement::Alter(AlterTable {
             table: self.table,
             commands,
+            algorithm: self.algorithm,
+            lock: self.lock,
         }))
     }
 }
@@ -639,6 +686,7 @@ impl ColumnDefinition {
                 on_update_current: false,
                 auto_increment: false,
                 comment: None,
+                generated: None,
             },
             change: false,
             primary: false,
@@ -676,6 +724,25 @@ impl ColumnDefinition {
     /// Sets the column to the current time whenever its row is updated. MySQL and MariaDB only.
     pub fn use_current_on_update(&mut self) -> &mut Self {
         self.def.on_update_current = true;
+        self
+    }
+
+    /// Computes the column from the SQL expression `sql` when the row is written, and stores it.
+    pub fn stored_as(&mut self, sql: &str) -> &mut Self {
+        self.def.generated = Some(Generated {
+            expression: sql.to_owned(),
+            stored: true,
+        });
+        self
+    }
+
+    /// Computes the column from the SQL expression `sql` when it is read. Postgres has virtual
+    /// generated columns from version 18.
+    pub fn virtual_as(&mut self, sql: &str) -> &mut Self {
+        self.def.generated = Some(Generated {
+            expression: sql.to_owned(),
+            stored: false,
+        });
         self
     }
 
@@ -857,9 +924,19 @@ pub struct IndexDefinition {
     kind: IndexKind,
     columns: Vec<Name>,
     name: Option<Name>,
+    concurrently: bool,
 }
 
 impl IndexDefinition {
+    /// Builds the index on an existing table without blocking writes: Postgres's `CREATE INDEX
+    /// CONCURRENTLY`, which can't run in a transaction, so the migration must run without one.
+    /// MySQL and MariaDB build indexes without blocking writes already, and other databases
+    /// ignore it.
+    pub fn concurrently(&mut self) -> &mut Self {
+        self.concurrently = true;
+        self
+    }
+
     /// Names the index, instead of `{table}_{columns}_{kind}`. MySQL names every primary key
     /// `PRIMARY`.
     pub fn name(&mut self, name: &str) -> &mut Self {

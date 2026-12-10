@@ -324,17 +324,72 @@ async fn isolated(kind: AnyKind, url: &str, name: &str) -> String {
             .execute(&pool)
             .await
             .expect("database");
-            let (base, query) = url.split_once('?').map_or((url, None), |(b, q)| (b, Some(q)));
-            let base = &base[..base.rfind('/').expect("a database in the URL")];
-            match query {
-                Some(query) => format!("{base}/{name}?{query}"),
-                None => format!("{base}/{name}"),
-            }
+            with_database(url, name)
         }
         _ => url.to_owned(),
     };
     pool.close();
     url
+}
+
+/// `url`, naming the database `name` instead.
+fn with_database(url: &str, name: &str) -> String {
+    let (base, query) = url.split_once('?').map_or((url, None), |(b, q)| (b, Some(q)));
+    let base = &base[..base.rfind('/').expect("a database in the URL")];
+    match query {
+        Some(query) => format!("{base}/{name}?{query}"),
+        None => format!("{base}/{name}"),
+    }
+}
+
+/// Makes an empty database named `name` (a file, on SQLite), returning its URL. Postgres needs a
+/// whole database, not a schema, since `pg_dump` dumps them all.
+async fn own_database(kind: AnyKind, url: &str, name: &str) -> String {
+    use samavaya::driver::{AssertSqlSafe, raw_sql};
+
+    match kind {
+        AnyKind::Postgres => {
+            let pool = AnyPool::connect(url).await.expect("connect");
+            for sql in [
+                format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+                format!("CREATE DATABASE {name}"),
+            ] {
+                raw_sql(AssertSqlSafe(sql)).execute(&pool).await.expect("database");
+            }
+            pool.close();
+            with_database(url, name)
+        }
+        AnyKind::MySql => isolated(kind, url, name).await,
+        _ => {
+            let path = sqlite_file(name);
+            let _ = std::fs::remove_file(&path);
+            format!("sqlite://{}?mode=rwc", path.display())
+        }
+    }
+}
+
+fn sqlite_file(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("{name}-{}.db", std::process::id()))
+}
+
+/// Drops the database [`own_database`] made.
+async fn drop_own_database(kind: AnyKind, url: &str, name: &str) {
+    use samavaya::driver::{AssertSqlSafe, raw_sql};
+
+    match kind {
+        AnyKind::Postgres => {
+            let pool = AnyPool::connect(url).await.expect("connect");
+            raw_sql(AssertSqlSafe(format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)")))
+                .execute(&pool)
+                .await
+                .expect("drop");
+            pool.close();
+        }
+        AnyKind::MySql => drop_isolated(kind, url, name).await,
+        _ => {
+            let _ = std::fs::remove_file(sqlite_file(name));
+        }
+    }
 }
 
 /// Drops the schema or database [`isolated`] made.
@@ -485,4 +540,104 @@ fn embeds_a_directory_of_migrations() {
         assert!(matches!(migrator.rollback().await, Err(Error::Irreversible { .. })));
         Ok(())
     });
+}
+
+#[test]
+fn dumps_the_schema_and_loads_it_into_empty_databases() {
+    for (kind, url) in targets("dump") {
+        let (a, b) = ("samavaya_mg_dump_a", "samavaya_mg_dump_b");
+        let file = std::env::temp_dir().join(format!("samavaya-mg-dump-{kind:?}-{}.sql", std::process::id()));
+        let (name_a, name_b) = (format!("migrate-dump-a-{kind:?}"), format!("migrate-dump-b-{kind:?}"));
+        run(async {
+            let url_a = own_database(kind, &url, a).await;
+            let url_b = own_database(kind, &url, b).await;
+            let _ = std::fs::remove_file(&file);
+            db::register(&name_a, AnyPool::connect(&url_a).await.expect("connect"));
+            db::register(&name_b, AnyPool::connect(&url_b).await.expect("connect"));
+
+            let result = dump_and_load(&name_a, &name_b, &file).await;
+
+            db::unregister(&name_a).expect("registered").close();
+            db::unregister(&name_b).expect("registered").close();
+            drop_own_database(kind, &url, a).await;
+            drop_own_database(kind, &url, b).await;
+            let _ = std::fs::remove_file(&file);
+            if let Err(error) = result {
+                panic!("{kind:?}: {error}");
+            }
+        });
+    }
+}
+
+async fn dump_and_load(a: &str, b: &str, file: &std::path::Path) -> Result<()> {
+    let widgets = "mg_dump_widgets";
+    let old = || {
+        Migrator::new()
+            .schema_file(file)
+            .add(create(widgets))
+            .add(add_column(widgets, "size", "2026_01_02_000000"))
+    };
+    assert!(
+        old().connection(a).dump_schema().await.is_ok(),
+        "a database without migrations can be dumped"
+    );
+    std::fs::remove_file(file).expect("dumped");
+    assert_eq!(old().connection(a).migrate().await?.len(), 2);
+    db::using_connection(a, db::table(widgets).insert(values! { name: "not dumped" })).await?;
+    old().connection(a).dump_schema().await?;
+    let dump = std::fs::read_to_string(file).expect("dumped");
+    assert!(
+        dump.contains(widgets) && dump.contains("2026_01_02_000000_add_size_to_mg_dump_widgets"),
+        "{dump}"
+    );
+    assert!(
+        !dump.contains("not dumped"),
+        "only the migrations table's rows are dumped"
+    );
+
+    // The dumped migrations were deleted, and a new one follows.
+    let gadgets = "2026_01_03_000000_create_mg_dump_gadgets";
+    let new = || {
+        Migrator::new().schema_file(file).connection(b).add(
+            Migration::new(gadgets)
+                .up(async |_: &mut Transaction<'_>| {
+                    schema::create("mg_dump_gadgets", |t| {
+                        t.id();
+                    })
+                    .await
+                })
+                .down(async |_: &mut Transaction<'_>| schema::drop("mg_dump_gadgets").await),
+        )
+    };
+    assert_eq!(new().migrate().await?, [gadgets], "the dump is loaded first");
+    db::using_connection(b, async {
+        assert!(schema::has_column(widgets, "size").await?);
+        assert_eq!(db::table(widgets).count().await?, 0);
+        Ok::<_, Error>(())
+    })
+    .await?;
+    let statuses = new().status().await?;
+    assert_eq!(
+        states(&statuses),
+        [
+            (
+                "2026_01_01_000000_create_mg_dump_widgets",
+                MigrationState::Missing,
+                Some(1)
+            ),
+            (
+                "2026_01_02_000000_add_size_to_mg_dump_widgets",
+                MigrationState::Missing,
+                Some(1)
+            ),
+            (gadgets, MigrationState::Applied, Some(2)),
+        ]
+    );
+    assert!(new().migrate().await?.is_empty());
+
+    // `fresh` loads it again; other runs don't, and stop at the dumped migrations.
+    assert_eq!(new().fresh().await?, [gadgets]);
+    assert_eq!(new().rollback().await?, [gadgets]);
+    assert!(matches!(new().rollback().await, Err(Error::Irreversible { .. })));
+    Ok(())
 }

@@ -281,11 +281,13 @@ fn constraint(sql: &str) -> (Option<Segment>, Option<String>, Vec<String>) {
         Segment::References
     } else if token.is("UNIQUE") {
         Segment::Unique
+    } else if token.is("CHECK") {
+        Segment::Check
     } else {
         Segment::Other
     };
     let columns = match tokens[i..].iter().position(|t| t.is_punct('(')) {
-        Some(open) if kind != Segment::Other => column_list(&tokens[i + open..]),
+        Some(open) if !matches!(kind, Segment::Other | Segment::Check) => column_list(&tokens[i + open..]),
         _ => Vec::new(),
     };
     (Some(kind), name, columns)
@@ -298,6 +300,7 @@ enum Segment {
     Primary,
     References,
     Unique,
+    Check,
     Other,
 }
 
@@ -358,6 +361,8 @@ fn segments(sql: &str) -> Vec<ColumnSegment> {
                     Segment::References
                 } else if token.is("UNIQUE") {
                     Segment::Unique
+                } else if token.is("CHECK") {
+                    Segment::Check
                 } else {
                     Segment::Other
                 };
@@ -448,6 +453,32 @@ pub(crate) fn foreign_key_names(sql: &str) -> Vec<(Vec<String>, String)> {
         }
     }
     names
+}
+
+/// The expression of the generated column `column` in a `CREATE TABLE` statement.
+pub(crate) fn generated_expression(sql: &str, column: &str) -> Option<String> {
+    let table = CreateTable::parse(sql).ok()?;
+    let sql = table.items.iter().find_map(|item| match item {
+        Item::Column { name, sql } if name.eq_ignore_ascii_case(column) => Some(sql),
+        _ => None,
+    })?;
+    let tokens = tokens(sql);
+    let at = tokens.iter().position(|t| t.is("AS"))?;
+    let open = tokens.get(at + 1).filter(|t| t.is_punct('('))?;
+    let mut depth = 0;
+    for token in &tokens[at + 1..] {
+        match token.kind {
+            Kind::Punct('(') => depth += 1,
+            Kind::Punct(')') => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(sql[open.end..token.start].trim().to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Replaces the name in a `CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON ..` statement.
@@ -676,7 +707,31 @@ fn apply(create: &mut CreateTable, changes: &[RebuildChange], table: &str) -> Re
                     return Err(Error::Schema(format!("`{table}` has no primary key")));
                 }
             }
-            RebuildChange::AddForeign { sql } => create.items.push(Item::Constraint { sql: sql.clone() }),
+            RebuildChange::AddConstraint { sql } => create.items.push(Item::Constraint { sql: sql.clone() }),
+            RebuildChange::DropCheck(name) => {
+                let named = |n: Option<&str>| n.is_some_and(|n| n.eq_ignore_ascii_case(name));
+                let mut found = false;
+                create.items.retain(|item| match item {
+                    Item::Constraint { sql } => match constraint(sql) {
+                        (Some(Segment::Check), key_name, _) if named(key_name.as_deref()) => {
+                            found = true;
+                            false
+                        }
+                        _ => true,
+                    },
+                    Item::Column { .. } => true,
+                });
+                for item in &mut create.items {
+                    if let Item::Column { sql, .. } = item {
+                        let (stripped, removed) = strip(sql, |s| s.kind == Segment::Check && named(s.name.as_deref()));
+                        found |= removed;
+                        *sql = stripped;
+                    }
+                }
+                if !found {
+                    return Err(Error::Schema(format!("`{table}` has no check `{name}`")));
+                }
+            }
             RebuildChange::DropForeign { name, columns } => {
                 let matches = |key_name: Option<&str>, key_columns: &[String]| {
                     key_name.is_some_and(|n| n.eq_ignore_ascii_case(name))

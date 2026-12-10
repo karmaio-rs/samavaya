@@ -52,7 +52,7 @@ pub use blueprint::{
 };
 pub use inspect::{ColumnInfo, ForeignKeyInfo, IndexInfo};
 
-pub use crate::sql::ast::ddl::ForeignAction;
+pub use crate::sql::ast::ddl::{Algorithm, AlterLock, ForeignAction, Generated};
 
 use crate::backend::Dialect;
 use crate::backend::sealed::Sealed;

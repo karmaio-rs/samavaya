@@ -9,7 +9,7 @@ use crate::backend::Dialect;
 use crate::backend::sealed::Sealed;
 use crate::error::Result;
 use crate::query::parse_table;
-use crate::sql::ast::ddl::ForeignAction;
+use crate::sql::ast::ddl::{ForeignAction, Generated};
 
 /// A column of a table, as the database describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +26,9 @@ pub struct ColumnInfo {
     pub default: Option<String>,
     pub auto_increment: bool,
     pub comment: Option<String>,
+    /// For a generated column, its expression, in the database's own spelling, and whether it is
+    /// stored. Its `default` is then `None`.
+    pub generated: Option<Generated>,
 }
 
 /// An index of a table, including its primary key.
@@ -206,7 +209,7 @@ impl Schema {
                          pg_get_expr(d.adbin, d.adrelid) AS \"default\", \
                          (a.attidentity IN ('a', 'd') \
                           OR COALESCE(pg_get_expr(d.adbin, d.adrelid), '') LIKE 'nextval(%') AS auto_increment, \
-                         col_description(c.oid, a.attnum) AS comment \
+                         col_description(c.oid, a.attnum) AS comment, a.attgenerated::text AS generated \
                          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
                          JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_type t ON t.oid = a.atttypid \
                          LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
@@ -218,16 +221,17 @@ impl Schema {
                          CASE WHEN is_nullable = 'YES' THEN 1 ELSE 0 END AS nullable, \
                          column_default AS `default`, \
                          CASE WHEN extra LIKE '%auto_increment%' THEN 1 ELSE 0 END AS auto_increment, \
-                         column_comment AS comment \
+                         column_comment AS comment, extra AS extra, generation_expression AS generation \
                          FROM information_schema.columns WHERE table_name = $1 AND table_schema = {schema} \
                          ORDER BY ordinal_position"
                     ),
                     Dialect::Sqlite => format!(
-                        "SELECT name, type, \"notnull\", dflt_value, pk, \
-                         (SELECT COUNT(*) FROM pragma_table_xinfo($1, '{}') WHERE pk > 0) AS keys \
-                         FROM pragma_table_xinfo($1, '{}') WHERE hidden != 1 ORDER BY cid",
+                        "SELECT name, type, \"notnull\", dflt_value, pk, hidden, \
+                         (SELECT COUNT(*) FROM pragma_table_xinfo($1, '{0}') WHERE pk > 0) AS keys, \
+                         (SELECT sql FROM {1}.sqlite_master WHERE type = 'table' AND name = $1) AS \"sql\" \
+                         FROM pragma_table_xinfo($1, '{0}') WHERE hidden != 1 ORDER BY cid",
                         sqlite_schema(&schema),
-                        sqlite_schema(&schema),
+                        schema,
                     ),
                 };
                 (sql, params)
@@ -240,14 +244,27 @@ impl Schema {
                     let full_type = text(row, "type")?.to_lowercase();
                     let type_name = full_type.split('(').next().unwrap_or_default().trim().to_owned();
                     let rowid = get_i64(row, "pk")? == 1 && get_i64(row, "keys")? == 1 && type_name == "integer";
+                    let name = text(row, "name")?;
+                    // Hidden columns 2 and 3 are virtual and stored generated columns.
+                    let hidden = get_i64(row, "hidden")?;
+                    let generated = match hidden {
+                        2 | 3 => Some(Generated {
+                            expression: optional_text(row, "sql")?
+                                .and_then(|sql| sqlite::generated_expression(&sql, &name))
+                                .unwrap_or_default(),
+                            stored: hidden == 3,
+                        }),
+                        _ => None,
+                    };
                     return Ok(ColumnInfo {
-                        name: text(row, "name")?,
+                        name,
                         type_name,
                         full_type,
                         nullable: get_i64(row, "notnull")? == 0,
                         default: optional_text(row, "dflt_value")?,
                         auto_increment: rowid,
                         comment: None,
+                        generated,
                     });
                 }
                 let mut default = optional_text(row, "default")?;
@@ -255,6 +272,28 @@ impl Schema {
                 if dialect == Dialect::MariaDb && default.as_deref() == Some("NULL") {
                     default = None;
                 }
+                let generated = if dialect == Dialect::Postgres {
+                    match optional_text(row, "generated")?.as_deref() {
+                        // Postgres keeps the expression where defaults go.
+                        Some(kind @ ("s" | "v")) => Some(Generated {
+                            expression: default.take().unwrap_or_default(),
+                            stored: kind == "s",
+                        }),
+                        _ => None,
+                    }
+                } else {
+                    let extra = optional_text(row, "extra")?.unwrap_or_default().to_ascii_uppercase();
+                    match optional_text(row, "generation")?.filter(|g| !g.is_empty()) {
+                        Some(expression) if extra.contains("GENERATED") => {
+                            default = None;
+                            Some(Generated {
+                                expression,
+                                stored: extra.contains("STORED") || extra.contains("PERSISTENT"),
+                            })
+                        }
+                        _ => None,
+                    }
+                };
                 Ok(ColumnInfo {
                     name: text(row, "name")?,
                     type_name: text(row, "type_name")?.to_lowercase(),
@@ -263,6 +302,7 @@ impl Schema {
                     default,
                     auto_increment: flag(row, "auto_increment", dialect)?,
                     comment: optional_text(row, "comment")?.filter(|c| !c.is_empty()),
+                    generated,
                 })
             })
             .collect()

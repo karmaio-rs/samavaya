@@ -37,7 +37,7 @@ tls = ["samavaya-db/tls"]
 # The schema builder, `samavaya::schema` (decision 0015).
 schema = []
 # The migration runner, `samavaya::migrate`, and the `migrations!` macro (decision 0015).
-migrate = ["schema"]
+migrate = ["schema", "karmaio/process"]
 
 # Type integrations, forwarded to `samavaya-db`.
 bigdecimal = ["samavaya-db/bigdecimal"]

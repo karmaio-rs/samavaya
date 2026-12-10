@@ -242,6 +242,12 @@ impl SqliteConnectOptions {
         &self.filename
     }
 
+    /// Whether the database lives in memory, without a file of its own: `sqlite::memory:` or
+    /// [`in_memory`](Self::in_memory).
+    pub fn is_in_memory(&self) -> bool {
+        self.in_memory
+    }
+
     /// Set the thread stack size in bytes for the SQLite worker thread.
     ///
     /// **This is an advanced option.** By default (`None`), samavaya uses the Rust standard library's

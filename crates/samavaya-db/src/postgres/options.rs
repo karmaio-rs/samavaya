@@ -575,6 +575,21 @@ impl PgConnectOptions {
         &self.username
     }
 
+    /// Get the password, if one is set. Tools run on the same database, such as a schema
+    /// dump, need it.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use samavaya_db::postgres::PgConnectOptions;
+    /// let options = PgConnectOptions::new()
+    ///     .password("secret");
+    /// assert_eq!(options.get_password(), Some("secret"));
+    /// ```
+    pub fn get_password(&self) -> Option<&str> {
+        self.password.as_deref()
+    }
+
     /// Get the current database name.
     ///
     /// # Example

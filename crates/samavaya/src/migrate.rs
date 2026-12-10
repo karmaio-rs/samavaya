@@ -73,10 +73,20 @@
 //! The migrations table records each applied migration's checksum. [`Migrator::migrate`] refuses
 //! to run while an applied migration has changed since it ran: revert the change, or accept it
 //! with [`Migrator::repair`].
+//!
+//! # Schema dumps
+//!
+//! Once old migrations pile up, [`Migrator::dump_schema`] writes the database's schema and the
+//! migrations table's rows to the [schema file](Migrator::schema_file), and the migrations it
+//! records can be deleted. `migrate` on a database without the migrations table, such as a new
+//! test database, loads the dump first, then applies the migrations after it. Dumps are made and
+//! loaded with each database's own tools: `pg_dump` and `psql`, `mysqldump` and `mysql`, and
+//! `sqlite3`.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::Rc;
 
@@ -100,6 +110,8 @@ use crate::error::{Error, Result};
 use crate::query::parse_table;
 use crate::schema::{Schema, inspect};
 use crate::sql::push_ident;
+
+mod dump;
 
 type Running<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
 type InTransaction = Rc<dyn for<'a, 'b> Fn(&'a mut Transaction<'b>) -> Running<'a>>;
@@ -265,6 +277,7 @@ pub struct Migrator {
     migrations: Vec<Migration>,
     table: String,
     connection: Option<String>,
+    schema_file: Option<PathBuf>,
 }
 
 impl Default for Migrator {
@@ -280,6 +293,7 @@ impl Migrator {
             migrations: Vec::new(),
             table: "migrations".into(),
             connection: None,
+            schema_file: None,
         }
     }
 
@@ -308,6 +322,20 @@ impl Migrator {
         self
     }
 
+    /// Keeps a schema dump at `path`: [`dump_schema`](Self::dump_schema) writes it, and
+    /// [`migrate`](Self::migrate) and [`fresh`](Self::fresh) load it into a database without the
+    /// migrations table, if the file exists, before applying the migrations the dump doesn't
+    /// record. The file is read when it is loaded, so a new dump needs no rebuild.
+    ///
+    /// Loading a dump runs `psql` on Postgres and `mysql` (or MariaDB's `mariadb`) on MySQL and
+    /// MariaDB, which must be on `PATH`; SQLite loads it through the migrator's connection. A
+    /// dump is one database's SQL, so keep one per database, such as `schema/postgres.sql`.
+    #[must_use]
+    pub fn schema_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.schema_file = Some(path.into());
+        self
+    }
+
     /// The migrations, in the order they run.
     pub fn migrations(&self) -> Vec<&Migration> {
         let mut migrations: Vec<_> = self.migrations.iter().collect();
@@ -331,7 +359,7 @@ impl Migrator {
     /// since they ran, and [`Error::MigrationFailed`] if a migration fails; the migrations before
     /// it stay applied.
     pub async fn migrate(&self) -> Result<Vec<String>> {
-        self.locked(async |run| run.migrate().await).await
+        self.locked(true, async |run| run.migrate().await).await
     }
 
     /// Reverts the last batch of migrations, newest first, and returns their names.
@@ -342,7 +370,7 @@ impl Migrator {
     /// [`Error::MigrationFailed`] if a migration fails; the migrations reverted before it stay
     /// reverted.
     pub async fn rollback(&self) -> Result<Vec<String>> {
-        self.locked(async |run| {
+        self.locked(false, async |run| {
             let applied = run.applied().await?;
             let last = applied.iter().map(|a| a.batch).max();
             let batch: Vec<_> = applied.into_iter().filter(|a| Some(a.batch) == last).collect();
@@ -357,7 +385,7 @@ impl Migrator {
     ///
     /// As for [`rollback`](Self::rollback).
     pub async fn rollback_steps(&self, steps: usize) -> Result<Vec<String>> {
-        self.locked(async |run| {
+        self.locked(false, async |run| {
             let mut applied = run.applied().await?;
             let keep = applied.len().saturating_sub(steps);
             run.revert(applied.split_off(keep)).await
@@ -371,7 +399,7 @@ impl Migrator {
     ///
     /// As for [`rollback`](Self::rollback).
     pub async fn reset(&self) -> Result<Vec<String>> {
-        self.locked(async |run| {
+        self.locked(false, async |run| {
             let applied = run.applied().await?;
             run.revert(applied).await
         })
@@ -385,7 +413,7 @@ impl Migrator {
     ///
     /// As for [`reset`](Self::reset) and [`migrate`](Self::migrate).
     pub async fn refresh(&self) -> Result<Vec<String>> {
-        self.locked(async |run| {
+        self.locked(false, async |run| {
             let applied = run.applied().await?;
             run.revert(applied).await?;
             run.migrate().await
@@ -400,10 +428,10 @@ impl Migrator {
     ///
     /// Returns an error if a table can't be dropped, and as for [`migrate`](Self::migrate).
     pub async fn fresh(&self) -> Result<Vec<String>> {
-        self.locked(async |run| {
+        self.locked(false, async |run| {
             // The migrations table goes too, and starts again empty.
             Schema::pinned(run.shared.clone()).drop_all_tables().await?;
-            run.ensure_table().await?;
+            run.ensure_table(true).await?;
             run.migrate().await
         })
         .await
@@ -416,7 +444,7 @@ impl Migrator {
     ///
     /// Returns an error if the migrations table can't be read or updated.
     pub async fn repair(&self) -> Result<Vec<String>> {
-        self.locked(async |run| {
+        self.locked(false, async |run| {
             let applied = run.applied().await?;
             let mut repaired = Vec::new();
             for migration in self.migrations() {
@@ -439,6 +467,29 @@ impl Migrator {
         .await
     }
 
+    /// Writes a dump of the database to the [schema file](Self::schema_file): every table,
+    /// index, view and routine it has, then the rows of the migrations table. Once a dump records
+    /// them, the migrations it covers can be deleted; databases that already ran them list them
+    /// as [`Missing`](MigrationState::Missing), which `migrate` passes over.
+    ///
+    /// Dumps are made with each database's own tools, which must be on `PATH`: `pg_dump` on
+    /// Postgres, `mysqldump` (or MariaDB's `mariadb-dump`) on MySQL and MariaDB, and `sqlite3`
+    /// on SQLite, which can't dump an in-memory database. The tools connect as the pool's
+    /// connections do, with the password in their environment (Postgres) or in an option file
+    /// only its owner can read (MySQL), never on their command line; TLS certificates aren't
+    /// passed on, so set them through the tools' own environment variables.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no schema file is set, a tool is missing or fails, or the file can't
+    /// be written.
+    pub async fn dump_schema(&self) -> Result<()> {
+        let Some(path) = &self.schema_file else {
+            return Err(Error::Schema("dump_schema needs a schema file".into()));
+        };
+        dump::dump(&self.connection_handle()?, &self.table, path).await
+    }
+
     /// Every migration, declared or applied, in the order of their names, with where it stands.
     ///
     /// # Errors
@@ -457,7 +508,8 @@ impl Migrator {
     }
 
     /// Runs `work` holding the migration lock, with the migrator's connection as the default.
-    async fn locked<T>(&self, work: impl AsyncFnOnce(&Run<'_>) -> Result<T>) -> Result<T> {
+    /// `load` loads the schema dump if the migrations table doesn't exist yet.
+    async fn locked<T>(&self, load: bool, work: impl AsyncFnOnce(&Run<'_>) -> Result<T>) -> Result<T> {
         let mut names: Vec<_> = self.migrations.iter().map(|m| m.name.as_str()).collect();
         names.sort_unstable();
         if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
@@ -479,7 +531,7 @@ impl Migrator {
         if dialect != Dialect::Sqlite {
             run.lock().await?;
             let result = db::using_connection(&name, async {
-                run.ensure_table().await?;
+                run.ensure_table(load).await?;
                 work(&run).await
             })
             .await;
@@ -504,7 +556,7 @@ impl Migrator {
                 .await?;
             let result = root
                 .scope(db::using_connection(&name, async {
-                    run.ensure_table().await?;
+                    run.ensure_table(load).await?;
                     work(&run).await
                 }))
                 .await;
@@ -593,11 +645,21 @@ impl Run<'_> {
         }
     }
 
-    /// Creates the migrations table if it doesn't exist.
-    async fn ensure_table(&self) -> Result<()> {
+    /// Creates the migrations table if it doesn't exist, first loading the schema dump if `load`
+    /// and there is one.
+    async fn ensure_table(&self, load: bool) -> Result<()> {
         let schema = Schema::pinned(self.shared.clone());
         if schema.has_table(&self.migrator.table).await? {
             return Ok(());
+        }
+        if load
+            && let Some(path) = &self.migrator.schema_file
+            && path.exists()
+        {
+            dump::load(self, path).await?;
+            if schema.has_table(&self.migrator.table).await? {
+                return Ok(());
+            }
         }
         schema
             .create(&self.migrator.table, |t| {

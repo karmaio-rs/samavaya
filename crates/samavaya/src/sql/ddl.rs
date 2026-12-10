@@ -8,8 +8,8 @@ use crate::backend::Dialect;
 use crate::sql::CompileError;
 use crate::sql::ast::Table;
 use crate::sql::ast::ddl::{
-    AlterCommand, AlterTable, ColumnDef, ColumnType, Constraint, CreateTable, DefaultValue, ForeignAction, ForeignKey,
-    ForeignRef, Key, SchemaStatement,
+    Algorithm, AlterCommand, AlterLock, AlterTable, ColumnDef, ColumnType, Constraint, CreateTable, DefaultValue,
+    ForeignAction, ForeignKey, ForeignRef, Key, SchemaStatement,
 };
 use crate::sql::compile::{push_ident, push_literal};
 
@@ -54,8 +54,8 @@ pub(crate) enum RebuildChange {
         sql: String,
     },
     DropPrimary,
-    /// Adds a foreign key, given its table constraint's SQL.
-    AddForeign {
+    /// Adds a foreign key or check, given its table constraint's SQL.
+    AddConstraint {
         sql: String,
     },
     /// Drops a foreign key, found by name or by its columns.
@@ -63,6 +63,7 @@ pub(crate) enum RebuildChange {
         name: String,
         columns: Option<Vec<String>>,
     },
+    DropCheck(String),
 }
 
 /// Compiles `statement` for `dialect`.
@@ -70,6 +71,7 @@ pub(crate) fn compile_schema(statement: &SchemaStatement, dialect: Dialect) -> R
     let mut c = Ddl {
         dialect,
         steps: Vec::new(),
+        alter_options: String::new(),
     };
     match statement {
         SchemaStatement::Create(create) => c.create(create)?,
@@ -91,6 +93,8 @@ pub(crate) fn compile_schema(statement: &SchemaStatement, dialect: Dialect) -> R
 struct Ddl {
     dialect: Dialect,
     steps: Vec<Step>,
+    /// MySQL's `ALGORITHM` and `LOCK` options, appended to each `ALTER TABLE`.
+    alter_options: String,
 }
 
 /// An `ALTER TABLE` clause, or a statement of its own.
@@ -186,6 +190,10 @@ impl Ddl {
                     sql.push_str(", ");
                     sql.push_str(&self.foreign(foreign));
                 }
+                Constraint::Check { name, expression } => {
+                    sql.push_str(", ");
+                    sql.push_str(&self.check(name, expression));
+                }
                 Constraint::Unique(key) if self.dialect == Dialect::Postgres => {
                     sql.push_str(", ");
                     sql.push_str(&self.unique_constraint(key));
@@ -201,8 +209,9 @@ impl Ddl {
                     sql.push(' ');
                     self.columns(&mut sql, &key.columns);
                 }
-                Constraint::Unique(key) => indexes.push(self.create_index(table, key, true)),
-                Constraint::Index(key) => indexes.push(self.create_index(table, key, false)),
+                // A new table has no writes to let through: no `CONCURRENTLY`.
+                Constraint::Unique(key) => indexes.push(self.create_index(table, key, true, false)),
+                Constraint::Index(key) => indexes.push(self.create_index(table, key, false, false)),
             }
         }
         sql.push(')');
@@ -234,6 +243,19 @@ impl Ddl {
     fn alter(&mut self, alter: &AlterTable) -> Result {
         if self.dialect == Dialect::Sqlite {
             return self.alter_sqlite(alter);
+        }
+
+        if self.mysql() {
+            for option in [
+                alter.algorithm.map(|a| format!("ALGORITHM={}", a.sql())),
+                alter.lock.map(|l| format!("LOCK={}", l.sql())),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                self.alter_options.push_str(", ");
+                self.alter_options.push_str(&option);
+            }
         }
 
         let table = &alter.table;
@@ -279,6 +301,7 @@ impl Ddl {
         self.table(&mut sql, table);
         sql.push(' ');
         sql.push_str(&clauses.join(", "));
+        sql.push_str(&self.alter_options);
         self.steps.push(Step::Sql(sql));
     }
 
@@ -296,6 +319,9 @@ impl Ddl {
             AlterCommand::ChangeColumn(column) => {
                 if column.auto_increment {
                     return Err(self.unsupported("changing a column to auto-increment"));
+                }
+                if column.generated.is_some() {
+                    return Err(self.unsupported("changing a generated column"));
                 }
                 let mut name = String::new();
                 self.ident(&mut name, &column.name);
@@ -340,14 +366,26 @@ impl Ddl {
             AlterCommand::Add(Constraint::Primary(key)) => {
                 pieces.push(Piece::Clause(format!("ADD {}", self.primary(key))));
             }
+            AlterCommand::Add(Constraint::Unique(key)) if key.concurrently => {
+                // Built concurrently as an index, then made the constraint at once.
+                pieces.push(Piece::Statement(self.create_index(table, key, true, true)));
+                let mut sql = String::from("ADD CONSTRAINT ");
+                self.ident(&mut sql, &key.name);
+                sql.push_str(" UNIQUE USING INDEX ");
+                self.ident(&mut sql, &key.name);
+                pieces.push(Piece::Clause(sql));
+            }
             AlterCommand::Add(Constraint::Unique(key)) => {
                 pieces.push(Piece::Clause(format!("ADD {}", self.unique_constraint(key))));
             }
             AlterCommand::Add(Constraint::Index(key)) => {
-                pieces.push(Piece::Statement(self.create_index(table, key, false)));
+                pieces.push(Piece::Statement(self.create_index(table, key, false, true)));
             }
             AlterCommand::Add(Constraint::Foreign(foreign)) => {
                 pieces.push(Piece::Clause(format!("ADD {}", self.foreign(foreign))));
+            }
+            AlterCommand::Add(Constraint::Check { name, expression }) => {
+                pieces.push(Piece::Clause(format!("ADD {}", self.check(name, expression))));
             }
             AlterCommand::DropIndex(name) => {
                 let mut sql = String::from("DROP INDEX ");
@@ -356,6 +394,7 @@ impl Ddl {
             }
             AlterCommand::DropUnique(name)
             | AlterCommand::DropForeign(ForeignRef { name, .. })
+            | AlterCommand::DropCheck(name)
             | AlterCommand::DropPrimary(Some(name)) => {
                 let mut sql = String::from("DROP CONSTRAINT ");
                 self.ident(&mut sql, name);
@@ -437,6 +476,16 @@ impl Ddl {
                 self.ident(&mut sql, &foreign.name);
                 false
             }
+            AlterCommand::Add(Constraint::Check { name, expression }) => {
+                sql.push_str("ADD ");
+                sql.push_str(&self.check(name, expression));
+                false
+            }
+            AlterCommand::DropCheck(name) => {
+                sql.push_str("DROP CONSTRAINT ");
+                self.ident(&mut sql, name);
+                false
+            }
             AlterCommand::RenameIndex { from, to } => {
                 sql.push_str("RENAME INDEX ");
                 self.ident(&mut sql, from);
@@ -482,16 +531,20 @@ impl Ddl {
                 }
                 AlterCommand::Add(Constraint::Primary(key)) => RebuildChange::AddPrimary { sql: self.primary(key) },
                 AlterCommand::Add(Constraint::Unique(key)) => {
-                    self.steps.push(Step::Sql(self.create_index(table, key, true)));
+                    self.steps.push(Step::Sql(self.create_index(table, key, true, false)));
                     continue;
                 }
                 AlterCommand::Add(Constraint::Index(key)) => {
-                    self.steps.push(Step::Sql(self.create_index(table, key, false)));
+                    self.steps.push(Step::Sql(self.create_index(table, key, false, false)));
                     continue;
                 }
-                AlterCommand::Add(Constraint::Foreign(foreign)) => RebuildChange::AddForeign {
+                AlterCommand::Add(Constraint::Foreign(foreign)) => RebuildChange::AddConstraint {
                     sql: self.foreign(foreign),
                 },
+                AlterCommand::Add(Constraint::Check { name, expression }) => RebuildChange::AddConstraint {
+                    sql: self.check(name, expression),
+                },
+                AlterCommand::DropCheck(name) => RebuildChange::DropCheck(name.to_string()),
                 AlterCommand::DropIndex(name) | AlterCommand::DropUnique(name) => {
                     let mut sql = String::from("DROP INDEX ");
                     self.index_name(&mut sql, table, name);
@@ -527,10 +580,11 @@ impl Ddl {
         Ok(())
     }
 
-    /// Whether SQLite can add `column` with `ALTER TABLE .. ADD COLUMN`: not a key, not
-    /// `NOT NULL` without a default, and with a constant default.
+    /// Whether SQLite can add `column` with `ALTER TABLE .. ADD COLUMN`: not a key, not stored
+    /// generated, not `NOT NULL` without a default, and with a constant default.
     fn adds_in_place(column: &ColumnDef) -> bool {
         !column.auto_increment
+            && column.generated.as_ref().is_none_or(|g| !g.stored)
             && (column.nullable || column.default.is_some())
             && !matches!(
                 column.default,
@@ -558,11 +612,19 @@ impl Ddl {
         if column.on_update_current && !self.mysql() {
             return Err(self.unsupported("ON UPDATE CURRENT_TIMESTAMP"));
         }
+        if column.generated.is_some() && (column.default.is_some() || column.auto_increment) {
+            return Err(CompileError::Invalid("a generated column has no default"));
+        }
 
         let mut sql = String::new();
         self.ident(&mut sql, &column.name);
         sql.push(' ');
         sql.push_str(&self.ty(&column.ty)?);
+        if let Some(generated) = &column.generated {
+            sql.push_str(" GENERATED ALWAYS AS (");
+            sql.push_str(&generated.expression);
+            sql.push_str(if generated.stored { ") STORED" } else { ") VIRTUAL" });
+        }
 
         match self.dialect {
             Dialect::Postgres => {
@@ -572,6 +634,8 @@ impl Ddl {
                     sql.push_str(" NOT NULL");
                 }
             }
+            // MariaDB takes no nullability on a generated column, whose expression decides it.
+            Dialect::MariaDb if column.generated.is_some() => {}
             Dialect::MySql | Dialect::MariaDb => {
                 sql.push_str(if column.nullable { " NULL" } else { " NOT NULL" });
             }
@@ -781,12 +845,16 @@ impl Ddl {
         sql
     }
 
-    fn create_index(&self, table: &Table, key: &Key, unique: bool) -> String {
+    /// `CREATE INDEX`; `concurrently` allows Postgres's `CONCURRENTLY`, if the key asks for it.
+    fn create_index(&self, table: &Table, key: &Key, unique: bool, concurrently: bool) -> String {
         let mut sql = String::from(if unique {
             "CREATE UNIQUE INDEX "
         } else {
             "CREATE INDEX "
         });
+        if concurrently && key.concurrently && self.dialect == Dialect::Postgres {
+            sql.push_str("CONCURRENTLY ");
+        }
         // SQLite puts an index in its table's schema by qualifying the index, not the table.
         if self.dialect == Dialect::Sqlite {
             self.index_name(&mut sql, table, &key.name);
@@ -799,6 +867,15 @@ impl Ddl {
         }
         sql.push(' ');
         self.columns(&mut sql, &key.columns);
+        sql
+    }
+
+    fn check(&self, name: &str, expression: &str) -> String {
+        let mut sql = String::from("CONSTRAINT ");
+        self.ident(&mut sql, name);
+        sql.push_str(" CHECK (");
+        sql.push_str(expression);
+        sql.push(')');
         sql
     }
 
@@ -825,6 +902,28 @@ impl Ddl {
             sql.push_str(action.sql());
         }
         sql
+    }
+}
+
+impl Algorithm {
+    fn sql(self) -> &'static str {
+        match self {
+            Self::Default => "DEFAULT",
+            Self::Instant => "INSTANT",
+            Self::Inplace => "INPLACE",
+            Self::Copy => "COPY",
+        }
+    }
+}
+
+impl AlterLock {
+    fn sql(self) -> &'static str {
+        match self {
+            Self::Default => "DEFAULT",
+            Self::None => "NONE",
+            Self::Shared => "SHARED",
+            Self::Exclusive => "EXCLUSIVE",
+        }
     }
 }
 

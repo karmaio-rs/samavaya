@@ -25,6 +25,40 @@ pub struct CreateTable {
 pub struct AlterTable {
     pub table: Table,
     pub commands: Vec<AlterCommand>,
+    /// MySQL's `ALGORITHM=..` for each `ALTER TABLE`; other dialects ignore it.
+    pub algorithm: Option<Algorithm>,
+    /// MySQL's `LOCK=..` for each `ALTER TABLE`; other dialects ignore it.
+    pub lock: Option<AlterLock>,
+}
+
+/// How MySQL and MariaDB carry out an `ALTER TABLE`: `ALGORITHM=..`. The statement fails if the
+/// change can't be made that way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Algorithm {
+    /// The server's choice.
+    Default,
+    /// Changes only the table's metadata, without touching its rows.
+    Instant,
+    /// Changes the table in place, without copying it.
+    Inplace,
+    /// Copies the table.
+    Copy,
+}
+
+/// What MySQL and MariaDB let other sessions do while an `ALTER TABLE` runs: `LOCK=..`. The
+/// statement fails if the change needs a stronger lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AlterLock {
+    /// The least locking the change allows.
+    Default,
+    /// Reads and writes.
+    None,
+    /// Reads only.
+    Shared,
+    /// Neither.
+    Exclusive,
 }
 
 /// One change to an existing table, applied in order.
@@ -44,6 +78,7 @@ pub enum AlterCommand {
     /// Drops the primary key, by name where the dialect needs one.
     DropPrimary(Option<Name>),
     DropForeign(ForeignRef),
+    DropCheck(Name),
     RenameIndex {
         from: Name,
         to: Name,
@@ -69,6 +104,16 @@ pub struct ColumnDef {
     /// An auto-incrementing primary key.
     pub auto_increment: bool,
     pub comment: Option<String>,
+    /// A column computed from others.
+    pub generated: Option<Generated>,
+}
+
+/// A generated column's expression, used as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Generated {
+    pub expression: String,
+    /// Stored in the row, rather than computed when read.
+    pub stored: bool,
 }
 
 /// The portable column types. Each decodes into the same Rust type on every backend.
@@ -135,6 +180,11 @@ pub enum Constraint {
     Unique(Key),
     Index(Key),
     Foreign(ForeignKey),
+    /// A check constraint, with its condition used as written.
+    Check {
+        name: Name,
+        expression: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +194,9 @@ pub struct Key {
     /// For a primary key: whether the name was given, since Postgres and SQLite otherwise name
     /// it themselves and MySQL always calls it `PRIMARY`.
     pub named: bool,
+    /// For an index on an existing table: built without blocking writes, with Postgres's
+    /// `CONCURRENTLY`. Other dialects ignore it.
+    pub concurrently: bool,
 }
 
 #[derive(Debug, Clone)]

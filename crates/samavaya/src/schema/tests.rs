@@ -15,6 +15,13 @@ fn check(operation: Operation, postgres: &[&str], mysql: &[&str], sqlite: &[&str
     assert_eq!(sql(&operation, Dialect::Sqlite), sqlite, "SQLite");
 }
 
+/// Checks the SQL for every dialect but MariaDB.
+fn check_all_but_mariadb(operation: Operation, postgres: &[&str], mysql: &[&str], sqlite: &[&str]) {
+    assert_eq!(sql(&operation, Dialect::Postgres), postgres, "Postgres");
+    assert_eq!(sql(&operation, Dialect::MySql), mysql, "MySQL");
+    assert_eq!(sql(&operation, Dialect::Sqlite), sqlite, "SQLite");
+}
+
 /// Checks the SQL for the server dialects.
 fn check_servers(operation: Operation, postgres: &[&str], mysql: &[&str]) {
     assert_eq!(sql(&operation, Dialect::Postgres), postgres, "Postgres");
@@ -539,5 +546,93 @@ fn rejects_invalid_blueprints() {
             t.enumeration("a", Vec::<String>::new());
         })),
         "an enum column needs at least one value"
+    );
+}
+
+#[test]
+fn writes_generated_columns_and_checks() {
+    let items = || {
+        create("items", |t| {
+            t.big_integer("total").stored_as("1");
+        })
+    };
+    assert_eq!(
+        sql(&items(), Dialect::MariaDb),
+        ["CREATE TABLE `items` (`total` BIGINT GENERATED ALWAYS AS (1) STORED)"],
+        "MariaDB takes no nullability on generated columns"
+    );
+    assert_eq!(
+        sql(&items(), Dialect::MySql),
+        ["CREATE TABLE `items` (`total` BIGINT GENERATED ALWAYS AS (1) STORED NOT NULL)"]
+    );
+
+    check_all_but_mariadb(
+        create("items", |t| {
+            t.integer("price");
+            t.integer("quantity");
+            t.big_integer("total").stored_as("price * quantity");
+            t.integer("doubled").nullable().virtual_as("price * 2");
+            t.check("items_price_positive", "price >= 0");
+        }),
+        &[
+            "CREATE TABLE \"items\" (\"price\" INTEGER NOT NULL, \"quantity\" INTEGER NOT NULL, \
+           \"total\" BIGINT GENERATED ALWAYS AS (price * quantity) STORED NOT NULL, \
+           \"doubled\" INTEGER GENERATED ALWAYS AS (price * 2) VIRTUAL, \
+           CONSTRAINT \"items_price_positive\" CHECK (price >= 0))",
+        ],
+        &["CREATE TABLE `items` (`price` INT NOT NULL, `quantity` INT NOT NULL, \
+           `total` BIGINT GENERATED ALWAYS AS (price * quantity) STORED NOT NULL, \
+           `doubled` INT GENERATED ALWAYS AS (price * 2) VIRTUAL NULL, \
+           CONSTRAINT `items_price_positive` CHECK (price >= 0))"],
+        &[
+            "CREATE TABLE \"items\" (\"price\" INTEGER NOT NULL, \"quantity\" INTEGER NOT NULL, \
+           \"total\" INTEGER GENERATED ALWAYS AS (price * quantity) STORED NOT NULL, \
+           \"doubled\" INTEGER GENERATED ALWAYS AS (price * 2) VIRTUAL, \
+           CONSTRAINT \"items_price_positive\" CHECK (price >= 0))",
+        ],
+    );
+    assert_eq!(
+        invalid(create("items", |t| {
+            t.integer("total").default(1).stored_as("1");
+        })),
+        "a generated column has no default"
+    );
+}
+
+#[test]
+fn adds_checks_and_builds_indexes_without_blocking() {
+    check_servers(
+        table("items", |t| {
+            t.check("items_quantity_positive", "quantity > 0");
+            t.drop_check("items_price_positive");
+            t.index("quantity").concurrently();
+            t.unique("price").concurrently();
+            t.algorithm(Algorithm::Inplace);
+            t.lock(AlterLock::None);
+        }),
+        &[
+            "ALTER TABLE \"items\" ADD CONSTRAINT \"items_quantity_positive\" CHECK (quantity > 0)",
+            "ALTER TABLE \"items\" DROP CONSTRAINT \"items_price_positive\"",
+            "CREATE INDEX CONCURRENTLY \"items_quantity_index\" ON \"items\" (\"quantity\")",
+            "CREATE UNIQUE INDEX CONCURRENTLY \"items_price_unique\" ON \"items\" (\"price\")",
+            "ALTER TABLE \"items\" ADD CONSTRAINT \"items_price_unique\" UNIQUE USING INDEX \"items_price_unique\"",
+        ],
+        &[
+            "ALTER TABLE `items` ADD CONSTRAINT `items_quantity_positive` CHECK (quantity > 0), \
+             ALGORITHM=INPLACE, LOCK=NONE",
+            "ALTER TABLE `items` DROP CONSTRAINT `items_price_positive`, ALGORITHM=INPLACE, LOCK=NONE",
+            "ALTER TABLE `items` ADD INDEX `items_quantity_index` (`quantity`), ALGORITHM=INPLACE, LOCK=NONE",
+            "ALTER TABLE `items` ADD UNIQUE INDEX `items_price_unique` (`price`), ALGORITHM=INPLACE, LOCK=NONE",
+        ],
+    );
+    // SQLite builds the index plainly; checks recreate the table.
+    assert_eq!(
+        sql(
+            &table("items", |t| {
+                t.index("quantity").concurrently();
+            }),
+            Dialect::Sqlite
+        ),
+        ["CREATE INDEX \"items_quantity_index\" ON \"items\" (\"quantity\")"]
     );
 }

@@ -18,7 +18,7 @@ use samavaya::db::{self, col};
 use samavaya::driver::any::{AnyKind, AnyPool};
 use samavaya::driver::types::Uuid;
 use samavaya::driver::types::chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
-use samavaya::schema::{self, ForeignAction};
+use samavaya::schema::{self, Algorithm, AlterLock, ForeignAction};
 use samavaya::{Error, Result, values};
 
 fn run<F: Future>(future: F) -> F::Output {
@@ -494,6 +494,101 @@ fn sqlite_rebuilds_keep_checks_generated_columns_and_triggers() {
         assert_eq!(db::table(log).count().await?, 2, "the trigger is kept");
         let label: Option<String> = db::table(items).value("label").await?;
         assert_eq!(label.as_deref(), Some("none"));
+        Ok(())
+    });
+}
+
+#[test]
+fn generated_columns_checks_and_large_table_options() {
+    let items = "sb_generated_items";
+    each_target("generated", &[items], async |kind| {
+        schema::create(items, |t| {
+            t.id();
+            t.integer("price");
+            t.integer("quantity");
+            t.big_integer("total").stored_as("price * quantity");
+            t.integer("doubled").nullable().virtual_as("price * 2");
+            t.check("sb_generated_price_positive", "price >= 0");
+        })
+        .await?;
+        db::table(items).insert(values! { price: 3, quantity: 4 }).await?;
+        let computed: Vec<(i64, Option<i32>)> = db::table(items).select(["total", "doubled"]).get().await?;
+        assert_eq!(computed, [(12, Some(6))]);
+        assert!(
+            db::table(items)
+                .insert(values! { price: -1, quantity: 1 })
+                .await
+                .is_err(),
+            "the check holds"
+        );
+
+        let columns = schema::columns(items).await?;
+        let total = columns.iter().find(|c| c.name == "total").unwrap();
+        let generated = total.generated.as_ref().expect("total is generated");
+        assert!(
+            generated.stored && generated.expression.contains("quantity"),
+            "{total:?}"
+        );
+        assert_eq!(total.default, None);
+        let doubled = columns.iter().find(|c| c.name == "doubled").unwrap();
+        assert!(
+            !doubled.generated.as_ref().expect("doubled is generated").stored,
+            "{doubled:?}"
+        );
+        assert!(columns.iter().find(|c| c.name == "price").unwrap().generated.is_none());
+
+        // Checks are added and dropped by name; SQLite recreates the table, keeping the rows.
+        schema::table(items, |t| {
+            t.check("sb_generated_quantity_positive", "quantity > 0");
+            t.drop_check("sb_generated_price_positive");
+        })
+        .await?;
+        db::table(items).insert(values! { price: -1, quantity: 1 }).await?;
+        assert!(
+            db::table(items)
+                .insert(values! { price: 1, quantity: 0 })
+                .await
+                .is_err(),
+            "the new check holds"
+        );
+        let totals: Vec<i64> = db::table(items).order_by("id").pluck("total").await?;
+        assert_eq!(totals, [12, -1], "the generated column survives");
+        assert!(
+            schema::table(items, |t| t.drop_check("sb_generated_missing"))
+                .await
+                .is_err(),
+            "dropping a missing check fails"
+        );
+
+        // Indexes built without blocking writes, as each database allows.
+        schema::table(items, |t| {
+            t.index("quantity").concurrently();
+            t.unique(["price", "quantity"]).concurrently();
+            t.algorithm(Algorithm::Inplace);
+            t.lock(AlterLock::None);
+        })
+        .await?;
+        assert!(schema::has_index(items, ["quantity"]).await?);
+        assert!(schema::has_index(items, ["price", "quantity"]).await?);
+        assert!(
+            db::table(items)
+                .insert(values! { price: 3, quantity: 4 })
+                .await
+                .is_err(),
+            "the concurrently built unique key holds"
+        );
+        if kind == AnyKind::MySql {
+            // MySQL refuses what can't be done as asked.
+            assert!(
+                schema::table(items, |t| {
+                    t.index("price");
+                    t.algorithm(Algorithm::Instant);
+                })
+                .await
+                .is_err(),
+                "an index can't be built instantly"
+            );
+        }
         Ok(())
     });
 }
