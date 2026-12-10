@@ -104,6 +104,21 @@ impl PgArguments {
 
     // Apply patches
     // This should only go out and ask postgres if we have not seen the type name yet
+    /// Marks the current end of the arguments, for [`rollback`](Self::rollback).
+    pub(crate) fn checkpoint(&self) -> PgArgumentsCheckpoint {
+        PgArgumentsCheckpoint {
+            types_length: self.types.len(),
+            buffer: self.buffer.snapshot(),
+        }
+    }
+
+    /// Drops every argument added since `checkpoint`. The `Any` backend uses it to keep the
+    /// backends' arguments in step when one fails to encode a value the others accepted.
+    pub(crate) fn rollback(&mut self, checkpoint: PgArgumentsCheckpoint) {
+        self.types.truncate(checkpoint.types_length);
+        self.buffer.reset_to_snapshot(checkpoint.buffer);
+    }
+
     pub(crate) async fn apply_patches(
         &mut self,
         conn: &mut PgConnection,
@@ -248,6 +263,12 @@ impl PgArgumentBuffer {
         self.hole_offsets.truncate(type_holes_length);
         self.hole_types.truncate(type_holes_length);
     }
+}
+
+/// A mark in [`PgArguments`], from [`PgArguments::checkpoint`].
+pub(crate) struct PgArgumentsCheckpoint {
+    types_length: usize,
+    buffer: PgArgumentBufferSnapshot,
 }
 
 struct PgArgumentBufferSnapshot {

@@ -31,6 +31,17 @@ pub struct SqliteArguments {
 pub struct SqliteArgumentsBuffer(Vec<SqliteArgumentValue>);
 
 impl SqliteArguments {
+    /// Marks the current end of the arguments, for [`rollback`](Self::rollback).
+    pub(crate) fn checkpoint(&self) -> usize {
+        self.values.0.len()
+    }
+
+    /// Drops every argument added since `checkpoint`. The `Any` backend uses it to keep the
+    /// backends' arguments in step when one fails to encode a value the others accepted.
+    pub(crate) fn rollback(&mut self, checkpoint: usize) {
+        self.values.0.truncate(checkpoint);
+    }
+
     pub(crate) fn add<T>(&mut self, value: T) -> Result<(), BoxDynError>
     where
         T: Encode<Sqlite>,

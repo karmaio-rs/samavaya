@@ -28,7 +28,7 @@
 
 use crate::executor::Executor;
 
-mod arguments;
+pub(crate) mod arguments;
 mod collation;
 mod column;
 mod connection;

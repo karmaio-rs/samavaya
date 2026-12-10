@@ -55,6 +55,8 @@ SQLite tests need no server: they use in-memory databases and files in the syste
 
 `tests/backends` runs one suite against every backend: each file in `tests/backends/suite/` is compiled once per backend, as a module whose parent defines `DB`. Put behaviour that must match across backends there, and backend-specific behaviour in that backend's own tests. Each test gets a schema (Postgres), database (MySQL) or file (SQLite) of its own, dropped afterwards, so tests may use plain table names. The MySQL user therefore needs to create and drop databases.
 
+The same suite also runs through the run-time `Any` backend, in the `any-postgres`, `any-mysql` and `any-sqlite` test binaries (`tests/backends/any_*.rs`): one binary per target, because the suite's `Backend` trait can be implemented for `Any` only once per binary. Each backend's `Backend` impl lives in `tests/backends/targets/`, and the shared helpers in `tests/backends/harness.rs`.
+
 ## Porting From SQLx
 
 The Postgres, MySQL and SQLite drivers and the core traits are ported from SQLx (MIT OR Apache-2.0), per decisions 0001–0004.

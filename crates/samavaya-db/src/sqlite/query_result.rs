@@ -26,3 +26,13 @@ impl Extend<SqliteQueryResult> for SqliteQueryResult {
         }
     }
 }
+
+impl crate::query_result::QueryResult for SqliteQueryResult {
+    fn rows_affected(&self) -> u64 {
+        self.changes
+    }
+
+    fn last_insert_id(&self) -> Option<i64> {
+        Some(self.last_insert_rowid)
+    }
+}

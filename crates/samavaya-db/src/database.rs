@@ -32,7 +32,7 @@ pub trait Database: 'static + Sized + Debug {
     type Row: Row<Database = Self>;
 
     /// The concrete `QueryResult` implementation for this database.
-    type QueryResult: 'static + Sized + Default + Extend<Self::QueryResult>;
+    type QueryResult: crate::query_result::QueryResult;
 
     /// The concrete `Column` implementation for this database.
     type Column: Column<Database = Self>;

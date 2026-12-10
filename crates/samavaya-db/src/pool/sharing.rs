@@ -22,9 +22,17 @@ pub enum PerCore {}
 #[derive(Debug)]
 pub enum ProcessWide {}
 
+/// For a database that is not pooled through [`Pool`](crate::pool::Pool): the run-time
+/// [`Any`](crate::any::Any) backend, whose [`AnyPool`](crate::any::AnyPool) wraps each backend's
+/// own pool instead. Building a `Pool` of such a database fails to compile.
+#[derive(Debug)]
+pub enum Unpooled {}
+
 impl<DB: Database> Sharing<DB> for PerCore {}
 
 impl<DB: Database> Sharing<DB> for ProcessWide where DB::Connection: Send {}
+
+impl<DB: Database> Sharing<DB> for Unpooled {}
 
 /// An idle connection in the shared list. It owns one slot of the global budget, but no core's.
 pub struct Parked<DB: Database> {
@@ -34,12 +42,15 @@ pub struct Parked<DB: Database> {
 }
 
 pub(super) mod sealed {
-    use super::{Database, Mutex, Parked, PerCore, ProcessWide};
+    use super::{Database, Mutex, Parked, PerCore, ProcessWide, Unpooled};
 
     /// The shared idle list, if the pool has one.
     pub trait Sealed<DB: Database> {
         /// `true` if idle connections go to the shared list instead of the core's own.
         const PROCESS_WIDE: bool;
+
+        /// Whether a `Pool` of the database may be built.
+        const POOLABLE: bool = true;
 
         /// The shared idle list, part of the pool's cross-core state.
         type Store: Send + Sync + Default;
@@ -107,6 +118,30 @@ pub(super) mod sealed {
 
         fn len(store: &Self::Store) -> usize {
             lock(store).len()
+        }
+    }
+
+    impl<DB: Database> Sealed<DB> for Unpooled {
+        const PROCESS_WIDE: bool = false;
+
+        const POOLABLE: bool = false;
+
+        type Store = ();
+
+        fn push(_: &(), _: Parked<DB>) {
+            unreachable!("a pool of an unpooled database cannot be built")
+        }
+
+        fn pop(_: &()) -> Option<Parked<DB>> {
+            None
+        }
+
+        fn take_where(_: &(), _: impl FnMut(&Parked<DB>) -> bool) -> Vec<Parked<DB>> {
+            Vec::new()
+        }
+
+        fn len(_: &()) -> usize {
+            0
         }
     }
 

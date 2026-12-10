@@ -42,6 +42,13 @@ pub(crate) enum DataType {
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub struct SqliteTypeInfo(pub(crate) DataType);
 
+impl SqliteTypeInfo {
+    /// The type of a SQL `NULL`, for a `NULL` bound through the `Any` backend.
+    pub(crate) const fn null() -> Self {
+        Self(DataType::Null)
+    }
+}
+
 impl Display for SqliteTypeInfo {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.pad(self.name())

@@ -48,6 +48,7 @@ async fn exercise<D>(db: &TestDb<D>) -> Result<(), Error>
 where
     D: Backend,
     for<'c> &'c mut D::Connection: Executor<'c, Database = D>,
+    for<'p> &'p D::Pool: Executor<'p, Database = D> + Acquire<'p, Database = D>,
     String: Type<D> + Encode<D> + for<'r> Decode<'r, D>,
     i64: Type<D> + for<'r> Decode<'r, D>,
     usize: ColumnIndex<D::Row>,
@@ -60,11 +61,11 @@ where
 
     insert(&pool, "a").await?;
 
-    let mut pooled = pool.acquire().await?;
+    let mut pooled = Acquire::acquire(&pool).await?;
     insert(&mut *pooled, "b").await?;
     drop(pooled);
 
-    let mut tx = pool.begin().await?;
+    let mut tx = Acquire::begin(&pool).await?;
     insert(&mut *tx, "c").await?;
     tx.commit().await?;
 

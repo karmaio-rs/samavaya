@@ -17,6 +17,7 @@ pub mod from_row;
 pub mod pool;
 pub mod query;
 pub mod query_as;
+pub mod query_result;
 pub mod query_scalar;
 pub mod raw_sql;
 pub mod row;
@@ -38,6 +39,18 @@ mod net;
 mod statement_cache;
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 mod ustr;
+
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg_attr(
+    docsrs,
+    doc(cfg(any(
+        feature = "postgres",
+        feature = "mysql",
+        feature = "sqlite",
+        feature = "sqlite-unbundled"
+    )))
+)]
+pub mod any;
 
 #[cfg(feature = "postgres")]
 #[cfg_attr(docsrs, doc(cfg(feature = "postgres")))]
@@ -65,6 +78,7 @@ pub use from_row::FromRow;
 pub use pool::{Pool, PoolConnection, PoolOptions};
 pub use query::{query, query_with};
 pub use query_as::{query_as, query_as_with};
+pub use query_result::QueryResult;
 pub use query_scalar::{query_scalar, query_scalar_with};
 pub use raw_sql::raw_sql;
 pub use row::Row;

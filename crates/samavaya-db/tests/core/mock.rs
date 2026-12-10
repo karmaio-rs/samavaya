@@ -219,6 +219,16 @@ pub struct MockQueryResult {
     pub rows_affected: u64,
 }
 
+impl samavaya_db::QueryResult for MockQueryResult {
+    fn rows_affected(&self) -> u64 {
+        self.rows_affected
+    }
+
+    fn last_insert_id(&self) -> Option<i64> {
+        None
+    }
+}
+
 impl Extend<MockQueryResult> for MockQueryResult {
     fn extend<T: IntoIterator<Item = MockQueryResult>>(&mut self, iter: T) {
         for result in iter {

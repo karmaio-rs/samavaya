@@ -12,6 +12,7 @@ PostgreSQL, MySQL and SQLite drivers for the [karmaio](https://github.com/karmai
 - Network I/O is completion-based with owned buffers.
 - A `Pool` is a `Send + Sync` handle; behind it each worker thread has its own pool, with no locks on the acquire and release paths. `max_connections` is one budget shared by every thread. A caller checks a connection out and runs one query at a time on it.
 - A connection left with unfinished work, such as a dropped transaction or query, is drained before it is reused.
+- The `Any` backend picks the driver from the URL at run time, for code that should not name a backend. It is an enum over the enabled drivers, with no intermediate value type: a value is encoded and decoded by the driver the connection uses. `AnyPool` wraps that driver's own pool.
 - SQLite runs each connection on its own worker thread, so queries never block a karmaio core. Its pool keeps idle connections in one list that every thread shares, since each connection costs a thread. Connections default to WAL journaling, a 5-second busy timeout, foreign keys and `BEGIN IMMEDIATE` transactions.
 
 ## Example
@@ -30,6 +31,18 @@ let users: Vec<(i64, String)> = query_as("SELECT id, name FROM users WHERE activ
     .await?;
 ```
 
+With the backend chosen at run time:
+
+```rust,ignore
+use samavaya_db::{any::AnyPool, query_as};
+
+// Postgres, MySQL or SQLite, from the URL's scheme. SQL placeholders are passed through as
+// written, so this query uses the target backend's syntax.
+let pool = AnyPool::connect_lazy(&std::env::var("DATABASE_URL")?)?;
+
+let users: Vec<(i64, String)> = query_as("SELECT id, name FROM users").fetch_all(&pool).await?;
+```
+
 ## Feature flags
 
 No features are enabled by default.
@@ -46,6 +59,8 @@ No features are enabled by default.
 | `tls`      | TLS for the network drivers, with Rustls. No crypto provider is selected: install a process-wide default provider, or pass your own client configuration. |
 
 Type integrations, each mapping a crate's types to SQL types: `json` (`serde_json`), `chrono`, `time`, `uuid`, `rust_decimal`, `bigdecimal`, `ipnet`, `ipnetwork`, `mac_address` and `bit-vec`. Postgres supports all of them; MySQL supports `json`, `chrono`, `time`, `uuid`, `rust_decimal` and `bigdecimal`; SQLite supports `json`, `chrono`, `time` and `uuid`.
+
+The `Any` backend exists whenever a driver is enabled. It supports the types all three drivers support, whichever are enabled, so enabling another driver never removes one: `bool`, `i8` to `i64`, `f32`, `f64`, strings, bytes, `Text<T>`, and with their features `Json<T>`, chrono's `NaiveDate`, `NaiveTime`, `NaiveDateTime`, `DateTime<Utc>` and `DateTime<Local>`, time's `Date`, `Time`, `PrimitiveDateTime` and `OffsetDateTime`, and `Uuid`. Use a driver's own types, such as decimals or Postgres arrays, with that driver directly.
 
 ## Logging
 

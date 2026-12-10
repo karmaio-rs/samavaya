@@ -58,7 +58,7 @@
 
 use crate::executor::Executor;
 
-mod arguments;
+pub(crate) mod arguments;
 mod column;
 mod connection;
 mod database;

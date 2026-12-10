@@ -28,7 +28,7 @@
 use crate::executor::Executor;
 
 mod advisory_lock;
-mod arguments;
+pub(crate) mod arguments;
 mod bind_iter;
 mod column;
 mod connection;

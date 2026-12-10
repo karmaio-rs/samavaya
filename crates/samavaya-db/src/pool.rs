@@ -53,7 +53,7 @@ mod sharing;
 pub use connection::PoolConnection;
 pub(crate) use maybe::MaybePoolConnection;
 pub use options::{PoolConnectionMetadata, PoolOptions};
-pub use sharing::{PerCore, ProcessWide, Sharing};
+pub use sharing::{PerCore, ProcessWide, Sharing, Unpooled};
 
 use local::LocalPool;
 use shared::Shared;
@@ -77,6 +77,12 @@ impl<DB: Database> Drop for Handle<DB> {
 
 impl<DB: Database> Pool<DB> {
     pub(crate) fn new(options: PoolOptions<DB>, connect_options: <DB::Connection as Connection>::Options) -> Self {
+        const {
+            assert!(
+                <DB::PoolSharing as sharing::sealed::Sealed<DB>>::POOLABLE,
+                "this database has no `Pool`: for `Any`, use `AnyPool`, which keeps each backend's own pool"
+            );
+        }
         Self(Arc::new(Handle {
             shared: Arc::new(Shared::new(options, connect_options)),
         }))

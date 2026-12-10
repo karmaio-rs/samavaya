@@ -166,6 +166,22 @@ rustls-graviola = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 
+# The cross-backend suite through `Any`, one binary per target backend.
+[[test]]
+name = "any-postgres"
+path = "tests/backends/any_postgres.rs"
+required-features = ["postgres"]
+
+[[test]]
+name = "any-mysql"
+path = "tests/backends/any_mysql.rs"
+required-features = ["mysql"]
+
+[[test]]
+name = "any-sqlite"
+path = "tests/backends/any_sqlite.rs"
+required-features = ["_sqlite"]
+
 [[test]]
 name = "postgres"
 path = "tests/postgres/main.rs"

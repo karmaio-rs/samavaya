@@ -18,6 +18,11 @@ pub struct MySqlTypeInfo {
 }
 
 impl MySqlTypeInfo {
+    /// The type of a SQL `NULL`, for a `NULL` bound through the `Any` backend.
+    pub(crate) const fn null() -> Self {
+        Self::binary(ColumnType::Null)
+    }
+
     pub(crate) const fn binary(ty: ColumnType) -> Self {
         Self {
             r#type: ty,

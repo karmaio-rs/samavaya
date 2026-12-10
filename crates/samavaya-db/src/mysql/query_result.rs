@@ -26,3 +26,13 @@ impl Extend<MySqlQueryResult> for MySqlQueryResult {
         }
     }
 }
+
+impl crate::query_result::QueryResult for MySqlQueryResult {
+    fn rows_affected(&self) -> u64 {
+        self.rows_affected
+    }
+
+    fn last_insert_id(&self) -> Option<i64> {
+        i64::try_from(self.last_insert_id).ok().filter(|id| *id != 0)
+    }
+}

@@ -20,3 +20,13 @@ impl Extend<PgQueryResult> for PgQueryResult {
         }
     }
 }
+
+impl crate::query_result::QueryResult for PgQueryResult {
+    fn rows_affected(&self) -> u64 {
+        self.rows_affected
+    }
+
+    fn last_insert_id(&self) -> Option<i64> {
+        None
+    }
+}

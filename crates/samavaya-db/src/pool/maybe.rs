@@ -11,6 +11,13 @@ use crate::pool::PoolConnection;
 pub(crate) enum MaybePoolConnection<'c, DB: Database> {
     Connection(&'c mut DB::Connection),
     PoolConnection(PoolConnection<DB>),
+    /// An owned connection, such as an [`AnyConnection`](crate::any::AnyConnection) holding a
+    /// connection checked out of a backend's pool.
+    #[cfg_attr(
+        not(any(feature = "postgres", feature = "mysql", feature = "_sqlite")),
+        allow(dead_code)
+    )]
+    Owned(DB::Connection),
 }
 
 impl<DB: Database> Deref for MaybePoolConnection<'_, DB> {
@@ -21,6 +28,7 @@ impl<DB: Database> Deref for MaybePoolConnection<'_, DB> {
         match self {
             MaybePoolConnection::Connection(v) => v,
             MaybePoolConnection::PoolConnection(v) => v,
+            MaybePoolConnection::Owned(v) => v,
         }
     }
 }
@@ -31,6 +39,7 @@ impl<DB: Database> DerefMut for MaybePoolConnection<'_, DB> {
         match self {
             MaybePoolConnection::Connection(v) => v,
             MaybePoolConnection::PoolConnection(v) => v,
+            MaybePoolConnection::Owned(v) => v,
         }
     }
 }
