@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use karmaio::{io::Stream, time::timeout};
+use karmaio::{stream::Stream, time::timeout};
 use samavaya_db::{
     Connection, Row,
     mysql::{MySqlCompression, MySqlConnection, MySqlPoolOptions},
@@ -194,12 +194,12 @@ fn pools_compress_connections_from_the_url() {
 #[cfg(feature = "tls")]
 #[test]
 fn compresses_inside_tls() {
-    use karmaio::tls::rustls::crypto::{CryptoProvider, ring};
+    use karmaio::tls::rustls::crypto::CryptoProvider;
     use samavaya_db::mysql::MySqlSslMode;
 
     let Some(url) = url() else { return };
     run(async {
-        let _ = CryptoProvider::install_default(ring::default_provider());
+        let _ = CryptoProvider::install_default(rustls_graviola::default_provider());
         let options = options(&url)
             .ssl_mode(MySqlSslMode::Required)
             .compression(MySqlCompression::Zlib);

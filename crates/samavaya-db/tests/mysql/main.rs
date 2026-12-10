@@ -14,7 +14,7 @@ mod types;
 
 use std::{env, future::Future, time::Duration};
 
-use karmaio::{io::Stream, time::timeout};
+use karmaio::{stream::Stream, time::timeout};
 use samavaya_db::{
     Connection, Error, Executor, Row,
     error::ErrorKind,
@@ -514,12 +514,12 @@ fn prepares_statements_explicitly() {
 
 #[cfg(feature = "tls")]
 mod tls {
-    use karmaio::tls::rustls::crypto::{CryptoProvider, ring};
+    use karmaio::tls::rustls::crypto::CryptoProvider;
 
     use super::*;
 
     fn install_provider() {
-        let _ = CryptoProvider::install_default(ring::default_provider());
+        let _ = CryptoProvider::install_default(rustls_graviola::default_provider());
     }
 
     #[test]

@@ -40,8 +40,8 @@ fn pattern(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i % 251) as u8).collect()
 }
 
-fn listen() -> (TcpListener, SocketAddr) {
-    let listener = TcpListener::bind("127.0.0.1:0".parse().expect("address")).expect("bind");
+async fn listen() -> (TcpListener, SocketAddr) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local address");
     (listener, addr)
 }
@@ -115,7 +115,7 @@ async fn assert_flush_resumes(mut socket: Socket<LengthDelimitedCodec>) {
 #[test]
 fn recv_resumes_after_a_dropped_future() {
     run(async {
-        let (listener, addr) = listen();
+        let (listener, addr) = listen().await;
         let server = spawn_local(async move {
             let (mut stream, _) = listener.accept().await.expect("accept");
             send_split_frame(&mut stream).await;
@@ -130,7 +130,7 @@ fn recv_resumes_after_a_dropped_future() {
 #[test]
 fn flush_resumes_after_a_dropped_future() {
     run(async {
-        let (listener, addr) = listen();
+        let (listener, addr) = listen().await;
         let server = spawn_local(async move {
             let (mut stream, _) = listener.accept().await.expect("accept");
             recv_large_frame(&mut stream).await;
@@ -145,7 +145,7 @@ fn flush_resumes_after_a_dropped_future() {
 #[test]
 fn flush_sends_every_queued_message_in_order() {
     run(async {
-        let (listener, addr) = listen();
+        let (listener, addr) = listen().await;
         let server = spawn_local(async move {
             let (mut stream, _) = listener.accept().await.expect("accept");
             let mut expected = frame(b"one");
@@ -168,7 +168,7 @@ fn flush_sends_every_queued_message_in_order() {
 #[test]
 fn recv_reports_unexpected_eof_when_the_server_closes() {
     run(async {
-        let (listener, addr) = listen();
+        let (listener, addr) = listen().await;
         let server = spawn_local(async move {
             drop(listener.accept().await.expect("accept"));
         });
@@ -183,7 +183,7 @@ fn recv_reports_unexpected_eof_when_the_server_closes() {
 #[test]
 fn connect_tcp_resolves_host_names() {
     run(async {
-        let (listener, addr) = listen();
+        let (listener, addr) = listen().await;
         let server = spawn_local(async move {
             listener.accept().await.expect("accept");
         });
@@ -199,7 +199,7 @@ fn connect_tcp_resolves_host_names() {
 #[test]
 fn connect_tcp_reports_refused_connections() {
     run(async {
-        let (listener, addr) = listen();
+        let (listener, addr) = listen().await;
         drop(listener);
 
         let Err(error) = Transport::connect_tcp("127.0.0.1", addr.port()).await else {
@@ -263,7 +263,7 @@ mod tls {
         ServerTlsStream, TlsAcceptor, TlsConnector,
         rustls::{
             ClientConfig, RootCertStore, ServerConfig,
-            crypto::{CryptoProvider, ring},
+            crypto::CryptoProvider,
             pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName},
         },
     };
@@ -275,7 +275,7 @@ mod tls {
     const LOCALHOST_KEY_DER: &[u8] = include_bytes!("../../tests/fixtures/tls/localhost-key.der");
 
     fn provider() -> Arc<CryptoProvider> {
-        Arc::new(ring::default_provider())
+        Arc::new(rustls_graviola::default_provider())
     }
 
     fn connector() -> TlsConnector {
@@ -321,7 +321,7 @@ mod tls {
     #[test]
     fn recv_resumes_after_a_dropped_future_over_tls() {
         run(async {
-            let (listener, addr) = listen();
+            let (listener, addr) = listen().await;
             let server = spawn_local(async move {
                 let mut stream = accept_tls(listener).await;
                 send_split_frame(&mut stream).await;
@@ -336,7 +336,7 @@ mod tls {
     #[test]
     fn flush_resumes_after_a_dropped_future_over_tls() {
         run(async {
-            let (listener, addr) = listen();
+            let (listener, addr) = listen().await;
             let server = spawn_local(async move {
                 let mut stream = accept_tls(listener).await;
                 recv_large_frame(&mut stream).await;
@@ -350,7 +350,7 @@ mod tls {
     #[test]
     fn upgrade_tls_continues_the_protocol_after_plaintext_negotiation() {
         run(async {
-            let (listener, addr) = listen();
+            let (listener, addr) = listen().await;
             let server = spawn_local(async move {
                 let (mut stream, _) = listener.accept().await.expect("accept");
                 send(&mut stream, frame(b"tls?")).await;
@@ -377,7 +377,7 @@ mod tls {
     #[test]
     fn upgrade_tls_rejects_unencrypted_bytes_received_early() {
         run(async {
-            let (listener, addr) = listen();
+            let (listener, addr) = listen().await;
             let server = spawn_local(async move {
                 let (mut stream, _) = listener.accept().await.expect("accept");
                 // One write, so the client receives the injected frame with the negotiation.

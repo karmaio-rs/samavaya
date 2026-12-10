@@ -10,7 +10,7 @@ mod types;
 
 use std::{env, future::Future, time::Duration};
 
-use karmaio::{io::Stream, time::timeout};
+use karmaio::{stream::Stream, time::timeout};
 use samavaya_db::{
     Connection, Error, Executor, Row,
     error::ErrorKind,
@@ -391,11 +391,7 @@ fn connects_over_a_unix_socket() {
 mod tls {
     use std::sync::Arc;
 
-    use karmaio::tls::rustls::{
-        ClientConfig, RootCertStore,
-        crypto::{CryptoProvider, ring},
-        pki_types::CertificateDer,
-    };
+    use karmaio::tls::rustls::{ClientConfig, RootCertStore, crypto::CryptoProvider, pki_types::CertificateDer};
     use samavaya_db::postgres::PgSslMode;
 
     use super::*;
@@ -415,7 +411,7 @@ mod tls {
     }
 
     fn install_provider() {
-        let _ = CryptoProvider::install_default(ring::default_provider());
+        let _ = CryptoProvider::install_default(rustls_graviola::default_provider());
     }
 
     async fn assert_encrypted(conn: &mut PgConnection) {
@@ -479,7 +475,7 @@ mod tls {
             let Some(options) = tls_options().await else { return };
             let mut roots = RootCertStore::empty();
             roots.add(CertificateDer::from(CA_DER.to_vec())).expect("test CA");
-            let config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+            let config = ClientConfig::builder_with_provider(Arc::new(rustls_graviola::default_provider()))
                 .with_safe_default_protocol_versions()
                 .expect("protocol versions")
                 .with_root_certificates(roots)

@@ -1,6 +1,6 @@
 //! Combinators and a generator for streams of results, built on karmaio's [`Stream`].
 
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 
 mod generator;
 

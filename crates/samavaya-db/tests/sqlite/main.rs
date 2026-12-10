@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 use samavaya_db::{
     Connection, Error, Executor, Row,
     error::ErrorKind,

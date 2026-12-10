@@ -4,7 +4,7 @@
 //!
 //! No cryptographic provider is selected here. A connector uses Rustls's process-wide default
 //! provider, so the application must install one (for example with
-//! `rustls::crypto::ring::default_provider().install_default()`), or supply its own client
+//! `rustls_graviola::default_provider().install_default()`), or supply its own client
 //! config to the driver instead.
 
 use std::path::PathBuf;

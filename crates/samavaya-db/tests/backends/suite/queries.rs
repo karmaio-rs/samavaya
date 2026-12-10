@@ -1,6 +1,6 @@
 //! Binding parameters, fetching rows and decoding values.
 
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 use samavaya_db::{Column, Error, Row, query, query_as, query_scalar, raw_sql};
 
 use super::DB;

@@ -4,7 +4,7 @@
 
 use std::marker::PhantomData;
 
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 
 use crate::arguments::IntoArguments;
 use crate::database::{Database, HasStatementCache};

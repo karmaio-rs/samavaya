@@ -17,7 +17,7 @@ use crate::postgres::{
 };
 use crate::sql_str::SqlStr;
 use crate::stream::try_stream;
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 use std::sync::Arc;
 
 async fn prepare(

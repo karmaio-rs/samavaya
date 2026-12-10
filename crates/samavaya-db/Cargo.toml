@@ -86,7 +86,7 @@ sqlite-regexp = ["dep:regex"]
 sqlite-unlock-notify = ["libsqlite3-sys?/unlock_notify"]
 # TLS for the network backends. No cryptographic provider is selected here: connections use
 # Rustls's process-wide default provider, or a client config supplied by the caller.
-tls = ["karmaio/tls-rustls", "dep:webpki-roots"]
+tls = ["karmaio/tls", "dep:webpki-roots"]
 
 # Type integrations.
 bigdecimal = ["dep:bigdecimal", "dep:num-bigint"]
@@ -162,7 +162,7 @@ etcetera = { workspace = true, optional = true }
 [dev-dependencies]
 base64 = { workspace = true }
 hex = { workspace = true }
-karmaio = { workspace = true, features = ["tls-ring"] }
+rustls-graviola = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 

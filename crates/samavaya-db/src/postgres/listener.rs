@@ -6,7 +6,7 @@ use std::fmt::{self, Debug};
 use std::rc::Rc;
 use std::str::from_utf8;
 
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 
 use crate::Either;
 use crate::acquire::Acquire;

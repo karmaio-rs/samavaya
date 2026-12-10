@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use karmaio::{io::Stream, time::timeout};
+use karmaio::{stream::Stream, time::timeout};
 use samavaya_db::{Connection, Row, query, query_scalar, raw_sql};
 
 use super::DB;

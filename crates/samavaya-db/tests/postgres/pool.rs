@@ -2,7 +2,7 @@
 
 use std::{thread, time::Duration};
 
-use karmaio::{io::Stream, time::timeout};
+use karmaio::{stream::Stream, time::timeout};
 use samavaya_db::{
     Connection, Either, Executor,
     postgres::{PgAdvisoryLock, PgListener, PgPool, PgPoolOptions},

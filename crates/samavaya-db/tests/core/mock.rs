@@ -14,7 +14,7 @@ use std::{
     },
 };
 
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 use samavaya_db::{
     Arguments, Column, ColumnIndex, ConnectOptions, Connection, Database, Decode, Either, Encode, Error, Execute,
     Executor, Row, SqlStr, Statement, TransactionManager, Type, TypeInfo, Value, ValueRef,

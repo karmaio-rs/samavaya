@@ -21,7 +21,7 @@ use crate::stream::try_stream;
 use crate::ustr::UStr;
 use bytes::Bytes;
 use either::Either;
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 use std::sync::Arc;
 
 impl MySqlConnection {

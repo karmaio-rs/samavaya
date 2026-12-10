@@ -3,7 +3,7 @@
 //! Raw SQL strings, executed without prepared statements.
 
 use either::Either;
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 
 use crate::database::Database;
 use crate::error::{BoxDynError, Error};

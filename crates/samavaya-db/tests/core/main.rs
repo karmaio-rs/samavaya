@@ -5,7 +5,7 @@ mod pool;
 
 use std::{future::Future, time::Duration};
 
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 use samavaya_db::{
     Connection, Error, Executor, Row, SqlStr, Statement, query, query_as, query_scalar, raw_sql, types::Text,
 };

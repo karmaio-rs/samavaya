@@ -5,7 +5,7 @@
 use std::fmt::Debug;
 
 use either::Either;
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 
 use crate::database::Database;
 use crate::error::{BoxDynError, Error};

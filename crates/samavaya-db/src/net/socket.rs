@@ -3,12 +3,12 @@
 use std::io;
 
 use bytes::BytesMut;
-use karmaio::io::{
-    Sink, Stream,
-    framed::{Decoder, Encoder, Framed, FramedRead, FramedWrite},
-};
 #[cfg(feature = "tls")]
 use karmaio::tls::{TlsConnector, rustls::pki_types::ServerName};
+use karmaio::{
+    io::framed::{Decoder, Encoder, Framed, FramedRead, FramedWrite},
+    stream::{Sink, Stream},
+};
 
 use super::transport::{ReadHalf, Transport, WriteHalf};
 

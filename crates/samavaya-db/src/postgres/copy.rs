@@ -5,7 +5,7 @@ use std::ops::{Deref, DerefMut};
 
 use bytes::Bytes;
 use karmaio::buf::BufResult;
-use karmaio::io::{AsyncRead, Stream};
+use karmaio::{io::AsyncRead, stream::Stream};
 
 use crate::pool::{Pool, PoolConnection};
 use crate::postgres::Postgres;

@@ -8,7 +8,7 @@ use std::{
     task::Poll,
 };
 
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 
 use crate::error::Error;
 

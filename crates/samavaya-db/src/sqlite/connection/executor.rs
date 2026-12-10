@@ -6,7 +6,7 @@ use crate::sql_str::SqlStr;
 use crate::sqlite::{Sqlite, SqliteConnection, SqliteQueryResult, SqliteRow, SqliteStatement, SqliteTypeInfo};
 use crate::stream::try_stream;
 use either::Either;
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 
 impl<'c> Executor<'c> for &'c mut SqliteConnection {
     type Database = Sqlite;

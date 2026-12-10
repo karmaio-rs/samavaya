@@ -2,7 +2,7 @@
 
 //! Queries that decode only the first column of each row.
 
-use karmaio::io::Stream;
+use karmaio::stream::Stream;
 
 use crate::arguments::IntoArguments;
 use crate::database::{Database, HasStatementCache};
