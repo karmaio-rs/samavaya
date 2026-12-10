@@ -237,6 +237,8 @@ impl<DB: Sealed> Compiler<'_, DB> {
                     (Dialect::MySql | Dialect::MariaDb, Cast::Double) => " AS DOUBLE)",
                     (Dialect::Sqlite, Cast::SmallInt | Cast::Integer | Cast::BigInt) => " AS INTEGER)",
                     (Dialect::Sqlite, Cast::Real | Cast::Double) => " AS REAL)",
+                    (Dialect::Postgres | Dialect::Sqlite, Cast::Text) => " AS TEXT)",
+                    (Dialect::MySql | Dialect::MariaDb, Cast::Text) => " AS CHAR)",
                 });
             }
             Expr::RowNumber { partition, order } => {

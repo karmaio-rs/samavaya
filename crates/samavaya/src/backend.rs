@@ -98,6 +98,10 @@ pub(crate) mod sealed {
         #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
         fn int(value: i64) -> Value<Self>;
 
+        /// Text bound untyped, so Postgres reads it as the type of where it is used.
+        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        fn text(value: String) -> Value<Self>;
+
         /// Converts a value bound for `Any` into one bound for this backend.
         #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
         fn narrow(value: Value<Any>) -> Value<Self>;
@@ -143,6 +147,10 @@ pub(crate) mod sealed {
         fn get<T>(row: &Self::Row, name: &str) -> Result<T, samavaya_db::Error>
         where
             T: for<'r> samavaya_db::Decode<'r, Self> + samavaya_db::Type<Self>;
+
+        /// Decodes the column `name` of `row` as text.
+        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        fn get_text(row: &Self::Row, name: &str) -> Result<String, samavaya_db::Error>;
 
         /// Whether the column `name` of `row` is `NULL`.
         #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
@@ -228,10 +236,18 @@ macro_rules! run_methods {
             Value::new(value)
         }
 
+        fn text(value: String) -> Value<Self> {
+            Value::untyped(samavaya_db::types::Untyped(value))
+        }
+
         fn get<T>(row: &Self::Row, name: &str) -> Result<T, samavaya_db::Error>
         where
             T: for<'r> samavaya_db::Decode<'r, Self> + samavaya_db::Type<Self>,
         {
+            samavaya_db::Row::try_get(row, name)
+        }
+
+        fn get_text(row: &Self::Row, name: &str) -> Result<String, samavaya_db::Error> {
             samavaya_db::Row::try_get(row, name)
         }
 

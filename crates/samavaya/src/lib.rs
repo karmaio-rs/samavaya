@@ -13,6 +13,9 @@ mod error;
 #[cfg_attr(docsrs, doc(cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))))]
 pub mod model;
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))))]
+pub mod pagination;
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 mod query;
 mod sql;
 

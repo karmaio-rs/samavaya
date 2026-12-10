@@ -471,6 +471,9 @@ type Finish<M, DB> =
 pub struct Reader<M, DB: Backend> {
     pub(crate) prepare: Prepare<M, DB>,
     pub(crate) finish: Finish<M, DB>,
+    /// The model's table and key column, which cursor pagination orders by when the query
+    /// has no order.
+    pub(crate) key: (&'static str, &'static str),
 }
 
 impl<M, DB: Backend> Clone for Reader<M, DB> {

@@ -2086,6 +2086,7 @@ pub fn reader<M: Model, DB: Backend>() -> crate::db::__private::Reader<M, DB> {
     crate::db::__private::Reader {
         prepare: prepare::<M, DB>,
         finish: finish::<M, DB>,
+        key: (M::TABLE, M::KEY),
     }
 }
 

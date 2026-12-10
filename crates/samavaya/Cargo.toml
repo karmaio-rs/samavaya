@@ -53,6 +53,8 @@ samavaya-macros = { path = "../samavaya-macros", version = "=0.1.0" }
 
 karmaio = { workspace = true, features = ["sync"] }
 thiserror = { workspace = true }
+# Encodes pagination cursors.
+base64 = { workspace = true }
 # Version 7 keys for models with a `Uuid` key.
 uuid = { workspace = true, features = ["v7"], optional = true }
 

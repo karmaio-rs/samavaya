@@ -48,6 +48,17 @@ impl<M, DB: Backend> Builder<M, DB> {
         }
     }
 
+    /// The same query, returning rows of another type.
+    pub(crate) fn retype<N>(self) -> Builder<N, DB> {
+        Builder {
+            select: self.select,
+            on: self.on,
+            eager: Vec::new(),
+            defaults: Vec::new(),
+            model: PhantomData,
+        }
+    }
+
     /// The same query, without its model type, eager loads or relation defaults.
     pub(crate) fn untyped(&self) -> Builder<(), DB> {
         Builder {

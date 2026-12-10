@@ -102,6 +102,8 @@ pub enum Cast {
     BigInt,
     Real,
     Double,
+    /// Text, as the database prints the value.
+    Text,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

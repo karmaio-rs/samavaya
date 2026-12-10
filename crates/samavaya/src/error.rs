@@ -50,6 +50,11 @@ pub enum Error {
     #[error("invalid query: {0}")]
     InvalidQuery(&'static str),
 
+    /// A pagination cursor isn't one this query made: it doesn't decode, or has another number
+    /// of ordered columns.
+    #[error("invalid pagination cursor")]
+    InvalidCursor,
+
     /// No model has the key, or matches the query.
     #[error("no `{model}` found{}", key.as_ref().map(|key| format!(" with the key `{key}`")).unwrap_or_default())]
     ModelNotFound {
