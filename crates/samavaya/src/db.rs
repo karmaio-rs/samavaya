@@ -55,10 +55,13 @@ pub use crate::query::{
     IntoSelections, IntoSource, Number, Order, RawQuery, Selection, Source, Target, Values, all, any, coalesce, col,
     exists, not_exists, now, raw, sub, table, union, union_all, val,
 };
+pub use crate::query::{Column, ColumnOf, Operand, OperandList, Record, Table, TextColumn};
 #[doc(inline)]
 pub use crate::values;
 #[doc(inline)]
 pub use crate::{FromRow, query, raw};
+#[doc(inline)]
+pub use samavaya_macros::Table;
 
 /// What the macros expand to. Not public API.
 #[doc(hidden)]

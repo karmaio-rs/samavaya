@@ -1,0 +1,655 @@
+//! Typed columns and typed rows (decision 0007): `RoleUser::user_id.eq(5)`, and queries that
+//! return `RoleUser`s or typed tuples.
+
+use std::fmt;
+use std::marker::PhantomData;
+
+use karmaio::stream::Stream;
+use samavaya_db::FromRow;
+use samavaya_db::any::Any;
+
+use super::Builder;
+use super::expr::{
+    Condition, Expr, IntoColumn, IntoExpr, IntoList, IntoOrder, IntoSelections, Order, Selection, parse_column,
+};
+use super::target::On;
+use crate::backend::Backend;
+use crate::error::Result;
+use crate::sql::Value;
+use crate::sql::ast::{self, ColumnRef, InList, LikeKind, LikePattern};
+
+/// A column of table or model `M` whose values are `T`, such as `RoleUser::user_id`.
+///
+/// `#[derive(Table)]` generates one per field, as an associated constant named after it. Columns
+/// compare only with values of their type ([`Operand`]), select into typed rows, and are written
+/// qualified by their table (`"role_user"."user_id"`).
+///
+/// Mismatches are compile errors:
+///
+/// ```compile_fail
+/// # #[derive(samavaya::Table)] struct RoleUser { user_id: i64 }
+/// let query = RoleUser::query().filter(RoleUser::user_id.eq("seven"));
+/// ```
+///
+/// `is_null` exists only for `Option` columns, and `like` only for text columns:
+///
+/// ```compile_fail
+/// # #[derive(samavaya::Table)] struct RoleUser { user_id: i64 }
+/// let query = RoleUser::query().filter(RoleUser::user_id.is_null());
+/// ```
+///
+/// ```compile_fail
+/// # #[derive(samavaya::Table)] struct RoleUser { user_id: i64 }
+/// let query = RoleUser::query().filter(RoleUser::user_id.like("7%"));
+/// ```
+///
+/// ```
+/// # #[derive(samavaya::Table)] struct RoleUser { user_id: i64, note: Option<String> }
+/// let note = String::from("hi");
+/// let query = RoleUser::query()
+///     .filter(RoleUser::user_id.eq(7) & RoleUser::note.eq(&note) & RoleUser::note.like("h%"));
+/// ```
+pub struct Column<M, T> {
+    table: &'static str,
+    name: &'static str,
+    marker: PhantomData<fn() -> (M, T)>,
+}
+
+impl<M, T> Clone for Column<M, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M, T> Copy for Column<M, T> {}
+
+impl<M, T> fmt::Debug for Column<M, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.table, self.name)
+    }
+}
+
+/// Something a column of type `T` compares with: a `T`, a `&T`, a `&str` for a text column, a `T`
+/// for an `Option<T>` column, or another column of type `T`.
+#[diagnostic::on_unimplemented(
+    message = "a `{Self}` can't be compared with a column of type `{T}`",
+    label = "expected a `{T}`, a `&{T}` or a column of type `{T}`"
+)]
+pub trait Operand<T, DB: Backend> {
+    #[doc(hidden)]
+    fn into_operand(self) -> Expr<DB>;
+}
+
+impl<T: IntoExpr<DB>, DB: Backend> Operand<T, DB> for T {
+    fn into_operand(self) -> Expr<DB> {
+        self.into_expr()
+    }
+}
+
+impl<T: IntoExpr<DB> + Clone, DB: Backend> Operand<T, DB> for &T {
+    fn into_operand(self) -> Expr<DB> {
+        self.clone().into_expr()
+    }
+}
+
+impl<T: IntoExpr<DB>, DB: Backend> Operand<Option<T>, DB> for T {
+    fn into_operand(self) -> Expr<DB> {
+        self.into_expr()
+    }
+}
+
+impl<T: IntoExpr<DB> + Clone, DB: Backend> Operand<Option<T>, DB> for &T {
+    fn into_operand(self) -> Expr<DB> {
+        self.clone().into_expr()
+    }
+}
+
+impl<DB: Backend> Operand<String, DB> for &str
+where
+    String: IntoExpr<DB>,
+{
+    fn into_operand(self) -> Expr<DB> {
+        self.to_owned().into_expr()
+    }
+}
+
+impl<DB: Backend> Operand<Option<String>, DB> for &str
+where
+    String: IntoExpr<DB>,
+{
+    fn into_operand(self) -> Expr<DB> {
+        self.to_owned().into_expr()
+    }
+}
+
+impl<M, T, DB: Backend> Operand<T, DB> for Column<M, T> {
+    fn into_operand(self) -> Expr<DB> {
+        self.expr()
+    }
+}
+
+/// The values a column of type `T` is compared with in [`Column::is_in`]: an array, `Vec` or
+/// slice of operands, or a single-column subquery.
+pub trait OperandList<T, DB: Backend> {
+    #[doc(hidden)]
+    fn into_operand_list(self) -> InList<Value<DB>>;
+}
+
+impl<T, DB: Backend, O: Operand<T, DB>, const N: usize> OperandList<T, DB> for [O; N] {
+    fn into_operand_list(self) -> InList<Value<DB>> {
+        InList::Values(self.into_iter().map(|o| o.into_operand().0).collect())
+    }
+}
+
+impl<T, DB: Backend, O: Operand<T, DB>> OperandList<T, DB> for Vec<O> {
+    fn into_operand_list(self) -> InList<Value<DB>> {
+        InList::Values(self.into_iter().map(|o| o.into_operand().0).collect())
+    }
+}
+
+impl<T, DB: Backend, O: Operand<T, DB> + Clone> OperandList<T, DB> for &[O] {
+    fn into_operand_list(self) -> InList<Value<DB>> {
+        InList::Values(self.iter().map(|o| o.clone().into_operand().0).collect())
+    }
+}
+
+/// A subquery selecting one typed column of type `T`.
+impl<T, DB: Backend> OperandList<T, DB> for Builder<(T,), DB> {
+    fn into_operand_list(self) -> InList<Value<DB>> {
+        self.into_list()
+    }
+}
+
+/// An untyped single-column subquery.
+impl<T, DB: Backend> OperandList<T, DB> for Builder<(), DB> {
+    fn into_operand_list(self) -> InList<Value<DB>> {
+        self.into_list()
+    }
+}
+
+impl<M, T> Column<M, T> {
+    #[doc(hidden)]
+    pub const fn new(table: &'static str, name: &'static str) -> Self {
+        Self {
+            table,
+            name,
+            marker: PhantomData,
+        }
+    }
+
+    /// The column's name.
+    pub fn name(self) -> &'static str {
+        self.name
+    }
+
+    /// The name of the column's table.
+    pub fn table(self) -> &'static str {
+        self.table
+    }
+
+    /// The column as an untyped expression, for functions and untyped selections:
+    /// `RoleUser::granted_at.expr().year()`.
+    pub fn expr<DB: Backend>(self) -> Expr<DB> {
+        Expr(ast::Expr::Column(ColumnRef::new(Some(self.table.into()), self.name)))
+    }
+
+    fn compare<DB: Backend>(
+        self,
+        other: impl Operand<T, DB>,
+        f: fn(Expr<DB>, Expr<DB>) -> Condition<DB>,
+    ) -> Condition<DB> {
+        f(self.expr(), other.into_operand())
+    }
+
+    /// `self = other`.
+    pub fn eq<DB: Backend>(self, other: impl Operand<T, DB>) -> Condition<DB> {
+        self.compare(other, Expr::eq)
+    }
+
+    /// `self <> other`.
+    pub fn ne<DB: Backend>(self, other: impl Operand<T, DB>) -> Condition<DB> {
+        self.compare(other, Expr::ne)
+    }
+
+    /// `self < other`.
+    pub fn lt<DB: Backend>(self, other: impl Operand<T, DB>) -> Condition<DB> {
+        self.compare(other, Expr::lt)
+    }
+
+    /// `self <= other`.
+    pub fn le<DB: Backend>(self, other: impl Operand<T, DB>) -> Condition<DB> {
+        self.compare(other, Expr::le)
+    }
+
+    /// `self > other`.
+    pub fn gt<DB: Backend>(self, other: impl Operand<T, DB>) -> Condition<DB> {
+        self.compare(other, Expr::gt)
+    }
+
+    /// `self >= other`.
+    pub fn ge<DB: Backend>(self, other: impl Operand<T, DB>) -> Condition<DB> {
+        self.compare(other, Expr::ge)
+    }
+
+    /// `self BETWEEN low AND high`, inclusive.
+    pub fn between<DB: Backend>(self, low: impl Operand<T, DB>, high: impl Operand<T, DB>) -> Condition<DB> {
+        self.expr().between(low.into_operand(), high.into_operand())
+    }
+
+    /// `self IN (..)`: one of the values, or of the rows of a single-column subquery. An empty
+    /// list matches nothing.
+    pub fn is_in<DB: Backend>(self, list: impl OperandList<T, DB>) -> Condition<DB> {
+        Condition(ast::Condition::In {
+            expr: self.expr::<DB>().0,
+            list: list.into_operand_list(),
+            negated: false,
+        })
+    }
+
+    /// `self NOT IN (..)`. An empty list matches everything.
+    pub fn is_not_in<DB: Backend>(self, list: impl OperandList<T, DB>) -> Condition<DB> {
+        Condition(ast::Condition::In {
+            expr: self.expr::<DB>().0,
+            list: list.into_operand_list(),
+            negated: true,
+        })
+    }
+
+    /// `self IS DISTINCT FROM other`: unequal, treating two `NULL`s as equal.
+    pub fn is_distinct_from<DB: Backend>(self, other: impl Operand<T, DB>) -> Condition<DB> {
+        self.compare(other, Expr::is_distinct_from)
+    }
+
+    /// `self IS NOT DISTINCT FROM other`: equal, treating two `NULL`s as equal.
+    pub fn is_not_distinct_from<DB: Backend>(self, other: impl Operand<T, DB>) -> Condition<DB> {
+        self.compare(other, Expr::is_not_distinct_from)
+    }
+
+    /// Selects the column as `alias`, in an untyped selection.
+    pub fn alias<DB: Backend>(self, alias: &str) -> Selection<DB> {
+        self.expr().alias(alias)
+    }
+
+    /// Sorts by the column, ascending.
+    pub fn asc<DB: Backend>(self) -> Order<DB> {
+        self.expr().asc()
+    }
+
+    /// Sorts by the column, descending.
+    pub fn desc<DB: Backend>(self) -> Order<DB> {
+        self.expr().desc()
+    }
+}
+
+impl<M, T> Column<M, Option<T>> {
+    /// `self IS NULL`.
+    pub fn is_null<DB: Backend>(self) -> Condition<DB> {
+        self.expr().is_null()
+    }
+
+    /// `self IS NOT NULL`.
+    pub fn is_not_null<DB: Backend>(self) -> Condition<DB> {
+        self.expr().is_not_null()
+    }
+}
+
+/// Text columns: `String` and `Option<String>`.
+pub trait TextColumn {}
+
+impl TextColumn for String {}
+
+impl TextColumn for Option<String> {}
+
+impl<M, T: TextColumn> Column<M, T> {
+    fn like_with<DB: Backend>(self, text: &str, kind: LikeKind, case_sensitive: bool, negated: bool) -> Condition<DB> {
+        Condition(ast::Condition::Like {
+            expr: self.expr::<DB>().0,
+            pattern: LikePattern {
+                text: text.to_owned(),
+                kind,
+            },
+            case_sensitive,
+            negated,
+        })
+    }
+
+    /// Matches a `LIKE` pattern, case-insensitively: `%` matches any text, `_` one character.
+    pub fn like<DB: Backend>(self, pattern: &str) -> Condition<DB> {
+        self.like_with(pattern, LikeKind::Pattern, false, false)
+    }
+
+    /// Doesn't match a `LIKE` pattern, case-insensitively.
+    pub fn not_like<DB: Backend>(self, pattern: &str) -> Condition<DB> {
+        self.like_with(pattern, LikeKind::Pattern, false, true)
+    }
+
+    /// Matches a `LIKE` pattern, case-sensitively.
+    pub fn like_case_sensitive<DB: Backend>(self, pattern: &str) -> Condition<DB> {
+        self.like_with(pattern, LikeKind::Pattern, true, false)
+    }
+
+    /// Starts with `text`, taken literally, case-insensitively.
+    pub fn starts_with<DB: Backend>(self, text: &str) -> Condition<DB> {
+        self.like_with(text, LikeKind::Prefix, false, false)
+    }
+
+    /// Ends with `text`, taken literally, case-insensitively.
+    pub fn ends_with<DB: Backend>(self, text: &str) -> Condition<DB> {
+        self.like_with(text, LikeKind::Suffix, false, false)
+    }
+
+    /// Contains `text`, taken literally, case-insensitively.
+    pub fn contains<DB: Backend>(self, text: &str) -> Condition<DB> {
+        self.like_with(text, LikeKind::Contains, false, false)
+    }
+}
+
+// Columns in untyped positions.
+
+impl<M, T, DB: Backend> IntoColumn<DB> for Column<M, T> {
+    fn into_column(self) -> Expr<DB> {
+        self.expr()
+    }
+}
+
+impl<M, T, DB: Backend> IntoOrder<DB> for Column<M, T> {
+    fn into_order(self) -> Order<DB> {
+        self.asc()
+    }
+}
+
+impl<M, T, DB: Backend> IntoExpr<DB> for Column<M, T> {
+    fn into_expr(self) -> Expr<DB> {
+        self.expr()
+    }
+}
+
+/// A column read as values of `T`: a typed [`Column`] of type `T`, or an untyped name or
+/// expression, whose `T` the caller names (`pluck::<String>("email")`).
+pub trait ColumnOf<DB: Backend, T> {
+    #[doc(hidden)]
+    fn column_of(self) -> Expr<DB>;
+}
+
+impl<M, T, DB: Backend> ColumnOf<DB, T> for Column<M, T> {
+    fn column_of(self) -> Expr<DB> {
+        self.expr()
+    }
+}
+
+impl<DB: Backend, T> ColumnOf<DB, T> for &str {
+    fn column_of(self) -> Expr<DB> {
+        Expr(parse_column(self))
+    }
+}
+
+impl<DB: Backend, T> ColumnOf<DB, T> for String {
+    fn column_of(self) -> Expr<DB> {
+        Expr(parse_column(&self))
+    }
+}
+
+impl<DB: Backend, T> ColumnOf<DB, T> for Expr<DB> {
+    fn column_of(self) -> Expr<DB> {
+        self
+    }
+}
+
+// Typed selections.
+
+/// Typed columns selected together: `select((RoleUser::user_id, RoleUser::role_id))` returns
+/// `(i64, i64)` rows.
+macro_rules! typed_selections {
+    ($($m:ident $t:ident),+) => {
+        impl<DB: Backend, $($m, $t),+> IntoSelections<DB> for ($(Column<$m, $t>,)+) {
+            type Rows = ($($t,)+);
+
+            #[allow(non_snake_case, reason = "the bindings are named after their types")]
+            fn into_selections(self) -> Vec<Selection<DB>> {
+                let ($($m,)+) = self;
+                vec![$(Selection(ast::Selection { expr: $m.expr::<DB>().0, alias: None })),+]
+            }
+        }
+
+        impl<$($t),+> Record for ($($t,)+) {}
+    };
+}
+
+typed_selections!(A TA);
+typed_selections!(A TA, B TB);
+typed_selections!(A TA, B TB, C TC);
+typed_selections!(A TA, B TB, C TC, D TD);
+typed_selections!(A TA, B TB, C TC, D TD, E TE);
+typed_selections!(A TA, B TB, C TC, D TD, E TE, F TF);
+typed_selections!(A TA, B TB, C TC, D TD, E TE, F TF, G TG);
+typed_selections!(A TA, B TB, C TC, D TD, E TE, F TF, G TG, H TH);
+
+/// One typed column selected alone: its rows are 1-tuples. Use [`pluck`](Builder::pluck) for a
+/// plain list of values.
+impl<DB: Backend, M, T> IntoSelections<DB> for Column<M, T> {
+    type Rows = (T,);
+
+    fn into_selections(self) -> Vec<Selection<DB>> {
+        vec![Selection(ast::Selection {
+            expr: self.expr::<DB>().0,
+            alias: None,
+        })]
+    }
+}
+
+// Typed rows.
+
+/// A typed row a query returns: a [`Table`] struct, a model, or a tuple from a typed
+/// [`select`](Builder::select). A query of `Record`s runs with [`get`](Builder::get) and the
+/// other reads without naming the row type; untyped queries name it (`get::<T>()`).
+pub trait Record {}
+
+/// A table with typed columns, from `#[derive(Table)]`: a pivot or reporting table that has no
+/// model.
+///
+/// ```rust,ignore
+/// use samavaya::db::{self, Table};
+///
+/// #[derive(Table)]
+/// struct RoleUser {
+///     user_id: i64,
+///     role_id: i64,
+///     granted_at: Option<chrono::DateTime<chrono::Utc>>,
+/// }
+///
+/// let roles: Vec<i64> = RoleUser::query()
+///     .filter(RoleUser::user_id.eq(7) & RoleUser::granted_at.is_not_null())
+///     .pluck(RoleUser::role_id)
+///     .await?;
+/// let pairs: Vec<(i64, i64)> = RoleUser::query()
+///     .select((RoleUser::user_id, RoleUser::role_id))
+///     .get()
+///     .await?;
+/// ```
+///
+/// The derive generates:
+///
+/// - a [`Column`] per field, as an associated constant named after it (`RoleUser::user_id`);
+/// - `query()`, a query on the table returning `Self`s, which it decodes with the
+///   [`FromRow`](crate::FromRow) the derive also implements;
+/// - this trait, whose [`NAME`](Self::NAME) is the table's name.
+///
+/// The table is the snake_case of the struct's name (`RoleUser` is `role_user`), the usual name
+/// for a pivot table; `#[samavaya(table = "..")]` names another. The other attributes are those of
+/// [`FromRow`](crate::FromRow): a `rename`d field's column has the new name, a `try_from` field's
+/// column has the type it converts from, and `skip`ped and `flatten`ed fields have no column.
+pub trait Table: Record + Sized {
+    /// The table's name.
+    const NAME: &'static str;
+
+    /// A query on the table, selecting its columns, which returns `Self`s.
+    fn query() -> Builder<Self, Any> {
+        let mut query = Builder::from_source(ast::Source::Table(ast::Table::new(Self::NAME)), On::Default);
+        query.select.columns = vec![ast::Selection {
+            expr: ast::Expr::All(Some(Self::NAME.into())),
+            alias: None,
+        }];
+        query
+    }
+}
+
+impl<DB: Backend> Builder<(), DB> {
+    /// Returns every row, decoded as `T`: a tuple (`get::<(i64, String)>()`), or a struct that
+    /// derives [`FromRow`](crate::FromRow).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query fails or a row doesn't decode.
+    pub async fn get<T>(&self) -> Result<Vec<T>>
+    where
+        T: for<'r> FromRow<'r, DB::Row>,
+    {
+        self.get_as().await
+    }
+
+    /// Returns the first row, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query fails or the row doesn't decode.
+    pub async fn first<T>(&self) -> Result<Option<T>>
+    where
+        T: for<'r> FromRow<'r, DB::Row>,
+    {
+        self.first_as().await
+    }
+
+    /// Returns the only row.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RowNotFound`](samavaya_db::Error::RowNotFound) if there is none,
+    /// [`Error::MultipleRows`](crate::Error::MultipleRows) if there are several, or an error if
+    /// the query fails or the row doesn't decode.
+    pub async fn sole<T>(&self) -> Result<T>
+    where
+        T: for<'r> FromRow<'r, DB::Row>,
+    {
+        self.sole_as().await
+    }
+
+    /// Returns the row whose `id` column is `id`, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query fails or the row doesn't decode.
+    pub async fn find<T>(&self, id: impl IntoExpr<DB>) -> Result<Option<T>>
+    where
+        T: for<'r> FromRow<'r, DB::Row>,
+    {
+        self.find_as(id).await
+    }
+
+    /// Streams the rows, decoded as `T`, holding one connection until the stream ends or is
+    /// dropped. Inside a transaction, its connection is busy meanwhile: other queries on it fail
+    /// rather than wait.
+    pub fn cursor<T>(&self) -> impl Stream<Item = Result<T>> + use<DB, T>
+    where
+        T: for<'r> FromRow<'r, DB::Row> + 'static,
+    {
+        self.cursor_as()
+    }
+
+    /// Streams the rows in pages of `size`, one query per page, in the query's order, which it
+    /// must have. Rows changed meanwhile can be skipped or repeated; prefer
+    /// [`chunk_by_id`](Self::chunk_by_id) when changing the rows being read.
+    ///
+    /// The stream's first item is an error if `size` is 0 or the query has no order.
+    pub fn chunk<T>(&self, size: u64) -> impl Stream<Item = Result<Vec<T>>> + use<DB, T>
+    where
+        T: for<'r> FromRow<'r, DB::Row> + 'static,
+    {
+        self.chunk_as(size)
+    }
+
+    /// Streams the rows in pages of `size`, ordered by the integer column `key` and read after the
+    /// last key of the previous page, so rows can be changed while reading them. The selection
+    /// must include `key`.
+    ///
+    /// The stream's first item is an error if `size` is 0.
+    pub fn chunk_by_id<T>(&self, size: u64, key: &str) -> impl Stream<Item = Result<Vec<T>>> + use<DB, T>
+    where
+        T: for<'r> FromRow<'r, DB::Row> + 'static,
+    {
+        self.chunk_by_id_as(size, key)
+    }
+}
+
+impl<M: Record, DB: Backend> Builder<M, DB> {
+    /// Returns every row.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query fails or a row doesn't decode.
+    pub async fn get(&self) -> Result<Vec<M>>
+    where
+        M: for<'r> FromRow<'r, DB::Row>,
+    {
+        self.get_as().await
+    }
+
+    /// Returns the first row, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query fails or the row doesn't decode.
+    pub async fn first(&self) -> Result<Option<M>>
+    where
+        M: for<'r> FromRow<'r, DB::Row>,
+    {
+        self.first_as().await
+    }
+
+    /// Returns the only row.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RowNotFound`](samavaya_db::Error::RowNotFound) if there is none,
+    /// [`Error::MultipleRows`](crate::Error::MultipleRows) if there are several, or an error if
+    /// the query fails or the row doesn't decode.
+    pub async fn sole(&self) -> Result<M>
+    where
+        M: for<'r> FromRow<'r, DB::Row>,
+    {
+        self.sole_as().await
+    }
+
+    /// Streams the rows, holding one connection until the stream ends or is dropped.
+    pub fn cursor(&self) -> impl Stream<Item = Result<M>> + use<M, DB>
+    where
+        M: for<'r> FromRow<'r, DB::Row> + 'static,
+    {
+        self.cursor_as()
+    }
+
+    /// Streams the rows in pages of `size`, in the query's order, which it must have. See
+    /// [`Builder::chunk`](Builder::<(), DB>::chunk).
+    pub fn chunk(&self, size: u64) -> impl Stream<Item = Result<Vec<M>>> + use<M, DB>
+    where
+        M: for<'r> FromRow<'r, DB::Row> + 'static,
+    {
+        self.chunk_as(size)
+    }
+
+    /// Streams the rows in pages of `size`, ordered by the integer column `key`. See
+    /// [`Builder::chunk_by_id`](Builder::<(), DB>::chunk_by_id).
+    pub fn chunk_by_id<K: ColumnOf<DB, i64>>(
+        &self,
+        size: u64,
+        key: K,
+    ) -> impl Stream<Item = Result<Vec<M>>> + use<M, DB, K>
+    where
+        M: for<'r> FromRow<'r, DB::Row> + 'static,
+    {
+        let key = match key.column_of().0 {
+            ast::Expr::Column(column) => column.name.into_owned(),
+            _ => String::new(),
+        };
+        self.chunk_by_id_as(size, &key)
+    }
+}

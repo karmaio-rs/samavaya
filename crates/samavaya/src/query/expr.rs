@@ -344,8 +344,15 @@ impl<DB: Backend> IntoSelection<DB> for &str {
     }
 }
 
-/// The selected expressions: one [`IntoSelection`], or an array, `Vec` or tuple of them.
+/// What a query selects: untyped names and expressions (one [`IntoSelection`], or an array,
+/// `Vec` or tuple of them), whose rows are read with `get::<T>()`, or typed
+/// [`Column`](crate::db::Column)s (one, or a tuple of them), whose rows are tuples of the
+/// columns' types.
 pub trait IntoSelections<DB: Backend> {
+    /// The rows the query then returns: `()` for untyped selections, which name the row type when
+    /// read, or a tuple of the typed columns' types.
+    type Rows;
+
     /// Converts `self` into selections.
     fn into_selections(self) -> Vec<Selection<DB>>;
 }
@@ -353,6 +360,8 @@ pub trait IntoSelections<DB: Backend> {
 macro_rules! single_selections {
     ($($ty:ty),*) => {$(
         impl<DB: Backend> IntoSelections<DB> for $ty {
+            type Rows = ();
+
             fn into_selections(self) -> Vec<Selection<DB>> {
                 vec![self.into_selection()]
             }
@@ -363,20 +372,37 @@ macro_rules! single_selections {
 single_selections!(Selection<DB>, Expr<DB>, &str);
 
 impl<DB: Backend, S: IntoSelection<DB>, const N: usize> IntoSelections<DB> for [S; N] {
+    type Rows = ();
+
     fn into_selections(self) -> Vec<Selection<DB>> {
         self.into_iter().map(IntoSelection::into_selection).collect()
     }
 }
 
 impl<DB: Backend, S: IntoSelection<DB>> IntoSelections<DB> for Vec<S> {
+    type Rows = ();
+
     fn into_selections(self) -> Vec<Selection<DB>> {
         self.into_iter().map(IntoSelection::into_selection).collect()
     }
 }
 
+/// The untyped selections, which tuples of untyped selections hold. Typed columns are not one:
+/// a tuple of them selects typed rows.
+#[doc(hidden)]
+pub trait UntypedSelection {}
+
+impl<DB: Backend> UntypedSelection for Selection<DB> {}
+
+impl<DB: Backend> UntypedSelection for Expr<DB> {}
+
+impl UntypedSelection for &str {}
+
 macro_rules! tuple_selections {
     ($($s:ident),+) => {
-        impl<DB: Backend, $($s: IntoSelection<DB>),+> IntoSelections<DB> for ($($s,)+) {
+        impl<DB: Backend, $($s: IntoSelection<DB> + UntypedSelection),+> IntoSelections<DB> for ($($s,)+) {
+            type Rows = ();
+
             #[allow(non_snake_case, reason = "the bindings are named after their types")]
             fn into_selections(self) -> Vec<Selection<DB>> {
                 let ($($s,)+) = self;

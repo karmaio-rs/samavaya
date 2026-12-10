@@ -8,6 +8,7 @@ use quote::quote;
 use syn::{DeriveInput, Ident, parse_macro_input};
 
 mod from_row;
+mod table;
 mod template;
 
 /// Raw SQL with captured values, run like a [`db::table`] query.
@@ -126,6 +127,16 @@ pub fn raw(input: TokenStream) -> TokenStream {
 pub fn derive_from_row(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     from_row::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Derives `Table`: typed columns, a query, and `FromRow` for a table without a model. The
+/// attributes are documented on `samavaya::Table`.
+#[proc_macro_derive(Table, attributes(samavaya))]
+pub fn derive_table(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    table::expand(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

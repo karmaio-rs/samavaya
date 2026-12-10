@@ -5,8 +5,9 @@ use samavaya_db::query_result::QueryResult;
 use samavaya_db::{Decode, FromRow, Type};
 
 use super::Builder;
-use super::expr::{IntoColumn, IntoExpr, col};
+use super::expr::{Expr, IntoColumn, IntoExpr, col};
 use super::target::{On, Resolved};
+use super::typed::ColumnOf;
 use super::values::{IntoRows, Values};
 
 use crate::backend::{Backend, Dialect};
@@ -103,7 +104,7 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// # Errors
     ///
     /// Returns an error if the query fails or a row doesn't decode.
-    pub async fn get<T>(&self) -> Result<Vec<T>>
+    pub(crate) async fn get_as<T>(&self) -> Result<Vec<T>>
     where
         T: for<'r> FromRow<'r, DB::Row>,
     {
@@ -116,7 +117,7 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// # Errors
     ///
     /// Returns an error if the query fails or the row doesn't decode.
-    pub async fn first<T>(&self) -> Result<Option<T>>
+    pub(crate) async fn first_as<T>(&self) -> Result<Option<T>>
     where
         T: for<'r> FromRow<'r, DB::Row>,
     {
@@ -135,7 +136,7 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// Returns [`RowNotFound`](samavaya_db::Error::RowNotFound) if there is none,
     /// [`Error::MultipleRows`] if there are several, or an error if the query fails or the row
     /// doesn't decode.
-    pub async fn sole<T>(&self) -> Result<T>
+    pub(crate) async fn sole_as<T>(&self) -> Result<T>
     where
         T: for<'r> FromRow<'r, DB::Row>,
     {
@@ -154,17 +155,17 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// # Errors
     ///
     /// Returns an error if the query fails or the row doesn't decode.
-    pub async fn find<T>(&self, id: impl IntoExpr<DB>) -> Result<Option<T>>
+    pub(crate) async fn find_as<T>(&self, id: impl IntoExpr<DB>) -> Result<Option<T>>
     where
         T: for<'r> FromRow<'r, DB::Row>,
     {
-        self.clone().filter(col("id").eq(id)).first().await
+        self.clone().filter(col("id").eq(id)).first_as().await
     }
 
-    fn selecting(&self, column: impl IntoColumn<DB>) -> Select<Tree<DB>> {
+    fn selecting(&self, column: Expr<DB>) -> Select<Tree<DB>> {
         let mut select = self.select.clone();
         select.columns = vec![ast::Selection {
-            expr: column.into_column().0,
+            expr: column.0,
             alias: None,
         }];
         select
@@ -175,11 +176,11 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// # Errors
     ///
     /// Returns an error if the query fails or the value doesn't decode.
-    pub async fn value<T>(&self, column: impl IntoColumn<DB>) -> Result<Option<T>>
+    pub async fn value<T>(&self, column: impl ColumnOf<DB, T>) -> Result<Option<T>>
     where
         T: for<'r> Decode<'r, DB> + Type<DB>,
     {
-        let mut select = self.selecting(column);
+        let mut select = self.selecting(column.column_of());
         select.limit = Some(1);
         match self.fetch_optional(select).await? {
             Some(row) => Ok(Some(DB::first(&row)?)),
@@ -192,11 +193,11 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// # Errors
     ///
     /// Returns an error if the query fails or a value doesn't decode.
-    pub async fn pluck<T>(&self, column: impl IntoColumn<DB>) -> Result<Vec<T>>
+    pub async fn pluck<T>(&self, column: impl ColumnOf<DB, T>) -> Result<Vec<T>>
     where
         T: for<'r> Decode<'r, DB> + Type<DB>,
     {
-        let rows = self.fetch_all(self.selecting(column)).await?;
+        let rows = self.fetch_all(self.selecting(column.column_of())).await?;
         rows.iter().map(|row| DB::first(row).map_err(Error::from)).collect()
     }
 
@@ -277,16 +278,11 @@ impl<M, DB: Backend> Builder<M, DB> {
         Ok(!self.exists().await?)
     }
 
-    async fn aggregate_value<T>(
-        &self,
-        aggregate: Aggregate,
-        column: impl IntoColumn<DB>,
-        cast: Option<Cast>,
-    ) -> Result<Option<T>>
+    async fn aggregate_value<T>(&self, aggregate: Aggregate, column: Expr<DB>, cast: Option<Cast>) -> Result<Option<T>>
     where
         T: for<'r> Decode<'r, DB> + Type<DB>,
     {
-        let mut expr = ast::Expr::Aggregate(aggregate, Box::new(column.into_column().0));
+        let mut expr = ast::Expr::Aggregate(aggregate, Box::new(column.0));
         if let Some(cast) = cast {
             expr = ast::Expr::Cast(Box::new(expr), cast);
         }
@@ -299,11 +295,11 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// # Errors
     ///
     /// Returns an error if the query fails or the value doesn't decode.
-    pub async fn min<T>(&self, column: impl IntoColumn<DB>) -> Result<Option<T>>
+    pub async fn min<T>(&self, column: impl ColumnOf<DB, T>) -> Result<Option<T>>
     where
         T: for<'r> Decode<'r, DB> + Type<DB>,
     {
-        self.aggregate_value(Aggregate::Min, column, None).await
+        self.aggregate_value(Aggregate::Min, column.column_of(), None).await
     }
 
     /// The largest value of `column`, or `None` when no row matches.
@@ -311,11 +307,11 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// # Errors
     ///
     /// Returns an error if the query fails or the value doesn't decode.
-    pub async fn max<T>(&self, column: impl IntoColumn<DB>) -> Result<Option<T>>
+    pub async fn max<T>(&self, column: impl ColumnOf<DB, T>) -> Result<Option<T>>
     where
         T: for<'r> Decode<'r, DB> + Type<DB>,
     {
-        self.aggregate_value(Aggregate::Max, column, None).await
+        self.aggregate_value(Aggregate::Max, column.column_of(), None).await
     }
 
     /// The sum of `column`, converted to `T`, or `None` when no row matches:
@@ -325,11 +321,12 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// # Errors
     ///
     /// Returns an error if the query fails, or the sum doesn't fit `T`.
-    pub async fn sum<T>(&self, column: impl IntoColumn<DB>) -> Result<Option<T>>
+    pub async fn sum<T>(&self, column: impl ColumnOf<DB, T>) -> Result<Option<T>>
     where
         T: Number + for<'r> Decode<'r, DB> + Type<DB>,
     {
-        self.aggregate_value(Aggregate::Sum, column, Some(T::CAST)).await
+        self.aggregate_value(Aggregate::Sum, column.column_of(), Some(T::CAST))
+            .await
     }
 
     /// The average of `column` as a float, or `None` when no row matches.
@@ -353,7 +350,7 @@ impl<M, DB: Backend> Builder<M, DB> {
     ///
     /// Inside a transaction, the transaction's connection is busy while the stream is open: other
     /// queries on it fail rather than wait.
-    pub fn cursor<T>(&self) -> impl Stream<Item = Result<T>> + use<M, DB, T>
+    pub(crate) fn cursor_as<T>(&self) -> impl Stream<Item = Result<T>> + use<M, DB, T>
     where
         T: for<'r> FromRow<'r, DB::Row> + 'static,
     {
@@ -365,7 +362,7 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// [`chunk_by_id`](Self::chunk_by_id) when updating the rows being read.
     ///
     /// The stream's first item is an error if `size` is 0 or the query has no order.
-    pub fn chunk<T>(&self, size: u64) -> impl Stream<Item = Result<Vec<T>>> + use<M, DB, T>
+    pub(crate) fn chunk_as<T>(&self, size: u64) -> impl Stream<Item = Result<Vec<T>>> + use<M, DB, T>
     where
         T: for<'r> FromRow<'r, DB::Row> + 'static,
     {
@@ -415,7 +412,7 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// The selection must include `key`.
     ///
     /// The stream's first item is an error if `size` is 0.
-    pub fn chunk_by_id<T>(&self, size: u64, key: &str) -> impl Stream<Item = Result<Vec<T>>> + use<M, DB, T>
+    pub(crate) fn chunk_by_id_as<T>(&self, size: u64, key: &str) -> impl Stream<Item = Result<Vec<T>>> + use<M, DB, T>
     where
         T: for<'r> FromRow<'r, DB::Row> + 'static,
     {

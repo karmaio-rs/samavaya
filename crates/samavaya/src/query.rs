@@ -7,6 +7,7 @@ mod execute;
 mod expr;
 mod raw;
 mod target;
+mod typed;
 mod values;
 
 #[cfg(test)]
@@ -20,6 +21,7 @@ pub use expr::{
 };
 pub use raw::{RawBuilder, RawQuery};
 pub use target::{Target, TargetRef};
+pub use typed::{Column, ColumnOf, Operand, OperandList, Record, Table, TextColumn};
 pub use values::{IntoRows, Values};
 
 use samavaya_db::any::Any;

@@ -66,20 +66,21 @@ impl RenameAll {
 }
 
 #[derive(Default)]
-struct ContainerAttrs {
+pub(crate) struct ContainerAttrs {
+    pub(crate) table: Option<String>,
     rename_all: Option<RenameAll>,
     default: bool,
-    krate: Option<syn::Path>,
+    pub(crate) krate: Option<syn::Path>,
 }
 
 #[derive(Default)]
-struct FieldAttrs {
+pub(crate) struct FieldAttrs {
     rename: Option<String>,
     default: bool,
-    flatten: bool,
-    skip: bool,
+    pub(crate) flatten: bool,
+    pub(crate) skip: bool,
     json: bool,
-    try_from: Option<Type>,
+    pub(crate) try_from: Option<Type>,
 }
 
 fn samavaya_attrs(attrs: &[Attribute]) -> impl Iterator<Item = &Attribute> {
@@ -87,7 +88,7 @@ fn samavaya_attrs(attrs: &[Attribute]) -> impl Iterator<Item = &Attribute> {
 }
 
 impl ContainerAttrs {
-    fn parse(attrs: &[Attribute]) -> syn::Result<Self> {
+    pub(crate) fn parse(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut parsed = Self::default();
         for attr in samavaya_attrs(attrs) {
             attr.parse_nested_meta(|meta| {
@@ -98,8 +99,12 @@ impl ContainerAttrs {
                 } else if meta.path.is_ident("crate") {
                     let path: LitStr = meta.value()?.parse()?;
                     parsed.krate = Some(path.parse()?);
+                } else if meta.path.is_ident("table") {
+                    parsed.table = Some(meta.value()?.parse::<LitStr>()?.value());
                 } else {
-                    return Err(meta.error("expected `rename_all = \"..\"`, `default` or `crate = \"..\"`"));
+                    return Err(
+                        meta.error("expected `table = \"..\"`, `rename_all = \"..\"`, `default` or `crate = \"..\"`")
+                    );
                 }
                 Ok(())
             })?;
@@ -109,7 +114,7 @@ impl ContainerAttrs {
 }
 
 impl FieldAttrs {
-    fn parse(attrs: &[Attribute]) -> syn::Result<Self> {
+    pub(crate) fn parse(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut parsed = Self::default();
         for attr in samavaya_attrs(attrs) {
             attr.parse_nested_meta(|meta| {
@@ -164,6 +169,17 @@ fn option_inner(ty: &Type) -> Option<&Type> {
     }
 }
 
+/// The column a named field reads: its `rename`, or its name after the struct's `rename_all`.
+pub(crate) fn column_name(ident: &syn::Ident, attrs: &FieldAttrs, container: &ContainerAttrs) -> String {
+    let field_name = ident.to_string();
+    let field_name = field_name.strip_prefix("r#").unwrap_or(&field_name);
+    attrs.rename.clone().unwrap_or_else(|| {
+        container
+            .rename_all
+            .map_or_else(|| field_name.to_owned(), |rename| rename.apply(field_name))
+    })
+}
+
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let container = ContainerAttrs::parse(&input.attrs)?;
     let Data::Struct(data) = &input.data else {
@@ -216,13 +232,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         let key = match &field.ident {
             Some(ident) => {
-                let field_name = ident.to_string();
-                let field_name = field_name.strip_prefix("r#").unwrap_or(&field_name);
-                let column = attrs.rename.clone().unwrap_or_else(|| {
-                    container
-                        .rename_all
-                        .map_or_else(|| field_name.to_owned(), |rename| rename.apply(field_name))
-                });
+                let column = column_name(ident, &attrs, &container);
                 quote!(#column)
             }
             None => quote!(#index),

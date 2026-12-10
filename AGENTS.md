@@ -23,7 +23,7 @@ samavaya/
 ├── crates/
 │   ├── samavaya-db/           # driver layer: one crate, one feature per backend
 │   ├── samavaya/              # the ORM and query builder; re-exports samavaya-db as `samavaya::driver`
-│   └── samavaya-macros/       # proc macros (query!, raw!, #[derive(FromRow)]); re-exported by samavaya
+│   └── samavaya-macros/       # proc macros (query!, raw!, #[derive(FromRow)], #[derive(Table)]); re-exported by samavaya
 └── docs/decisions/            # locked design decisions
 ```
 
@@ -55,7 +55,7 @@ SQLite tests need no server: they use in-memory databases and files in the syste
 
 `samavaya`'s SQL compiler has snapshot tests per dialect (`src/sql/tests.rs`, no server needed) and live tests that run its SQL against each configured server through `Any` (`src/sql/live_tests.rs`, using the same variables).
 
-`samavaya`'s connection and transaction tests (`tests/db.rs`) run each scenario on SQLite and on each configured server. They share the process-wide connection registry, so each test registers connections under names of its own and selects them with `db::using_connection`, never through the registry's default; `tests/registry.rs`, a binary with a single test, covers the default. `tests/table.rs` runs `db::table` queries the same way, with each backend's DDL for its tables, and `tests/macros.rs` covers `query!`, `raw!` and `#[derive(FromRow)]`; the macros' template parser has unit tests in `samavaya-macros`.
+`samavaya`'s connection and transaction tests (`tests/db.rs`) run each scenario on SQLite and on each configured server. They share the process-wide connection registry, so each test registers connections under names of its own and selects them with `db::using_connection`, never through the registry's default; `tests/registry.rs`, a binary with a single test, covers the default. `tests/table.rs` runs `db::table` queries the same way, with each backend's DDL for its tables, `tests/macros.rs` covers `query!`, `raw!` and `#[derive(FromRow)]`, and `tests/typed.rs` covers `#[derive(Table)]` and typed columns, whose compile errors are `compile_fail` doctests on `Column`; the macros' template parser has unit tests in `samavaya-macros`.
 
 `tests/backends` runs one suite against every backend: each file in `tests/backends/suite/` is compiled once per backend, as a module whose parent defines `DB`. Put behaviour that must match across backends there, and backend-specific behaviour in that backend's own tests. Each test gets a schema (Postgres), database (MySQL) or file (SQLite) of its own, dropped afterwards, so tests may use plain table names. The MySQL user therefore needs to create and drop databases.
 

@@ -50,4 +50,4 @@ pub use error::{Error, Result};
 /// under another name. Tuple structs read columns by position.
 pub use samavaya_db::FromRow;
 pub use samavaya_macros::FromRow;
-pub use samavaya_macros::{query, raw};
+pub use samavaya_macros::{Table, query, raw};

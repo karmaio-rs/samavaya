@@ -57,15 +57,34 @@ impl<M, DB: Backend> Builder<M, DB> {
         self
     }
 
-    /// Selects these columns or expressions instead of `*`: `select(["id", "name as author"])`,
-    /// or a tuple mixing names and expressions.
-    pub fn select(self, columns: impl IntoSelections<DB>) -> Self {
-        self.map(|s| s.columns = columns.into_selections().into_iter().map(|s| s.0).collect())
+    /// Selects these columns or expressions instead of `*`.
+    ///
+    /// Untyped names and expressions (`select(["id", "name as author"])`, or a tuple mixing
+    /// them) make the query return untyped rows, read with `get::<T>()`. Typed columns
+    /// (`select((RoleUser::user_id, RoleUser::role_id))`) make it return tuples of their types,
+    /// read with `get()`. To mix them, convert a typed column with
+    /// [`expr`](crate::db::Column::expr).
+    pub fn select<S: IntoSelections<DB>>(self, columns: S) -> Builder<S::Rows, DB> {
+        let mut select = self.select;
+        select.columns = columns.into_selections().into_iter().map(|s| s.0).collect();
+        Builder {
+            select,
+            on: self.on,
+            model: PhantomData,
+        }
     }
 
-    /// Adds columns or expressions to the selection.
-    pub fn add_select(self, columns: impl IntoSelections<DB>) -> Self {
-        self.map(|s| s.columns.extend(columns.into_selections().into_iter().map(|s| s.0)))
+    /// Adds columns or expressions to the selection. The query then returns untyped rows.
+    pub fn add_select(self, columns: impl IntoSelections<DB>) -> Builder<(), DB> {
+        let mut select = self.select;
+        select
+            .columns
+            .extend(columns.into_selections().into_iter().map(|s| s.0));
+        Builder {
+            select,
+            on: self.on,
+            model: PhantomData,
+        }
     }
 
     /// Returns distinct rows only.
