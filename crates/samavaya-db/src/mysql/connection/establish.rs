@@ -75,7 +75,15 @@ impl<'a> DoHandshake<'a> {
         // FIXME: server version parse is a bit ugly
         // expecting MAJOR.MINOR.PATCH
 
-        let mut server_version = handshake.server_version.split('.');
+        // MariaDB reports itself in the version string, before 11.0 behind a `5.5.5-` prefix
+        // that kept old clients working: `5.5.5-10.11.6-MariaDB`.
+        stream.is_mariadb = handshake.server_version.contains("MariaDB");
+        let version = handshake
+            .server_version
+            .strip_prefix("5.5.5-")
+            .unwrap_or(&handshake.server_version);
+
+        let mut server_version = version.split(['.', '-']);
 
         let server_version_major: u16 = server_version.next().unwrap_or_default().parse().unwrap_or(0);
 

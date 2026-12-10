@@ -105,6 +105,16 @@ impl AnyConnection {
         }
     }
 
+    /// Whether this is a MySQL-protocol connection to MariaDB rather than MySQL.
+    pub fn is_mariadb(&self) -> bool {
+        match &self.inner {
+            #[cfg(feature = "mysql")]
+            AnyConnectionKind::MySql(c) => c.is_mariadb(),
+            #[allow(unreachable_patterns, reason = "the only arm when only MySQL is enabled")]
+            _ => false,
+        }
+    }
+
     /// The Postgres connection inside, if this is one.
     #[cfg(feature = "postgres")]
     pub fn as_postgres(&mut self) -> Option<&mut PgConnection> {

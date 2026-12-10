@@ -1,0 +1,11 @@
+# samavaya
+
+The ORM and query builder for the [karmaio](https://github.com/karmaio-rs/karmaio) runtime, and the official ORM of the kavi web framework.
+
+> **Status:** pre-alpha, under construction. The driver layer, [`samavaya-db`](../samavaya-db), works; this crate re-exports it as `samavaya::db`.
+
+Its API is expressive, typed Rust: typed columns, values and projections over one SQL compiler for PostgreSQL, MySQL/MariaDB and SQLite.
+
+## License
+
+Licensed under either the Apache License, Version 2.0 or the MIT License, at your option.

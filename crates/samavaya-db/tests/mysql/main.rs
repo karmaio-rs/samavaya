@@ -116,6 +116,23 @@ fn connects_and_runs_a_simple_query() {
 }
 
 #[test]
+fn reports_the_server_kind_and_version() {
+    with_conn(async |conn| {
+        let version: String = query_scalar("SELECT VERSION()")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("version");
+        assert_eq!(conn.is_mariadb(), version.contains("MariaDB"), "{version}");
+        // Before 11.0, MariaDB put `5.5.5-` in front of its version in the handshake.
+        let (major, minor, _) = conn.server_version();
+        assert!(
+            version.starts_with(&format!("{major}.{minor}.")),
+            "{version} is not {major}.{minor}"
+        );
+    });
+}
+
+#[test]
 fn binds_parameters_and_maps_rows() {
     with_conn(async |conn| {
         raw_sql(

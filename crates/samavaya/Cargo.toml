@@ -1,0 +1,62 @@
+[package]
+name = "samavaya"
+description = "The ORM and query builder for the karmaio runtime"
+repository.workspace = true
+readme = "README.md"
+authors.workspace = true
+license.workspace = true
+
+version.workspace = true
+
+include = ["/LICENSE-APACHE", "/LICENSE-MIT", "/README.md", "/src/**/*"]
+
+categories = ["database", "asynchronous"]
+keywords = ["database", "orm", "postgres", "mysql", "sqlite"]
+
+rust-version.workspace = true
+edition.workspace = true
+
+[features]
+default = []
+# Backends and driver options, forwarded to `samavaya-db`.
+postgres = ["samavaya-db/postgres"]
+mysql = ["samavaya-db/mysql"]
+mysql-rsa = ["mysql", "samavaya-db/mysql-rsa"]
+mysql-compression = ["mysql", "samavaya-db/mysql-compression"]
+sqlite = ["_sqlite", "samavaya-db/sqlite"]
+sqlite-unbundled = ["_sqlite", "samavaya-db/sqlite-unbundled"]
+# Internal: either SQLite feature.
+_sqlite = ["samavaya-db/_sqlite"]
+sqlite-deserialize = ["samavaya-db/sqlite-deserialize"]
+sqlite-load-extension = ["samavaya-db/sqlite-load-extension"]
+sqlite-preupdate-hook = ["samavaya-db/sqlite-preupdate-hook"]
+sqlite-regexp = ["samavaya-db/sqlite-regexp"]
+sqlite-unlock-notify = ["samavaya-db/sqlite-unlock-notify"]
+tls = ["samavaya-db/tls"]
+
+# Type integrations, forwarded to `samavaya-db`.
+bigdecimal = ["samavaya-db/bigdecimal"]
+bit-vec = ["samavaya-db/bit-vec"]
+chrono = ["samavaya-db/chrono"]
+ipnet = ["samavaya-db/ipnet"]
+ipnetwork = ["samavaya-db/ipnetwork"]
+json = ["samavaya-db/json"]
+mac_address = ["samavaya-db/mac_address"]
+rust_decimal = ["samavaya-db/rust_decimal"]
+time = ["samavaya-db/time"]
+uuid = ["samavaya-db/uuid"]
+
+[dependencies]
+# Released in lockstep: always the exact same version (decision 0005).
+samavaya-db = { path = "../samavaya-db", version = "=0.1.0" }
+
+[dev-dependencies]
+karmaio = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

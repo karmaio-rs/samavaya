@@ -54,6 +54,16 @@ pub(crate) struct MySqlConnectionInner {
 }
 
 impl MySqlConnection {
+    /// The server's version, as `(major, minor, patch)`. For MariaDB, its own version.
+    pub fn server_version(&self) -> (u16, u16, u16) {
+        self.inner.stream.server_version
+    }
+
+    /// Whether the server is MariaDB rather than MySQL.
+    pub fn is_mariadb(&self) -> bool {
+        self.inner.stream.is_mariadb
+    }
+
     pub(crate) fn in_transaction(&self) -> bool {
         self.inner.status_flags.intersects(Status::SERVER_STATUS_IN_TRANS)
     }

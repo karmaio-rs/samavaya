@@ -38,6 +38,7 @@ pub struct MySqlStream {
     // a dropped future, so a cancelled query's replies are drained on next use.
     pub(crate) socket: Socket<MySqlCodec>,
     pub(crate) server_version: (u16, u16, u16),
+    pub(crate) is_mariadb: bool,
     pub(super) capabilities: Capabilities,
     pub(crate) sequence_id: u8,
     pub(crate) waiting: VecDeque<Waiting>,
@@ -118,6 +119,7 @@ impl MySqlStream {
             waiting: VecDeque::new(),
             capabilities,
             server_version: (0, 0, 0),
+            is_mariadb: false,
             sequence_id: 0,
             socket: Socket::new(transport, MySqlCodec::default(), MAX_BUFFER),
             is_secure,
