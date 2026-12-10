@@ -287,6 +287,7 @@ async fn exercise(mut conn: AnyConnection, json_type: &str) {
     locked.lock = Some(Lock {
         mode: LockMode::Update,
         wait: LockWait::NoWait,
+        of: Vec::new(),
     });
     let dialect_tx = <Any as Sealed>::dialect(&tx);
     let mut arguments = <Any as Sealed>::arguments(&tx);

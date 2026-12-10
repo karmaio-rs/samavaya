@@ -46,6 +46,55 @@ impl fmt::Display for Dialect {
 /// Sealed: samavaya implements it for its four backends.
 pub trait Backend: sealed::Sealed {}
 
+/// A backend whose writes can return rows (`RETURNING`): Postgres, SQLite, and `Any`, where
+/// MySQL fails at run time (MariaDB returns rows from inserts and deletes, not updates).
+///
+/// A query on the static `MySql` backend has no returning writes:
+///
+/// ```compile_fail
+/// # use samavaya::driver::mysql::MySql;
+/// async fn example(query: samavaya::db::Builder<(), MySql>) -> samavaya::Result<Vec<(i64,)>> {
+///     query.delete_returning::<(i64,)>().await
+/// }
+/// ```
+///
+/// ```
+/// # use samavaya::driver::postgres::Postgres;
+/// async fn example(query: samavaya::db::Builder<(), Postgres>) -> samavaya::Result<Vec<(i64,)>> {
+///     query.delete_returning::<(i64,)>().await
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't return rows from writes",
+    note = "MySQL has no `RETURNING`; MariaDB has it for inserts and deletes, which a query on `Any` can use"
+)]
+pub trait Returning: Backend {}
+
+/// A backend with full-text search: Postgres, MySQL and MariaDB, and `Any`, where SQLite fails
+/// at run time.
+///
+/// ```compile_fail
+/// # use samavaya::driver::sqlite::Sqlite;
+/// let search = samavaya::db::search::<Sqlite, _>(["title"], "rust");
+/// ```
+///
+/// Options of one backend's search don't exist on another's:
+///
+/// ```compile_fail
+/// # use samavaya::driver::postgres::Postgres;
+/// let search = samavaya::db::search::<Postgres, _>(["title"], "rust").boolean();
+/// ```
+///
+/// ```
+/// # use samavaya::driver::postgres::Postgres;
+/// let search = samavaya::db::search::<Postgres, _>(["title"], "rust").websearch();
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has no full-text search",
+    note = "SQLite's full-text search needs FTS5 virtual tables, which samavaya doesn't model"
+)]
+pub trait FullText: Backend {}
+
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 use {
     crate::sql::Value,
@@ -357,6 +406,24 @@ impl_backend!(
 
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 impl Backend for Any {}
+
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+impl Returning for Any {}
+
+#[cfg(feature = "postgres")]
+impl Returning for samavaya_db::postgres::Postgres {}
+
+#[cfg(feature = "_sqlite")]
+impl Returning for samavaya_db::sqlite::Sqlite {}
+
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+impl FullText for Any {}
+
+#[cfg(feature = "postgres")]
+impl FullText for samavaya_db::postgres::Postgres {}
+
+#[cfg(feature = "mysql")]
+impl FullText for samavaya_db::mysql::MySql {}
 
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 impl sealed::Sealed for Any {

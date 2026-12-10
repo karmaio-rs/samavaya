@@ -56,6 +56,7 @@ pub use crate::query::{
     exists, not_exists, now, raw, sub, table, union, union_all, val,
 };
 pub use crate::query::{Column, ColumnOf, Operand, OperandList, Record, Table, TextColumn};
+pub use crate::query::{MySqlSearch, PostgresSearch, Search, search};
 #[doc(inline)]
 pub use crate::values;
 #[doc(inline)]

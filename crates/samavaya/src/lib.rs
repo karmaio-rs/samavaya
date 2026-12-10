@@ -19,7 +19,7 @@ pub mod pagination;
 mod query;
 mod sql;
 
-pub use backend::{Backend, Dialect};
+pub use backend::{Backend, Dialect, FullText, Returning};
 pub use error::{Error, Result};
 
 /// Decoding a row into a type, and its derive: `#[derive(FromRow)]` reads each field from the

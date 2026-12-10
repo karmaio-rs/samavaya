@@ -5,7 +5,11 @@
 mod builder;
 mod execute;
 mod expr;
+#[cfg(feature = "postgres")]
+mod postgres;
 mod raw;
+mod returning;
+mod search;
 mod target;
 mod typed;
 mod values;
@@ -21,6 +25,7 @@ pub use expr::{
     IntoSource, Order, Selection, Source, all, any, coalesce, col, exists, not_exists, now, raw, sub, val,
 };
 pub use raw::{RawBuilder, RawQuery};
+pub use search::{MySqlSearch, PostgresSearch, Search, search};
 pub(crate) use target::On;
 pub use target::{Target, TargetRef};
 pub(crate) use typed::Boxed;

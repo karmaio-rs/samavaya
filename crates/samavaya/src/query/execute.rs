@@ -481,7 +481,7 @@ impl<M, DB: Backend> Builder<M, DB> {
 
     /// The table written to, which must be read alone: no joins, grouping, ordering, limits or
     /// unions. The filters apply to updates and deletes.
-    fn write_table(&self, what: &'static str) -> Result<Table> {
+    pub(crate) fn write_table(&self, what: &'static str) -> Result<Table> {
         let s = &self.select;
         let plain = s.joins.is_empty()
             && s.group_by.is_empty()
@@ -496,7 +496,7 @@ impl<M, DB: Backend> Builder<M, DB> {
         }
     }
 
-    fn insert_statement(
+    pub(crate) fn insert_statement(
         &self,
         rows: Vec<Values<DB>>,
         conflict: Option<Conflict<Tree<DB>>>,

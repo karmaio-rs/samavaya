@@ -658,7 +658,7 @@ impl<M, DB: Backend> Builder<M, DB> {
 
     /// The reader and plan for streaming pages of a query that loads relations: they load with
     /// separate queries per page.
-    fn page_loader(&self, reader: Option<Reader<M, DB>>) -> Option<(Reader<M, DB>, Rc<dyn AnyType>)> {
+    pub(crate) fn page_loader(&self, reader: Option<Reader<M, DB>>) -> Option<(Reader<M, DB>, Rc<dyn AnyType>)> {
         match reader {
             Some(reader) if !self.eager.is_empty() => Some((reader, (reader.prepare)(self, None))),
             _ => None,

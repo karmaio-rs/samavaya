@@ -210,6 +210,7 @@ impl<M, DB: Backend> Builder<M, DB> {
             s.lock = Some(Lock {
                 mode,
                 wait: LockWait::Wait,
+                of: Vec::new(),
             })
         })
     }

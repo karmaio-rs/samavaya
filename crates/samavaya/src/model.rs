@@ -22,7 +22,7 @@
 //!
 //! `#[model]` keeps the struct as written, adds `Clone`, `Debug` and `PartialEq`, and generates:
 //!
-//! - a typed [`Column`](crate::db::Column) per field (`Post::title`) and decoding from rows;
+//! - a typed [`Column`] per field (`Post::title`) and decoding from rows;
 //! - `query()`, `all()`, `find(key)`, `find_or_fail(key)`, `find_many(keys)`, `first_where(..)`,
 //!   `destroy(keys)` and `create()`;
 //! - on a model: `update()`, `delete()`, `delete_quietly()`, `fresh()`, `refresh()`, `key()`,

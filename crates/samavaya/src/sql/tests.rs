@@ -422,6 +422,7 @@ fn row_locks_per_dialect() {
     s.lock = Some(Lock {
         mode: LockMode::Update,
         wait: LockWait::SkipLocked,
+        of: Vec::new(),
     });
     check(
         &query(s.clone()),
@@ -432,6 +433,7 @@ fn row_locks_per_dialect() {
     s.lock = Some(Lock {
         mode: LockMode::Share,
         wait: LockWait::NoWait,
+        of: Vec::new(),
     });
     check4(
         &query(s),

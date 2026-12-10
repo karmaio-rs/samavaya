@@ -91,6 +91,8 @@ pub enum Expr<V> {
         partition: Vec<Expr<V>>,
         order: Vec<Order<V>>,
     },
+    /// A full-text search's relevance score.
+    SearchRank(Box<TextSearch<V>>),
     Raw(Raw<V>),
 }
 
@@ -219,6 +221,8 @@ pub enum Condition<V> {
         target: Expr<V>,
         path: Vec<JsonKey>,
     },
+    /// A full-text search match.
+    Search(Box<TextSearch<V>>),
     /// A boolean expression.
     Expr(Expr<V>),
 }
@@ -341,16 +345,63 @@ pub struct Order<V> {
     pub descending: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lock {
     pub mode: LockMode,
     pub wait: LockWait,
+    /// The tables whose rows to lock (`FOR UPDATE OF ..`); empty locks every table's.
+    pub of: Vec<Name>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockMode {
     Update,
     Share,
+    /// Postgres's `FOR NO KEY UPDATE`.
+    NoKeyUpdate,
+    /// Postgres's `FOR KEY SHARE`.
+    KeyShare,
+}
+
+/// A full-text search of columns for terms.
+#[derive(Debug, Clone)]
+pub struct TextSearch<V> {
+    pub columns: Vec<Expr<V>>,
+    pub terms: Expr<V>,
+    pub mode: SearchMode,
+    /// Postgres's text search configuration; `english` when unset.
+    pub language: Option<Name>,
+}
+
+/// How a full-text search reads its terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchMode {
+    /// Natural language: the words, in any order.
+    Natural,
+    /// Postgres's web search syntax.
+    Websearch,
+    /// Postgres: the words next to each other, in order.
+    Phrase,
+    /// MySQL's boolean mode.
+    Boolean,
+    /// MySQL's query expansion.
+    Expanded,
+}
+
+impl<V> TextSearch<V> {
+    pub(crate) fn map<W>(self, f: &mut impl FnMut(V) -> W) -> TextSearch<W> {
+        TextSearch {
+            columns: map_all(self.columns, |e| e.map(f)),
+            terms: self.terms.map(f),
+            mode: self.mode,
+            language: self.language,
+        }
+    }
+
+    fn rename_table(&mut self, from: &str, to: &str) {
+        self.columns.iter_mut().for_each(|e| e.rename_table(from, to));
+        self.terms.rename_table(from, to);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -475,6 +526,7 @@ impl<V> Expr<V> {
                 partition: map_all(partition, |e| e.map(f)),
                 order: map_all(order, |o| o.map(f)),
             },
+            Expr::SearchRank(search) => Expr::SearchRank(Box::new(search.map(f))),
             Expr::Raw(raw) => Expr::Raw(raw.map(f)),
         }
     }
@@ -551,6 +603,7 @@ impl<V> Condition<V> {
                 target: target.map(f),
                 path,
             },
+            Condition::Search(search) => Condition::Search(Box::new(search.map(f))),
             Condition::Expr(expr) => Condition::Expr(expr.map(f)),
         }
     }
@@ -673,6 +726,7 @@ impl<V> Expr<V> {
                 partition.iter_mut().for_each(|e| e.rename_table(from, to));
                 order.iter_mut().for_each(|o| o.expr.rename_table(from, to));
             }
+            Expr::SearchRank(search) => search.rename_table(from, to),
             Expr::Raw(raw) => {
                 for part in &mut raw.parts {
                     if let RawPart::Expr(expr) = part {
@@ -744,6 +798,7 @@ impl<V> Condition<V> {
                 value.rename_table(from, to);
             }
             Condition::JsonHasKey { target, .. } => target.rename_table(from, to),
+            Condition::Search(search) => search.rename_table(from, to),
         }
     }
 

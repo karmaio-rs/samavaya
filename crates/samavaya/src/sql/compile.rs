@@ -9,7 +9,7 @@ use crate::backend::sealed::Sealed;
 use crate::sql::ast::{
     Aggregate, Arithmetic, Assignment, Cast, ColumnRef, Compare, Condition, ConflictAction, Delete, Distinct, Expr,
     Function, InList, Insert, InsertSource, JoinKind, JsonKey, LikeKind, LikePattern, Lock, LockMode, LockWait, Name,
-    Order, Query, Raw, RawPart, Select, Selection, Source, Statement, Table, Union, Update,
+    Order, Query, Raw, RawPart, SearchMode, Select, Selection, Source, Statement, Table, TextSearch, Union, Update,
 };
 use crate::sql::{CompileError, Value};
 
@@ -250,6 +250,7 @@ impl<DB: Sealed> Compiler<'_, DB> {
                 self.order_by(order)?;
                 self.sql.push(')');
             }
+            Expr::SearchRank(search) => self.search(search, true)?,
             Expr::Raw(raw) => self.raw(raw)?,
         }
         Ok(())
@@ -599,6 +600,7 @@ impl<DB: Sealed> Compiler<'_, DB> {
                     }
                 }
             }
+            Condition::Search(search) => self.search(search, false)?,
             Condition::Expr(expr) => self.expr(expr)?,
         }
         Ok(())
@@ -764,22 +766,119 @@ impl<DB: Sealed> Compiler<'_, DB> {
         }
     }
 
-    fn lock(&mut self, lock: Lock) {
+    fn lock(&mut self, lock: &Lock) -> Result {
         // SQLite locks the whole database for a write transaction (decision 0002's
         // `BEGIN IMMEDIATE`) and has no row locks.
         if self.dialect == Dialect::Sqlite {
-            return;
+            return Ok(());
         }
         self.push(match (lock.mode, self.dialect) {
             (LockMode::Update, _) => " FOR UPDATE",
             (LockMode::Share, Dialect::MariaDb) => " LOCK IN SHARE MODE",
             (LockMode::Share, _) => " FOR SHARE",
+            (LockMode::NoKeyUpdate, Dialect::Postgres) => " FOR NO KEY UPDATE",
+            (LockMode::KeyShare, Dialect::Postgres) => " FOR KEY SHARE",
+            (LockMode::NoKeyUpdate, _) => return Err(self.unsupported("FOR NO KEY UPDATE")),
+            (LockMode::KeyShare, _) => return Err(self.unsupported("FOR KEY SHARE")),
         });
+        if !lock.of.is_empty() {
+            if self.dialect == Dialect::MariaDb {
+                return Err(self.unsupported("row locks of chosen tables"));
+            }
+            self.push(" OF ");
+            self.list(&lock.of, |c, table| {
+                c.ident(table);
+                Ok(())
+            })?;
+        }
         self.push(match lock.wait {
             LockWait::Wait => "",
             LockWait::NoWait => " NOWAIT",
             LockWait::SkipLocked => " SKIP LOCKED",
         });
+        Ok(())
+    }
+
+    /// The text a Postgres full-text search reads: one column, or several joined by spaces.
+    fn search_document(&mut self, search: &TextSearch<Value<DB>>, language: &str) -> Result {
+        self.push("to_tsvector(");
+        self.literal(language);
+        self.push(", ");
+        match search.columns.as_slice() {
+            [column] => self.expr(column)?,
+            columns => {
+                for (i, column) in columns.iter().enumerate() {
+                    if i > 0 {
+                        self.push(" || ' ' || ");
+                    }
+                    self.push("coalesce(");
+                    self.expr(column)?;
+                    self.push(", '')");
+                }
+            }
+        }
+        self.sql.push(')');
+        Ok(())
+    }
+
+    /// A full-text search: the match condition, or its relevance score when `rank`.
+    fn search(&mut self, search: &TextSearch<Value<DB>>, rank: bool) -> Result {
+        if search.columns.is_empty() {
+            return Err(CompileError::Invalid("a full-text search needs a column"));
+        }
+        match self.dialect {
+            Dialect::Postgres => {
+                let language = search.language.as_deref().unwrap_or("english");
+                if language.is_empty() || !language.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    return Err(CompileError::Invalid(
+                        "a text search language is a configuration name, such as `english`",
+                    ));
+                }
+                let function = match search.mode {
+                    SearchMode::Natural => "plainto_tsquery(",
+                    SearchMode::Websearch => "websearch_to_tsquery(",
+                    SearchMode::Phrase => "phraseto_tsquery(",
+                    SearchMode::Boolean => return Err(self.unsupported("boolean-mode full-text search")),
+                    SearchMode::Expanded => return Err(self.unsupported("full-text search with query expansion")),
+                };
+                if rank {
+                    self.push("ts_rank(");
+                    self.search_document(search, language)?;
+                    self.push(", ");
+                } else {
+                    self.search_document(search, language)?;
+                    self.push(" @@ ");
+                }
+                self.push(function);
+                self.literal(language);
+                self.push(", ");
+                self.expr(&search.terms)?;
+                self.sql.push(')');
+                if rank {
+                    self.sql.push(')');
+                }
+            }
+            Dialect::MySql | Dialect::MariaDb => {
+                if search.language.is_some() {
+                    return Err(self.unsupported("full-text search languages"));
+                }
+                let mode = match search.mode {
+                    SearchMode::Natural => "",
+                    SearchMode::Boolean => " IN BOOLEAN MODE",
+                    SearchMode::Expanded => " WITH QUERY EXPANSION",
+                    SearchMode::Websearch => return Err(self.unsupported("web search syntax")),
+                    SearchMode::Phrase => return Err(self.unsupported("phrase full-text search")),
+                };
+                self.push("MATCH (");
+                self.list(&search.columns, |c, column| c.expr(column))?;
+                self.push(") AGAINST (");
+                self.expr(&search.terms)?;
+                self.push(mode);
+                self.sql.push(')');
+            }
+            Dialect::Sqlite => return Err(self.unsupported("full-text search")),
+        }
+        Ok(())
     }
 
     fn select(&mut self, select: &Select<Value<DB>>) -> Result {
@@ -829,8 +928,8 @@ impl<DB: Sealed> Compiler<'_, DB> {
         self.filter(" HAVING ", &select.having)?;
         self.order_by(&select.order_by)?;
         self.limit_offset(select.limit, select.offset);
-        if let Some(lock) = select.lock {
-            self.lock(lock);
+        if let Some(lock) = &select.lock {
+            self.lock(lock)?;
         }
         Ok(())
     }
