@@ -7,6 +7,7 @@ use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, Ident, LitStr, Path, Token, Type, parse_quote};
 
 use crate::from_row::{self, ContainerAttrs, FieldAttrs, column_name, option_inner};
+use crate::relation::{self, Relation};
 use crate::table::snake_case;
 
 /// `#[model(table = "..", connection = "..", db = Postgres, hooks, crate = "..")]`.
@@ -189,6 +190,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         required: bool,
     }
     let mut columns = Vec::new();
+    let mut relations: Vec<Relation> = Vec::new();
     let mut key: Option<(Ident, Type, String)> = None;
     let mut created_at = None;
     let mut updated_at = None;
@@ -196,6 +198,20 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
 
     for field in &fields.named {
         let ident = field.ident.clone().expect("named fields have names");
+        if let Some(relation) = Relation::parse(field)? {
+            let field_name = ident.to_string();
+            let field_name = field_name.strip_prefix("r#").unwrap_or(&field_name);
+            if RESERVED.contains(&field_name) {
+                return Err(syn::Error::new(
+                    ident.span(),
+                    format!(
+                        "`#[model]` generates a `{field_name}` method, so a relation can't be named `{field_name}`"
+                    ),
+                ));
+            }
+            relations.push(relation);
+            continue;
+        }
         let attrs = FieldAttrs::parse(&field.attrs).map_err(|e| syn::Error::new(field.span(), e.to_string()))?;
         if attrs.skip || attrs.flatten || attrs.try_from.is_some() {
             return Err(syn::Error::new(
@@ -268,17 +284,59 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
     }
     strip(&mut item.attrs);
 
-    let from_row = from_row::expand(&input)?;
+    let inits = relations
+        .iter()
+        .map(|relation| {
+            let ty = &relation.ty;
+            let full_name = format!("{name}::{}", relation.ident.to_string().trim_start_matches("r#"));
+            (relation.ident.clone(), quote!(<#ty>::__unloaded(#full_name)))
+        })
+        .collect();
+    let from_row = from_row::expand_with(&input, &from_row::Options { inits, prefixed: true })?;
+
+    let relation_columns: Vec<relation::Column<'_>> = columns
+        .iter()
+        .map(|c| relation::Column {
+            ident: &c.ident,
+            ty: &c.ty,
+            column: &c.column,
+        })
+        .collect();
+    let key_entry = relation::Column {
+        ident: &key_ident,
+        ty: &key_ty,
+        column: &key_column,
+    };
+    let generated = relation::generate(
+        &relation::Context {
+            krate: &krate,
+            name,
+            vis,
+            db: &db,
+            columns: &relation_columns,
+            key: &key_entry,
+        },
+        &relations,
+    )?;
+    let relation_methods = &generated.methods;
+    let relation_lookup = &generated.lookup;
+    let column_names = columns.iter().map(|c| &c.column);
 
     let columns_struct = format_ident!("__{}Columns", name);
-    let column_fields = columns.iter().map(|c| {
-        let (ident, ty) = (&c.ident, &c.ty);
-        quote!(pub #ident: #krate::db::Column<#name, #ty>)
-    });
-    let column_values = columns.iter().map(|c| {
-        let ident = &c.ident;
-        quote!(#ident: #name::#ident)
-    });
+    let column_fields = columns
+        .iter()
+        .map(|c| {
+            let (ident, ty) = (&c.ident, &c.ty);
+            quote!(pub #ident: #krate::db::Column<#name, #ty>)
+        })
+        .chain(generated.column_fields.iter().cloned());
+    let column_values = columns
+        .iter()
+        .map(|c| {
+            let ident = &c.ident;
+            quote!(#ident: #name::#ident)
+        })
+        .chain(generated.column_values.iter().cloned());
     let column_consts = columns.iter().map(|c| {
         let (ident, ty, column) = (&c.ident, &c.ty, &c.column);
         let doc = format!("The `{column}` column.");
@@ -298,9 +356,20 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
     let compile_time = if args.hooks { &[][..] } else { &required[..] };
     let required_checks = compile_time.iter().map(|c| {
         let field = c.ident.to_string();
-        let message = format!("can't create a `{name}` without `{field}`");
+        // A `belongs_to` assigned a model sets its foreign key.
+        let parents: Vec<String> = relations
+            .iter()
+            .filter(|r| r.foreign_key().as_deref() == Some(c.column.as_str()))
+            .map(|r| r.ident.to_string())
+            .collect();
+        let message = match parents.first() {
+            Some(parent) => format!("can't create a `{name}` without `{field}` or `{parent}`"),
+            None => format!("can't create a `{name}` without `{field}`"),
+        };
         quote! {
-            if !#krate::model::__private::has(given, #field) {
+            if !#krate::model::__private::has(given, #field)
+                #(&& !#krate::model::__private::has(given, #parents))*
+            {
                 panic!(#message);
             }
         }
@@ -393,7 +462,11 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
 
         #from_row
 
-        impl #krate::db::Record for #name {}
+        impl #krate::db::Record for #name {
+            fn __reader<DB: #krate::Backend>() -> ::core::option::Option<#krate::db::__private::Reader<Self, DB>> {
+                ::core::option::Option::Some(#krate::model::__private::reader::<Self, DB>())
+            }
+        }
 
         #[doc(hidden)]
         #[allow(non_camel_case_types, reason = "named after the model")]
@@ -496,6 +569,8 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             #vis const fn __samavaya_require(given: &[&str]) {
                 #(#required_checks)*
             }
+
+            #relation_methods
         }
 
         impl #krate::model::Model for #name {
@@ -507,6 +582,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             const TABLE: &'static str = #table;
             const KEY: &'static str = #key_column;
             const CONNECTION: ::core::option::Option<&'static str> = #connection;
+            const __COLUMNS: &'static [&'static str] = &[#(#column_names),*];
 
             fn key(&self) -> #key_ty {
                 ::core::clone::Clone::clone(&self.#key_ident)
@@ -521,6 +597,18 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
                 row: &<#db as #krate::driver::Database>::Row,
             ) -> ::core::result::Result<Self, #krate::driver::Error> {
                 <Self as #krate::driver::FromRow<'_, _>>::from_row(row)
+            }
+
+            fn __from_prefixed(
+                row: &<#db as #krate::driver::Database>::Row,
+                prefix: &str,
+            ) -> ::core::result::Result<Self, #krate::driver::Error> {
+                <Self as #krate::db::__private::Prefixed<'_, _>>::__from_prefixed(row, prefix)
+            }
+
+            fn __relation(id: ::core::any::TypeId) -> ::core::option::Option<&'static dyn ::core::any::Any> {
+                #relation_lookup
+                ::core::option::Option::None
             }
 
             fn __required() -> &'static [(&'static str, &'static str)] {

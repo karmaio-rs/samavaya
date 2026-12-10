@@ -90,6 +90,70 @@
 //! There is no `save()`: models hold no original values. Bulk writes on queries (`insert`,
 //! `upsert`, `update`, `delete`) skip hooks and events.
 //!
+//! # Relations
+//!
+//! A relation is a field whose type names its kind: [`BelongsTo`], [`HasOne`], [`HasMany`] or
+//! [`BelongsToMany`]. Keys follow from the names (`user` reads `user_id`; a user's `posts` are
+//! the posts whose `user_id` is its key), and `#[samavaya(..)]` changes them or adds a `filter`
+//! or a one-of-many choice:
+//!
+//! ```rust,ignore
+//! #[model]
+//! pub struct User {
+//!     pub id: i64,
+//!     pub name: String,
+//!
+//!     pub posts: HasMany<Post>,
+//!     #[samavaya(latest_of_many)]
+//!     pub latest_post: HasOne<Option<Post>>,
+//!     #[samavaya(filter = Post::published.eq(true))]
+//!     pub published_posts: HasMany<Post>,
+//!     pub roles: BelongsToMany<Role, RoleUser>,
+//! }
+//!
+//! let users = User::query()
+//!     .with((User::posts.with(Post::comments), User::latest_post))
+//!     .with_count(User::roles)
+//!     .has_where(User::posts, Post::votes.gt(10))
+//!     .get()
+//!     .await?;
+//! let drafts = user.posts().filter(Post::published.eq(false)).get().await?;
+//! let post = create!(user.posts() { title: "Hello", published: false }).await?;
+//! user.roles().sync(&role_ids).await?;
+//! ```
+//!
+//! Relations are never loaded lazily: [`with`](crate::db::Builder::with) eager-loads them
+//! (one-to-one relations through a join, the others with one query each) and [`Load`] loads them
+//! into models already fetched. Reading an unloaded relation panics with the call that loads
+//! it. The relation's method, `user.posts()`, is its query; the method itself, `User::posts`,
+//! names the relation everywhere else, and the compiler checks it belongs to the model:
+//!
+//! ```compile_fail
+//! # use samavaya::model::{HasMany, model};
+//! # #[model] pub struct User { pub id: i64, pub posts: HasMany<Post> }
+//! # #[model] pub struct Post { pub id: i64, pub user_id: i64, pub comments: HasMany<Comment> }
+//! # #[model] pub struct Comment { pub id: i64, pub post_id: i64 }
+//! let query = User::query().with(Post::comments);
+//! ```
+//!
+//! ```
+//! # use samavaya::model::{HasMany, Relation, model};
+//! # #[model] pub struct User { pub id: i64, pub posts: HasMany<Post> }
+//! # #[model] pub struct Post { pub id: i64, pub user_id: i64, pub comments: HasMany<Comment> }
+//! # #[model] pub struct Comment { pub id: i64, pub post_id: i64 }
+//! let query = User::query().with(User::posts.with(Post::comments));
+//! ```
+//!
+//! A foreign key's type must match the key it refers to:
+//!
+//! ```compile_fail
+//! # use samavaya::model::{BelongsTo, model};
+//! #[model]
+//! pub struct Post { pub id: i64, pub user_id: String, pub user: BelongsTo<User> }
+//! #[model]
+//! pub struct User { pub id: i64 }
+//! ```
+//!
 //! # Hooks and events
 //!
 //! `#[model(hooks)]` lets a model implement [`Hooks`], which run inside each single-model write
@@ -97,15 +161,23 @@
 //! [`Deleted`] event to the [`EventSink`] the application installs, such as kavi's event bus.
 
 mod events;
+mod many_to_many;
+mod relation;
 mod write;
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::fmt;
+use std::hash::Hash;
 use std::sync::Arc;
 
 use samavaya_db::Database;
 
 pub use events::{Created, Deleted, Event, EventKind, EventSink, Updated, set_event_sink, without_events};
+pub use many_to_many::{AttachItem, AttachItems, ManyToMany, SyncChanges};
+pub use relation::{
+    BelongsTo, BelongsToMany, Eager, Extreme, HasMany, HasOne, IntoCount, IntoEager, IntoRelation, JoinItem, Joined,
+    Load, ParentValue, Relation, RelationCount, RelationQuery, Scalar,
+};
 pub use samavaya_macros::{Fill, create, model, update};
 pub use write::{Changes, CreateBuilder, Draft, FieldValue, Fill, Setter, UpdateBuilder, Updater};
 
@@ -118,13 +190,13 @@ use crate::sql::ast;
 
 /// A model: what `#[model]` implements. Use the generated associated functions rather than this
 /// trait's hidden methods.
-pub trait Model: Record + Clone + PartialEq + Sized + 'static {
+pub trait Model: Record + Clone + PartialEq + fmt::Debug + Sized + 'static {
     /// The backend: [`Any`](samavaya_db::any::Any) unless the model declares one with
     /// `#[model(db = Postgres)]`.
     type Db: Backend;
 
     /// The key's type.
-    type Key: Clone + fmt::Debug + IntoExpr<Self::Db> + 'static;
+    type Key: Clone + fmt::Debug + Eq + Hash + IntoExpr<Self::Db> + 'static;
 
     /// The struct of the model's columns, for macros.
     #[doc(hidden)]
@@ -148,8 +220,27 @@ pub trait Model: Record + Clone + PartialEq + Sized + 'static {
     #[doc(hidden)]
     fn __columns() -> &'static Self::Columns;
 
+    /// The columns, in field order.
+    #[doc(hidden)]
+    const __COLUMNS: &'static [&'static str];
+
     #[doc(hidden)]
     fn __from_row(row: &<Self::Db as Database>::Row) -> std::result::Result<Self, samavaya_db::Error>;
+
+    /// Decodes the model from the columns named `prefix` followed by its column names, as a
+    /// joined relation is read.
+    #[doc(hidden)]
+    fn __from_prefixed(
+        row: &<Self::Db as Database>::Row,
+        prefix: &str,
+    ) -> std::result::Result<Self, samavaya_db::Error>;
+
+    /// The relation whose method has the type `id`, as a `&'static dyn AnyRelation<Self, N>`.
+    #[doc(hidden)]
+    fn __relation(id: TypeId) -> Option<&'static dyn Any> {
+        let _ = id;
+        None
+    }
 
     /// The fields `create!` must set, as `(field, column)`.
     #[doc(hidden)]
@@ -280,6 +371,14 @@ pub(crate) fn target<M: Model>() -> On<M::Db> {
     }
 }
 
+/// The connection `M`'s writes run on, for transactions of several writes.
+pub(crate) fn connection_of<M: Model>() -> Result<crate::db::Connection> {
+    match M::CONNECTION {
+        Some(name) => crate::db::connection(name),
+        None => crate::db::default_connection(),
+    }
+}
+
 /// A query on `M`'s table, selecting its columns.
 pub fn query<M: Model>() -> Builder<M, M::Db> {
     let mut query = Builder::from_source(ast::Source::Table(ast::Table::new(M::TABLE)), target::<M>());
@@ -290,10 +389,9 @@ pub fn query<M: Model>() -> Builder<M, M::Db> {
     query
 }
 
-/// The models a query returns, decoded by the model.
+/// The models a query returns, with the relations it loads.
 async fn models<M: Model>(query: &Builder<M, M::Db>) -> Result<Vec<M>> {
-    let rows = query.rows().await?;
-    rows.iter().map(|row| M::__from_row(row).map_err(Error::from)).collect()
+    relation::get_models(query).await
 }
 
 /// The first model a query returns.
@@ -389,7 +487,11 @@ async fn delete<M: Model + Hooks>(model: M, quiet: bool) -> Result<()> {
 /// What the generated model methods call. Not public API.
 #[doc(hidden)]
 pub mod __private {
-    pub use super::write::{DraftValue, Updatable};
+    pub use super::relation::{
+        AnyRelation, Definition, ForeignKey, Kind, OfMany, Parent, Pivot, Present, Related, Slot, key_of, reader,
+        relation_for, type_id_of,
+    };
+    pub use super::write::{DraftValue, Field, IntoCreate, Updatable};
 
     use super::*;
 

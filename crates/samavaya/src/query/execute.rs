@@ -1,5 +1,8 @@
 //! Running queries: reading rows, aggregates, streams, and writes.
 
+use std::any::Any as AnyType;
+use std::rc::Rc;
+
 use karmaio::stream::Stream;
 use samavaya_db::query_result::QueryResult;
 use samavaya_db::{Decode, FromRow, Type};
@@ -7,7 +10,7 @@ use samavaya_db::{Decode, FromRow, Type};
 use super::Builder;
 use super::expr::{Expr, IntoColumn, IntoExpr, col};
 use super::target::{On, Resolved};
-use super::typed::ColumnOf;
+use super::typed::{ColumnOf, Reader};
 use super::values::{IntoRows, Values};
 
 use crate::backend::{Backend, Dialect};
@@ -45,6 +48,11 @@ macro_rules! numbers {
 
 numbers!(i16 => SmallInt, i32 => Integer, i64 => BigInt, f32 => Real, f64 => Double);
 
+/// The SQL type a sum of `T`s is converted to.
+pub(crate) fn number_cast<T: Number>() -> Cast {
+    T::CAST
+}
+
 /// Compiles `statement` for `conn`.
 pub(crate) fn compile_for<DB: Backend>(
     conn: &DB::Connection,
@@ -75,7 +83,7 @@ impl<M, DB: Backend> Builder<M, DB> {
         Ok(compile(&query(self.select.clone()), dialect, &mut arguments)?)
     }
 
-    async fn fetch_all(&self, select: Select<Tree<DB>>) -> Result<Vec<DB::Row>> {
+    pub(crate) async fn fetch_all(&self, select: Select<Tree<DB>>) -> Result<Vec<DB::Row>> {
         fetch_all(&self.on, &query(select)).await
     }
 
@@ -350,7 +358,7 @@ impl<M, DB: Backend> Builder<M, DB> {
     ///
     /// Inside a transaction, the transaction's connection is busy while the stream is open: other
     /// queries on it fail rather than wait.
-    pub(crate) fn cursor_as<T>(&self) -> impl Stream<Item = Result<T>> + use<M, DB, T>
+    pub(crate) fn cursor_as<T>(&self) -> TryAsyncStream<'static, T, Error>
     where
         T: for<'r> FromRow<'r, DB::Row> + 'static,
     {
@@ -362,7 +370,11 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// [`chunk_by_id`](Self::chunk_by_id) when updating the rows being read.
     ///
     /// The stream's first item is an error if `size` is 0 or the query has no order.
-    pub(crate) fn chunk_as<T>(&self, size: u64) -> impl Stream<Item = Result<Vec<T>>> + use<M, DB, T>
+    pub(crate) fn chunk_as<T>(
+        &self,
+        size: u64,
+        loader: Option<(Reader<T, DB>, Rc<dyn AnyType>)>,
+    ) -> TryAsyncStream<'static, Vec<T>, Error>
     where
         T: for<'r> FromRow<'r, DB::Row> + 'static,
     {
@@ -397,7 +409,10 @@ impl<M, DB: Backend> Builder<M, DB> {
                 remaining = remaining.map(|r| r - count.min(r));
 
                 if count > 0 {
-                    let page = rows.iter().map(|row| T::from_row(row)).collect::<Result<Vec<_>, _>>()?;
+                    let mut page = rows.iter().map(|row| T::from_row(row)).collect::<Result<Vec<_>, _>>()?;
+                    if let Some((reader, plan)) = &loader {
+                        (reader.finish)(&**plan, &mut page, &rows).await?;
+                    }
                     yielder.r#yield(page).await;
                 }
                 if count < take {
@@ -412,7 +427,12 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// The selection must include `key`.
     ///
     /// The stream's first item is an error if `size` is 0.
-    pub(crate) fn chunk_by_id_as<T>(&self, size: u64, key: &str) -> impl Stream<Item = Result<Vec<T>>> + use<M, DB, T>
+    pub(crate) fn chunk_by_id_as<T>(
+        &self,
+        size: u64,
+        key: &str,
+        loader: Option<(Reader<T, DB>, Rc<dyn AnyType>)>,
+    ) -> TryAsyncStream<'static, Vec<T>, Error>
     where
         T: for<'r> FromRow<'r, DB::Row> + 'static,
     {
@@ -444,7 +464,10 @@ impl<M, DB: Backend> Builder<M, DB> {
 
                 if let Some(last) = rows.last() {
                     after = Some(DB::get_i64(last, &name)?);
-                    let page = rows.iter().map(|row| T::from_row(row)).collect::<Result<Vec<_>, _>>()?;
+                    let mut page = rows.iter().map(|row| T::from_row(row)).collect::<Result<Vec<_>, _>>()?;
+                    if let Some((reader, plan)) = &loader {
+                        (reader.finish)(&**plan, &mut page, &rows).await?;
+                    }
                     yielder.r#yield(page).await;
                 }
                 if count < take {

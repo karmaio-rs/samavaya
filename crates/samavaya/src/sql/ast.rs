@@ -85,6 +85,12 @@ pub enum Expr<V> {
     Excluded(Name),
     /// A conversion to a numeric type, so a result decodes the same way on every backend.
     Cast(Box<Expr<V>>, Cast),
+    /// `ROW_NUMBER() OVER (PARTITION BY .. ORDER BY ..)`, which numbers each partition's rows
+    /// from 1.
+    RowNumber {
+        partition: Vec<Expr<V>>,
+        order: Vec<Order<V>>,
+    },
     Raw(Raw<V>),
 }
 
@@ -463,6 +469,10 @@ impl<V> Expr<V> {
             ),
             Expr::Excluded(column) => Expr::Excluded(column),
             Expr::Cast(expr, cast) => Expr::Cast(Box::new(expr.map(f)), cast),
+            Expr::RowNumber { partition, order } => Expr::RowNumber {
+                partition: map_all(partition, |e| e.map(f)),
+                order: map_all(order, |o| o.map(f)),
+            },
             Expr::Raw(raw) => Expr::Raw(raw.map(f)),
         }
     }
@@ -618,5 +628,226 @@ impl<V> Order<V> {
             expr: self.expr.map(f),
             descending: self.descending,
         }
+    }
+}
+
+// Requalifying columns, for relation subqueries that alias their table.
+
+impl<V> Expr<V> {
+    /// Makes columns qualified by `from` qualified by `to` instead, except inside subqueries
+    /// where `from` names a table of their own.
+    pub(crate) fn rename_table(&mut self, from: &str, to: &str) {
+        match self {
+            Expr::Column(column) => {
+                if column.table.as_deref() == Some(from) {
+                    column.table = Some(to.to_owned().into());
+                }
+            }
+            Expr::All(table) => {
+                if table.as_deref() == Some(from) {
+                    *table = Some(to.to_owned().into());
+                }
+            }
+            Expr::Value(_) | Expr::Null | Expr::Excluded(_) => {}
+            Expr::Arithmetic(left, _, right) => {
+                left.rename_table(from, to);
+                right.rename_table(from, to);
+            }
+            Expr::Function(_, args) => args.iter_mut().for_each(|e| e.rename_table(from, to)),
+            Expr::Aggregate(_, arg) | Expr::Cast(arg, _) => arg.rename_table(from, to),
+            Expr::Json { target, .. } => target.rename_table(from, to),
+            Expr::Subquery(query) => query.rename_table(from, to),
+            Expr::Condition(condition) => condition.rename_table(from, to),
+            Expr::Case(arms, otherwise) => {
+                for (when, then) in arms {
+                    when.rename_table(from, to);
+                    then.rename_table(from, to);
+                }
+                if let Some(otherwise) = otherwise {
+                    otherwise.rename_table(from, to);
+                }
+            }
+            Expr::RowNumber { partition, order } => {
+                partition.iter_mut().for_each(|e| e.rename_table(from, to));
+                order.iter_mut().for_each(|o| o.expr.rename_table(from, to));
+            }
+            Expr::Raw(raw) => {
+                for part in &mut raw.parts {
+                    if let RawPart::Expr(expr) = part {
+                        expr.rename_table(from, to);
+                    }
+                }
+            }
+        }
+    }
+
+    fn names(&self, out: &mut Vec<String>) {
+        match self {
+            Expr::Subquery(query) => query.names(out),
+            Expr::Condition(condition) => condition.names(out),
+            Expr::Arithmetic(left, _, right) => {
+                left.names(out);
+                right.names(out);
+            }
+            Expr::Function(_, args) => args.iter().for_each(|e| e.names(out)),
+            Expr::Aggregate(_, arg) | Expr::Cast(arg, _) => arg.names(out),
+            Expr::Case(arms, otherwise) => {
+                for (when, then) in arms {
+                    when.names(out);
+                    then.names(out);
+                }
+                if let Some(otherwise) = otherwise {
+                    otherwise.names(out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl<V> Condition<V> {
+    /// See [`Expr::rename_table`].
+    pub(crate) fn rename_table(&mut self, from: &str, to: &str) {
+        match self {
+            Condition::Compare(left, _, right) => {
+                left.rename_table(from, to);
+                right.rename_table(from, to);
+            }
+            Condition::In { expr, list, .. } => {
+                expr.rename_table(from, to);
+                match list {
+                    InList::Values(values) => values.iter_mut().for_each(|e| e.rename_table(from, to)),
+                    InList::Query(query) => query.rename_table(from, to),
+                }
+            }
+            Condition::Null { expr, .. } | Condition::Like { expr, .. } | Condition::Expr(expr) => {
+                expr.rename_table(from, to);
+            }
+            Condition::Between { expr, low, high, .. } => {
+                expr.rename_table(from, to);
+                low.rename_table(from, to);
+                high.rename_table(from, to);
+            }
+            Condition::DistinctFrom { left, right, .. } => {
+                left.rename_table(from, to);
+                right.rename_table(from, to);
+            }
+            Condition::Exists { query, .. } => query.rename_table(from, to),
+            Condition::All(conditions) | Condition::Any(conditions) => {
+                conditions.iter_mut().for_each(|c| c.rename_table(from, to));
+            }
+            Condition::Not(condition) => condition.rename_table(from, to),
+            Condition::JsonContains { target, value } => {
+                target.rename_table(from, to);
+                value.rename_table(from, to);
+            }
+            Condition::JsonHasKey { target, .. } => target.rename_table(from, to),
+        }
+    }
+
+    /// The table names and aliases the condition's subqueries bind.
+    pub(crate) fn names(&self, out: &mut Vec<String>) {
+        match self {
+            Condition::Compare(left, _, right) | Condition::DistinctFrom { left, right, .. } => {
+                left.names(out);
+                right.names(out);
+            }
+            Condition::In { expr, list, .. } => {
+                expr.names(out);
+                if let InList::Query(query) = list {
+                    query.names(out);
+                }
+            }
+            Condition::Null { expr, .. } | Condition::Like { expr, .. } | Condition::Expr(expr) => expr.names(out),
+            Condition::Exists { query, .. } => query.names(out),
+            Condition::All(conditions) | Condition::Any(conditions) => {
+                conditions.iter().for_each(|c| c.names(out));
+            }
+            Condition::Not(condition) => condition.names(out),
+            _ => {}
+        }
+    }
+}
+
+impl<V> Query<V> {
+    /// See [`Expr::rename_table`].
+    pub(crate) fn rename_table(&mut self, from: &str, to: &str) {
+        match self {
+            Query::Select(select) => select.rename_table(from, to),
+            Query::Union(union) => {
+                union.first.rename_table(from, to);
+                for (_, select) in &mut union.rest {
+                    select.rename_table(from, to);
+                }
+            }
+        }
+    }
+
+    fn names(&self, out: &mut Vec<String>) {
+        match self {
+            Query::Select(select) => select.names(out),
+            Query::Union(union) => {
+                union.first.names(out);
+                union.rest.iter().for_each(|(_, select)| select.names(out));
+            }
+        }
+    }
+}
+
+impl<V> Source<V> {
+    /// The name the source is known by in its query.
+    pub(crate) fn binding(&self) -> &str {
+        match self {
+            Source::Table(table) => table.alias.as_deref().unwrap_or(&table.name),
+            Source::Subquery(_, alias) => alias,
+        }
+    }
+}
+
+impl<V> Select<V> {
+    /// Whether the select names a table or alias `name` itself.
+    fn binds(&self, name: &str) -> bool {
+        self.from
+            .iter()
+            .chain(self.joins.iter().map(|j| &j.source))
+            .any(|s| s.binding() == name)
+    }
+
+    /// See [`Expr::rename_table`].
+    pub(crate) fn rename_table(&mut self, from: &str, to: &str) {
+        if self.binds(from) {
+            return;
+        }
+        if let Distinct::On(exprs) = &mut self.distinct {
+            exprs.iter_mut().for_each(|e| e.rename_table(from, to));
+        }
+        self.columns.iter_mut().for_each(|s| s.expr.rename_table(from, to));
+        for join in &mut self.joins {
+            if let Some(on) = &mut join.on {
+                on.rename_table(from, to);
+            }
+        }
+        self.filter.iter_mut().for_each(|c| c.rename_table(from, to));
+        self.group_by.iter_mut().for_each(|e| e.rename_table(from, to));
+        self.having.iter_mut().for_each(|c| c.rename_table(from, to));
+        self.order_by.iter_mut().for_each(|o| o.expr.rename_table(from, to));
+    }
+
+    /// The table names and aliases the select and its subqueries bind.
+    pub(crate) fn names(&self, out: &mut Vec<String>) {
+        for source in self.from.iter().chain(self.joins.iter().map(|j| &j.source)) {
+            out.push(source.binding().to_owned());
+            if let Source::Subquery(query, _) = source {
+                query.names(out);
+            }
+        }
+        self.columns.iter().for_each(|s| s.expr.names(out));
+        for join in &self.joins {
+            if let Some(on) = &join.on {
+                on.names(out);
+            }
+        }
+        self.filter.iter().for_each(|c| c.names(out));
+        self.having.iter().for_each(|c| c.names(out));
     }
 }

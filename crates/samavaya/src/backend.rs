@@ -138,6 +138,16 @@ pub(crate) mod sealed {
         #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
         fn get_i64(row: &Self::Row, name: &str) -> Result<i64, samavaya_db::Error>;
 
+        /// Decodes the column `name` of `row`.
+        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        fn get<T>(row: &Self::Row, name: &str) -> Result<T, samavaya_db::Error>
+        where
+            T: for<'r> samavaya_db::Decode<'r, Self> + samavaya_db::Type<Self>;
+
+        /// Whether the column `name` of `row` is `NULL`.
+        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        fn is_null(row: &Self::Row, name: &str) -> Result<bool, samavaya_db::Error>;
+
         /// Decodes the first column of `row`.
         #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
         fn first<T>(row: &Self::Row) -> Result<T, samavaya_db::Error>
@@ -216,6 +226,19 @@ macro_rules! run_methods {
 
         fn int(value: i64) -> Value<Self> {
             Value::new(value)
+        }
+
+        fn get<T>(row: &Self::Row, name: &str) -> Result<T, samavaya_db::Error>
+        where
+            T: for<'r> samavaya_db::Decode<'r, Self> + samavaya_db::Type<Self>,
+        {
+            samavaya_db::Row::try_get(row, name)
+        }
+
+        fn is_null(row: &Self::Row, name: &str) -> Result<bool, samavaya_db::Error> {
+            Ok(samavaya_db::ValueRef::is_null(&samavaya_db::Row::try_get_raw(
+                row, name,
+            )?))
         }
 
         fn first<T>(row: &Self::Row) -> Result<T, samavaya_db::Error>

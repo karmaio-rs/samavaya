@@ -239,6 +239,15 @@ impl<DB: Sealed> Compiler<'_, DB> {
                     (Dialect::Sqlite, Cast::Real | Cast::Double) => " AS REAL)",
                 });
             }
+            Expr::RowNumber { partition, order } => {
+                self.push("ROW_NUMBER() OVER (");
+                if !partition.is_empty() {
+                    self.push("PARTITION BY ");
+                    self.list(partition, |c, expr| c.expr(expr))?;
+                }
+                self.order_by(order)?;
+                self.sql.push(')');
+            }
             Expr::Raw(raw) => self.raw(raw)?,
         }
         Ok(())

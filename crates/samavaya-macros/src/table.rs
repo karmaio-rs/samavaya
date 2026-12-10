@@ -47,6 +47,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
     let mut columns = Vec::new();
+    let mut names = Vec::new();
     for field in &fields.named {
         let attrs = FieldAttrs::parse(&field.attrs).map_err(|e| syn::Error::new(field.span(), e.to_string()))?;
         if attrs.skip || attrs.flatten {
@@ -57,13 +58,20 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         // A `try_from` column holds the type the field converts from.
         let ty = attrs.try_from.as_ref().unwrap_or(&field.ty);
         let doc = format!("The `{column}` column.");
+        names.push(column.clone());
         columns.push(quote! {
             #[doc = #doc]
             #vis const #ident: #krate::db::Column<Self, #ty> = #krate::db::Column::new(#table, #column);
         });
     }
 
-    let from_row = from_row::expand(input)?;
+    let from_row = from_row::expand_with(
+        input,
+        &from_row::Options {
+            prefixed: true,
+            ..Default::default()
+        },
+    )?;
     let query_doc = format!("A query on `{table}`, which returns `{name}`s.");
 
     Ok(quote! {
@@ -75,6 +83,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         #[automatically_derived]
         impl #impl_generics #krate::db::Table for #name #ty_generics #where_clause {
             const NAME: &'static str = #table;
+            const __COLUMNS: &'static [&'static str] = &[#(#names),*];
         }
 
         #[automatically_derived]

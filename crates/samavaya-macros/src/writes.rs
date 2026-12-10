@@ -1,8 +1,8 @@
 //! `create!`, `update!` and `#[derive(Fill)]` (decision 0011).
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use quote::quote;
-use syn::parse::{Parse, ParseStream};
+use syn::parse::{Parse, ParseStream, Parser};
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Expr, Fields, Ident, Path, Token, braced, parse_quote};
 
@@ -74,22 +74,62 @@ impl ParseAnyIdent for Ident {
     }
 }
 
-/// `create!(Model { field: value, field, ..input })`.
+/// What `create!` creates: a model, or a model through a relation query (`post.comments()`).
+enum Target {
+    Model(Path),
+    Relation(Expr),
+}
+
+/// `create!(Model { field: value, field, ..input })`, or `create!(post.comments() { .. })`.
 pub(crate) struct Create {
-    model: Path,
+    target: Target,
     entries: Vec<Entry>,
 }
 
 impl Parse for Create {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let model: Path = input.parse()?;
-        let entries = parse_entries(input, false)?;
-        Ok(Self { model, entries })
+        // The target is everything before the braces.
+        let mut trees: Vec<TokenTree> = input.parse::<TokenStream>()?.into_iter().collect();
+        let braces = match trees.pop() {
+            Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => group,
+            _ => {
+                return Err(syn::Error::new(
+                    Span::call_site(),
+                    "expected `create!(Model { .. })` or `create!(model.relation() { .. })`",
+                ));
+            }
+        };
+        let target: TokenStream = trees.into_iter().collect();
+        let target = match syn::parse2::<Path>(target.clone()) {
+            Ok(path) => Target::Model(path),
+            Err(_) => Target::Relation(syn::parse2(target)?),
+        };
+        let entries = Parser::parse2(
+            |input: ParseStream<'_>| parse_entries(input, false),
+            TokenStream::from(TokenTree::Group(braces)),
+        )?;
+        Ok(Self { target, entries })
     }
 }
 
 pub(crate) fn create(input: Create, krate: &TokenStream) -> TokenStream {
-    let model = &input.model;
+    let model = match &input.target {
+        Target::Model(model) => model,
+        Target::Relation(target) => {
+            // Through a relation the model's type isn't known here: fields resolve through its
+            // columns struct, and required fields are checked at run time.
+            let columns = Ident::new("__samavaya_columns", Span::mixed_site());
+            let steps = input.entries.iter().map(|entry| match entry {
+                Entry::Set(field, value) => quote!(.__set(|#columns| #columns.#field, #value)),
+                Entry::Fill(input) => quote!(.fill(#input)),
+                Entry::Rest => quote!(),
+                Entry::Add(..) | Entry::Sub(..) => unreachable!("only updates parse `+=` and `-=`"),
+            });
+            return quote! {
+                #krate::model::__private::IntoCreate::into_create(#target) #(#steps)*
+            };
+        }
+    };
     let mut given = Vec::new();
     let mut checked = true;
     let steps: Vec<TokenStream> = input

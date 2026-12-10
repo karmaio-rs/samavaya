@@ -1,7 +1,9 @@
 //! The query builder's clauses.
 
+use std::any::Any as AnyType;
 use std::fmt;
 use std::marker::PhantomData;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use samavaya_db::any::Any;
@@ -24,6 +26,11 @@ use crate::sql::ast::{self, Distinct, Function, Join, JoinKind, Lock, LockMode, 
 pub struct Builder<M = (), DB: Backend = Any> {
     pub(crate) select: Select<Value<DB>>,
     pub(crate) on: On<DB>,
+    /// A model query's eager loads and relation aggregates, each a `model::relation::LoaderBox<M>`.
+    pub(crate) eager: Vec<Rc<dyn AnyType>>,
+    /// The columns a create through this relation query sets: the parent's key, and the columns
+    /// the relation's filter compares with a value.
+    pub(crate) defaults: Vec<(&'static str, ast::Expr<Value<DB>>)>,
     model: PhantomData<fn() -> M>,
 }
 
@@ -35,15 +42,19 @@ impl<M, DB: Backend> Builder<M, DB> {
         Self {
             select: Select::from(source),
             on,
+            eager: Vec::new(),
+            defaults: Vec::new(),
             model: PhantomData,
         }
     }
 
-    /// The same query, without its model type.
+    /// The same query, without its model type, eager loads or relation defaults.
     pub(crate) fn untyped(&self) -> Builder<(), DB> {
         Builder {
             select: self.select.clone(),
             on: self.on.clone(),
+            eager: Vec::new(),
+            defaults: Vec::new(),
             model: PhantomData,
         }
     }
@@ -70,6 +81,8 @@ impl<M, DB: Backend> Builder<M, DB> {
         Builder {
             select,
             on: self.on,
+            eager: Vec::new(),
+            defaults: Vec::new(),
             model: PhantomData,
         }
     }
@@ -83,6 +96,8 @@ impl<M, DB: Backend> Builder<M, DB> {
         Builder {
             select,
             on: self.on,
+            eager: Vec::new(),
+            defaults: Vec::new(),
             model: PhantomData,
         }
     }
@@ -252,10 +267,12 @@ impl<M, DB: Backend> Builder<M, DB> {
             limit: None,
             offset: None,
         };
-        Self::from_source(
+        let mut combined = Self::from_source(
             ast::Source::Subquery(Box::new(ast::Query::Union(Box::new(union))), UNION.into()),
             self.on,
-        )
+        );
+        combined.eager = self.eager;
+        combined
     }
 
     /// Combines the rows of both queries, without duplicates. Clauses added afterwards apply to
@@ -309,6 +326,12 @@ impl<M> Builder<M, Any> {
         Builder {
             select: self.select.map(&mut DB::narrow),
             on: self.on.narrow(),
+            eager: self.eager,
+            defaults: self
+                .defaults
+                .into_iter()
+                .map(|(column, value)| (column, value.map(&mut DB::narrow)))
+                .collect(),
             model: PhantomData,
         }
     }
@@ -319,6 +342,8 @@ impl<M, DB: Backend> Clone for Builder<M, DB> {
         Self {
             select: self.select.clone(),
             on: self.on.clone(),
+            eager: self.eager.clone(),
+            defaults: self.defaults.clone(),
             model: PhantomData,
         }
     }

@@ -1,8 +1,12 @@
 //! Typed columns and typed rows (decision 0007): `RoleUser::user_id.eq(5)`, and queries that
 //! return `RoleUser`s or typed tuples.
 
+use std::any::Any as AnyType;
 use std::fmt;
+use std::future::Future;
 use std::marker::PhantomData;
+use std::pin::Pin;
+use std::rc::Rc;
 
 use karmaio::stream::Stream;
 use samavaya_db::FromRow;
@@ -14,9 +18,10 @@ use super::expr::{
 };
 use super::target::On;
 use crate::backend::Backend;
-use crate::error::Result;
+use crate::db::stream::{TryAsyncStream, Yielder};
+use crate::error::{Error, Result};
 use crate::sql::Value;
-use crate::sql::ast::{self, ColumnRef, InList, LikeKind, LikePattern};
+use crate::sql::ast::{self, ColumnRef, InList, LikeKind, LikePattern, Select};
 
 /// A column of table or model `M` whose values are `T`, such as `RoleUser::user_id`.
 ///
@@ -178,12 +183,12 @@ impl<M, T> Column<M, T> {
     }
 
     /// The column's name.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         self.name
     }
 
     /// The name of the column's table.
-    pub fn table(self) -> &'static str {
+    pub const fn table(self) -> &'static str {
         self.table
     }
 
@@ -442,7 +447,47 @@ impl<DB: Backend, M, T> IntoSelections<DB> for Column<M, T> {
 /// A typed row a query returns: a [`Table`] struct, a model, or a tuple from a typed
 /// [`select`](Builder::select). A query of `Record`s runs with [`get`](Builder::get) and the
 /// other reads without naming the row type; untyped queries name it (`get::<T>()`).
-pub trait Record {}
+pub trait Record: Sized {
+    /// How a query of these rows loads its relations: models have a reader, other rows none.
+    #[doc(hidden)]
+    fn __reader<DB: Backend>() -> Option<Reader<Self, DB>> {
+        None
+    }
+}
+
+/// A boxed future, for the fn pointers of a [`Reader`].
+pub(crate) type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// Adds the joins and selections a query's eager loads read from its rows (none without a
+/// select), and returns the plan to finish with.
+type Prepare<M, DB> = fn(&Builder<M, DB>, Option<&mut Select<Value<DB>>>) -> Rc<dyn AnyType>;
+
+/// Loads the planned relations into the models decoded from the rows.
+type Finish<M, DB> =
+    for<'a> fn(&'a dyn AnyType, &'a mut [M], &'a Vec<<DB as samavaya_db::Database>::Row>) -> Boxed<'a, Result<()>>;
+
+/// How a model query loads relations around reading its rows. Not public API.
+#[doc(hidden)]
+pub struct Reader<M, DB: Backend> {
+    pub(crate) prepare: Prepare<M, DB>,
+    pub(crate) finish: Finish<M, DB>,
+}
+
+impl<M, DB: Backend> Clone for Reader<M, DB> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M, DB: Backend> Copy for Reader<M, DB> {}
+
+/// Decodes a struct from the columns of a row whose names start with a prefix, as a model or
+/// join row joined into another model's query is read. `#[model]` and `#[derive(Table)]`
+/// implement it. Not public API.
+#[doc(hidden)]
+pub trait Prefixed<'r, R>: Sized {
+    fn __from_prefixed(row: &'r R, prefix: &str) -> std::result::Result<Self, samavaya_db::Error>;
+}
 
 /// A table with typed columns, from `#[derive(Table)]`: a pivot or reporting table that has no
 /// model.
@@ -481,6 +526,10 @@ pub trait Record {}
 pub trait Table: Record + Sized {
     /// The table's name.
     const NAME: &'static str;
+
+    /// The table's columns.
+    #[doc(hidden)]
+    const __COLUMNS: &'static [&'static str] = &[];
 
     /// A query on the table, selecting its columns, which returns `Self`s.
     fn query() -> Builder<Self, Any> {
@@ -564,7 +613,7 @@ impl<DB: Backend> Builder<(), DB> {
     where
         T: for<'r> FromRow<'r, DB::Row> + 'static,
     {
-        self.chunk_as(size)
+        self.chunk_as(size, None)
     }
 
     /// Streams the rows in pages of `size`, ordered by the integer column `key` and read after the
@@ -576,12 +625,46 @@ impl<DB: Backend> Builder<(), DB> {
     where
         T: for<'r> FromRow<'r, DB::Row> + 'static,
     {
-        self.chunk_by_id_as(size, key)
+        self.chunk_by_id_as(size, key, None)
+    }
+}
+
+impl<M, DB: Backend> Builder<M, DB> {
+    /// Reads the rows of `select`, decoding each with `decode` and loading the query's relations
+    /// with `reader`.
+    pub(crate) async fn read_records(
+        &self,
+        mut select: Select<Value<DB>>,
+        reader: Option<Reader<M, DB>>,
+        decode: impl Fn(&DB::Row) -> std::result::Result<M, samavaya_db::Error>,
+    ) -> Result<Vec<M>> {
+        let plan = match reader {
+            Some(reader) if !self.eager.is_empty() => Some((reader.prepare)(self, Some(&mut select))),
+            _ => None,
+        };
+        let rows = self.fetch_all(select).await?;
+        let mut records = rows
+            .iter()
+            .map(|row| decode(row).map_err(Error::from))
+            .collect::<Result<Vec<_>>>()?;
+        if let (Some(reader), Some(plan)) = (reader, plan) {
+            (reader.finish)(&*plan, &mut records, &rows).await?;
+        }
+        Ok(records)
+    }
+
+    /// The reader and plan for streaming pages of a query that loads relations: they load with
+    /// separate queries per page.
+    fn page_loader(&self, reader: Option<Reader<M, DB>>) -> Option<(Reader<M, DB>, Rc<dyn AnyType>)> {
+        match reader {
+            Some(reader) if !self.eager.is_empty() => Some((reader, (reader.prepare)(self, None))),
+            _ => None,
+        }
     }
 }
 
 impl<M: Record, DB: Backend> Builder<M, DB> {
-    /// Returns every row.
+    /// Returns every row, with the relations the query loads.
     ///
     /// # Errors
     ///
@@ -590,7 +673,8 @@ impl<M: Record, DB: Backend> Builder<M, DB> {
     where
         M: for<'r> FromRow<'r, DB::Row>,
     {
-        self.get_as().await
+        self.read_records(self.select.clone(), M::__reader::<DB>(), |row| M::from_row(row))
+            .await
     }
 
     /// Returns the first row, if any.
@@ -602,7 +686,12 @@ impl<M: Record, DB: Backend> Builder<M, DB> {
     where
         M: for<'r> FromRow<'r, DB::Row>,
     {
-        self.first_as().await
+        let mut select = self.select.clone();
+        select.limit = Some(1);
+        let rows = self
+            .read_records(select, M::__reader::<DB>(), |row| M::from_row(row))
+            .await?;
+        Ok(rows.into_iter().next())
     }
 
     /// Returns the only row.
@@ -616,27 +705,48 @@ impl<M: Record, DB: Backend> Builder<M, DB> {
     where
         M: for<'r> FromRow<'r, DB::Row>,
     {
-        self.sole_as().await
+        let mut select = self.select.clone();
+        select.limit = Some(2);
+        let mut rows = self
+            .read_records(select, M::__reader::<DB>(), |row| M::from_row(row))
+            .await?;
+        match rows.len() {
+            1 => Ok(rows.remove(0)),
+            0 => Err(samavaya_db::Error::RowNotFound.into()),
+            _ => Err(Error::MultipleRows),
+        }
     }
 
     /// Streams the rows, holding one connection until the stream ends or is dropped.
+    ///
+    /// A query that eager-loads relations can't stream row by row: its first item is an error.
+    /// Read it in pages with [`chunk`](Self::chunk) instead.
     pub fn cursor(&self) -> impl Stream<Item = Result<M>> + use<M, DB>
     where
         M: for<'r> FromRow<'r, DB::Row> + 'static,
     {
-        self.cursor_as()
+        if self.eager.is_empty() {
+            self.cursor_as()
+        } else {
+            TryAsyncStream::new(|_: Yielder<M>| async {
+                Err(Error::InvalidQuery(
+                    "`cursor` can't load relations row by row: read the query with `chunk`",
+                ))
+            })
+        }
     }
 
-    /// Streams the rows in pages of `size`, in the query's order, which it must have. See
-    /// [`Builder::chunk`](Builder::<(), DB>::chunk).
+    /// Streams the rows in pages of `size`, in the query's order, which it must have, loading
+    /// the query's relations for each page. See [`Builder::chunk`](Builder::<(), DB>::chunk).
     pub fn chunk(&self, size: u64) -> impl Stream<Item = Result<Vec<M>>> + use<M, DB>
     where
         M: for<'r> FromRow<'r, DB::Row> + 'static,
     {
-        self.chunk_as(size)
+        self.chunk_as(size, self.page_loader(M::__reader::<DB>()))
     }
 
-    /// Streams the rows in pages of `size`, ordered by the integer column `key`. See
+    /// Streams the rows in pages of `size`, ordered by the integer column `key`, loading the
+    /// query's relations for each page. See
     /// [`Builder::chunk_by_id`](Builder::<(), DB>::chunk_by_id).
     pub fn chunk_by_id<K: ColumnOf<DB, i64>>(
         &self,
@@ -650,6 +760,6 @@ impl<M: Record, DB: Backend> Builder<M, DB> {
             ast::Expr::Column(column) => column.name.into_owned(),
             _ => String::new(),
         };
-        self.chunk_by_id_as(size, &key)
+        self.chunk_by_id_as(size, &key, self.page_loader(M::__reader::<DB>()))
     }
 }

@@ -9,6 +9,7 @@ use syn::{DeriveInput, Ident, parse_macro_input};
 
 mod from_row;
 mod model;
+mod relation;
 mod table;
 mod template;
 mod writes;

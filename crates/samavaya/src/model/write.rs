@@ -8,12 +8,14 @@ use std::pin::Pin;
 
 use samavaya_db::query_result::QueryResult;
 
-use super::{Hooks, Model, events, key_of, query, target};
+use super::relation::{AnyRelation, Parent, ParentValue, RelationQuery};
+use super::{Hooks, Model, connection_of, events, key_of, query, target};
 use crate::backend::Dialect;
 use crate::backend::sealed::Sealed;
 use crate::db::{Builder, Column, Values};
 use crate::error::{Error, Result};
-use crate::query::{Expr, IntoExpr, Operand, compile_for, execute};
+use crate::query::{Boxed, Expr, IntoExpr, Operand, compile_for, execute};
+use crate::sql::Value;
 use crate::sql::ast::{self, Arithmetic, Assignment, Insert, InsertSource, Selection, Statement, Table, Update};
 
 /// A value for a field of type `T`: a `T`, a `&T` (cloned), a `&str` for a `String` field, and a
@@ -245,6 +247,71 @@ impl<M: Model + fmt::Debug> fmt::Debug for Changes<M> {
     }
 }
 
+/// What `create!` and `update!` write a field through: a column, or a `belongs_to` relation,
+/// which sets the foreign key and the loaded relation. Not public API.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "a `{V}` can't be written to this field",
+    label = "expected a value of the field's type, or for a `belongs_to` field, a `&` to its model"
+)]
+pub trait Field<M: Model, V> {
+    fn __assign(self, value: V) -> Assigned<M>;
+}
+
+/// What sets an assigned relation on a model in memory.
+pub(crate) type Apply<M> = Box<dyn FnOnce(&mut M)>;
+
+/// A field assignment: a column and its value, and for a relation, what sets it in memory.
+#[doc(hidden)]
+pub struct Assigned<M: Model> {
+    column: &'static str,
+    value: Box<dyn DraftValue<M::Db>>,
+    apply: Option<Apply<M>>,
+}
+
+impl<M: Model, T, V> Field<M, V> for Column<M, T>
+where
+    T: IntoExpr<M::Db> + Clone + 'static,
+    V: FieldValue<T>,
+{
+    fn __assign(self, value: V) -> Assigned<M> {
+        Assigned {
+            column: self.name(),
+            value: Box::new(value.into_field()),
+            apply: None,
+        }
+    }
+}
+
+fn parent<M: Model, N: Model>(relation: &'static dyn AnyRelation<M, N>, value: Option<N>) -> Assigned<M> {
+    let (column, value, apply) = relation.assignment(value);
+    Assigned {
+        column,
+        value,
+        apply: Some(apply),
+    }
+}
+
+impl<M: Model, N: Model, V: ParentValue<N>> Field<M, V> for Parent<M, N> {
+    fn __assign(self, value: V) -> Assigned<M> {
+        parent(self.relation(), value.__parent())
+    }
+}
+
+/// A `belongs_to` relation method, `Post::user`, set to a model.
+impl<M, Q, F, V> Field<M, V> for F
+where
+    M: Model,
+    Q: RelationQuery,
+    F: Fn(&M) -> Q + Copy + 'static,
+    V: ParentValue<Q::Related>,
+{
+    #[track_caller]
+    fn __assign(self, value: V) -> Assigned<M> {
+        parent(super::relation::relation_for(&self), value.__parent())
+    }
+}
+
 /// Something columns can be set on: a create, a model update, or a query update. Fill structs
 /// write through it.
 pub trait Setter<M: Model>: Sized {
@@ -286,7 +353,14 @@ pub trait Fill<M: Model> {
 pub struct CreateBuilder<M: Model> {
     draft: Draft<M>,
     quiet: bool,
+    /// Sets relations assigned to the model, once inserted.
+    hydrate: Vec<Apply<M>>,
+    /// Runs after the insert, in its transaction: a many-to-many create's join row.
+    after: Option<After<M>>,
 }
+
+/// What runs after an insert, in its transaction.
+pub(crate) type After<M> = Box<dyn FnOnce(M) -> Boxed<'static, Result<M>>>;
 
 impl<M: Model> CreateBuilder<M> {
     #[doc(hidden)]
@@ -294,17 +368,40 @@ impl<M: Model> CreateBuilder<M> {
         Self {
             draft: Draft::new(),
             quiet: false,
+            hydrate: Vec::new(),
+            after: None,
         }
     }
 
-    /// Sets `column` to `value`.
-    pub fn set<T, V>(mut self, column: Column<M, T>, value: V) -> Self
-    where
-        T: IntoExpr<M::Db> + Clone + 'static,
-        V: FieldValue<T>,
-    {
-        self.draft.set(column, value);
+    /// A create with these columns set, through a relation query.
+    pub(crate) fn with_defaults(defaults: Vec<(&'static str, ast::Expr<Value<M::Db>>)>) -> Self {
+        let mut create = Self::new();
+        for (column, value) in defaults {
+            create.draft.insert(column, Box::new(Expr(value)));
+        }
+        create
+    }
+
+    /// Runs `after` once inserted, in the insert's transaction.
+    pub(crate) fn after(mut self, after: After<M>) -> Self {
+        self.after = Some(after);
         self
+    }
+
+    /// Sets `field` to `value`: a column (`Post::title`, `"Hello"`), or a `belongs_to`
+    /// relation (`Post::user`, `&user`), which sets its foreign key and loads it.
+    pub fn set<F: Field<M, V>, V>(mut self, field: F, value: V) -> Self {
+        let assigned = field.__assign(value);
+        self.draft.insert(assigned.column, assigned.value);
+        if let Some(apply) = assigned.apply {
+            self.hydrate.push(apply);
+        }
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn __set<F: Field<M, V>, V>(self, field: impl FnOnce(&M::Columns) -> F, value: V) -> Self {
+        self.set(field(M::__columns()), value)
     }
 
     /// Sets the columns of a fill struct.
@@ -324,16 +421,39 @@ impl<M: Model> CreateBuilder<M> {
             model,
             sets: self.draft.entries,
             increments: Vec::new(),
+            assigns: self.hydrate,
             quiet: self.quiet,
         }
     }
 
-    /// Inserts the model and returns it as stored.
-    pub(crate) async fn run(self) -> Result<M>
+    /// Inserts the model and returns it as stored, with the relations assigned to it.
+    pub(crate) async fn run(mut self) -> Result<M>
     where
         M: Hooks,
     {
-        let Self { mut draft, quiet } = self;
+        match self.after.take() {
+            None => self.insert().await,
+            Some(after) => {
+                connection_of::<M>()?
+                    .transaction(async |_| {
+                        let model = self.insert().await?;
+                        after(model).await
+                    })
+                    .await
+            }
+        }
+    }
+
+    async fn insert(self) -> Result<M>
+    where
+        M: Hooks,
+    {
+        let Self {
+            mut draft,
+            quiet,
+            hydrate,
+            after: _,
+        } = self;
         M::__prepare(&mut draft);
         M::creating(&mut draft).await?;
 
@@ -400,7 +520,10 @@ impl<M: Model> CreateBuilder<M> {
             })
             .await?;
 
-        let model = M::__from_row(&row)?;
+        let mut model = M::__from_row(&row)?;
+        for apply in hydrate {
+            apply(&mut model);
+        }
         if !quiet {
             events::created(model.clone());
         }
@@ -418,6 +541,40 @@ impl<M: Model> Setter<M> for CreateBuilder<M> {
     }
 }
 
+/// What `create!` creates through: a relation query (`post.comments()`), whose create sets the
+/// foreign key, or a many-to-many relation (`post.tags()`), whose create also links the model.
+/// Not public API.
+#[doc(hidden)]
+pub trait IntoCreate {
+    type Model: Model;
+
+    fn into_create(self) -> CreateBuilder<Self::Model>;
+}
+
+impl<N: Model> IntoCreate for Builder<N, N::Db> {
+    type Model = N;
+
+    fn into_create(self) -> CreateBuilder<N> {
+        CreateBuilder::with_defaults(self.defaults)
+    }
+}
+
+impl<P: Model, N: Model, J> IntoCreate for super::ManyToMany<P, N, J> {
+    type Model = N;
+
+    fn into_create(self) -> CreateBuilder<N> {
+        self.create()
+    }
+}
+
+impl<M: Model> Builder<M, M::Db> {
+    /// Starts an insert with the columns this relation query implies: the parent's key, and the
+    /// columns its filter compares with a value. `create!(post.comments() { .. })` is shorter.
+    pub fn create(&self) -> CreateBuilder<M> {
+        CreateBuilder::with_defaults(self.defaults.clone())
+    }
+}
+
 impl<M: Model + Hooks> IntoFuture for CreateBuilder<M> {
     type Output = Result<M>;
     type IntoFuture = Pin<Box<dyn Future<Output = Result<M>>>>;
@@ -432,6 +589,7 @@ impl<M: Model> fmt::Debug for CreateBuilder<M> {
         f.debug_struct("CreateBuilder")
             .field("draft", &self.draft)
             .field("quiet", &self.quiet)
+            .field("relations", &self.hydrate.len())
             .finish()
     }
 }
@@ -453,6 +611,8 @@ pub struct UpdateBuilder<'a, M: Model> {
     model: &'a mut M,
     sets: Vec<Entry<M>>,
     increments: Vec<Increment<M>>,
+    /// Relations assigned: each sets a foreign key and the loaded relation.
+    assigns: Vec<Apply<M>>,
     quiet: bool,
 }
 
@@ -463,19 +623,22 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
             model,
             sets: Vec::new(),
             increments: Vec::new(),
+            assigns: Vec::new(),
             quiet: false,
         }
     }
 
-    /// Sets `column` to `value`.
-    pub fn set<T, V>(mut self, column: Column<M, T>, value: V) -> Self
-    where
-        T: IntoExpr<M::Db> + Clone + 'static,
-        V: FieldValue<T>,
-    {
-        let value: T = value.into_field();
-        self.sets.retain(|(name, _)| *name != column.name());
-        self.sets.push((column.name(), Box::new(value)));
+    /// Sets `field` to `value`: a column, or a `belongs_to` relation (`Post::user`, `&user`),
+    /// which sets its foreign key and loads it.
+    pub fn set<F: Field<M, V>, V>(mut self, field: F, value: V) -> Self {
+        let assigned = field.__assign(value);
+        match assigned.apply {
+            Some(apply) => self.assigns.push(apply),
+            None => {
+                self.sets.retain(|(name, _)| *name != assigned.column);
+                self.sets.push((assigned.column, assigned.value));
+            }
+        }
         self
     }
 
@@ -531,12 +694,8 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
     }
 
     #[doc(hidden)]
-    pub fn __set<T, V>(self, column: impl FnOnce(&M::Columns) -> Column<M, T>, value: V) -> Self
-    where
-        T: IntoExpr<M::Db> + Clone + 'static,
-        V: FieldValue<T>,
-    {
-        self.set(column(M::__columns()), value)
+    pub fn __set<F: Field<M, V>, V>(self, field: impl FnOnce(&M::Columns) -> F, value: V) -> Self {
+        self.set(field(M::__columns()), value)
     }
 
     #[doc(hidden)]
@@ -564,6 +723,7 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
             model,
             sets,
             increments,
+            assigns,
             quiet,
         } = self;
         let before = model.clone();
@@ -572,6 +732,9 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
             if let Some(field) = model.__field_mut(name) {
                 value.assign_to(field);
             }
+        }
+        for assign in assigns {
+            assign(model);
         }
         if model.__changed(&before).is_empty() && increments.is_empty() {
             return Ok(());

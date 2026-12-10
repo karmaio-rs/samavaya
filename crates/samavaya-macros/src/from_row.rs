@@ -190,6 +190,19 @@ pub(crate) fn column_name(ident: &syn::Ident, attrs: &FieldAttrs, container: &Co
 }
 
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
+    expand_with(input, &Options::default())
+}
+
+/// What `#[model]` and `#[derive(Table)]` add to the derive.
+#[derive(Default)]
+pub(crate) struct Options {
+    /// Fields that aren't columns, and the expressions that initialize them.
+    pub(crate) inits: Vec<(syn::Ident, TokenStream)>,
+    /// Also implement `Prefixed`, which decodes the struct from columns with a name prefix.
+    pub(crate) prefixed: bool,
+}
+
+pub(crate) fn expand_with(input: &DeriveInput, options: &Options) -> syn::Result<TokenStream> {
     let container = ContainerAttrs::parse(&input.attrs)?;
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new(
@@ -221,92 +234,124 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         generics.params.insert(0, GenericParam::Lifetime(parse_quote!(#r)));
     }
     generics.params.push(parse_quote!(#row: #driver::Row));
-    let mut predicates: Vec<WherePredicate> = Vec::new();
     let database = quote!(<#row as #driver::Row>::Database);
-
-    let decodes =
-        |ty: &Type| -> WherePredicate { parse_quote!(#ty: #driver::Decode<#r, #database> + #driver::Type<#database>) };
-
-    let mut reads = Vec::new();
     let named = matches!(data.fields, Fields::Named(_));
-    if named {
-        predicates.push(parse_quote!(&'static str: #driver::ColumnIndex<#row>));
-    } else if !data.fields.is_empty() {
-        predicates.push(parse_quote!(usize: #driver::ColumnIndex<#row>));
-    }
 
-    for (index, field) in data.fields.iter().enumerate() {
-        let attrs = FieldAttrs::parse(&field.attrs).map_err(|e| syn::Error::new(field.span(), e.to_string()))?;
-        let ty = &field.ty;
-
-        let key = match &field.ident {
-            Some(ident) => {
-                let column = column_name(ident, &attrs, &container);
-                quote!(#column)
-            }
-            None => quote!(#index),
+    // The reads, and their bounds: by column name, or with `prefix` before each name.
+    let reads_for = |prefixed: bool| -> syn::Result<(Vec<TokenStream>, Vec<WherePredicate>)> {
+        let decodes = |ty: &Type| -> WherePredicate {
+            parse_quote!(#ty: #driver::Decode<#r, #database> + #driver::Type<#database>)
         };
-        let key_text = match &field.ident {
-            Some(_) => quote!(::std::string::ToString::to_string(#key)),
-            None => quote!(::std::string::ToString::to_string(&#key)),
-        };
-
-        let value = if attrs.skip {
-            predicates.push(parse_quote!(#ty: ::core::default::Default));
-            quote!(::core::default::Default::default())
-        } else if attrs.flatten {
-            predicates.push(parse_quote!(#ty: #driver::FromRow<#r, #row>));
-            quote!(<#ty as #driver::FromRow<#r, #row>>::from_row(row)?)
-        } else {
-            let (decoded, convert) = if attrs.json {
-                match option_inner(ty) {
-                    // Both SQL `NULL` and JSON `null` read as `None`.
-                    Some(inner) => {
-                        let json: Type =
-                            parse_quote!(::core::option::Option<#driver::types::Json<::core::option::Option<#inner>>>);
-                        (json, quote!(.and_then(|json| json.0)))
-                    }
-                    None => (parse_quote!(#driver::types::Json<#ty>), quote!(.0)),
-                }
-            } else if let Some(from) = &attrs.try_from {
-                predicates.push(parse_quote!(#ty: ::core::convert::TryFrom<#from>));
-                predicates.push(parse_quote!(
-                    <#ty as ::core::convert::TryFrom<#from>>::Error:
-                        ::core::convert::Into<#driver::error::BoxDynError>
-                ));
-                (
-                    from.clone(),
-                    quote!(.try_into().map_err(|source: <#ty as ::core::convert::TryFrom<#from>>::Error| {
-                        #driver::Error::ColumnDecode { index: #key_text, source: source.into() }
-                    })?),
-                )
+        let mut predicates: Vec<WherePredicate> = Vec::new();
+        let mut reads = Vec::new();
+        if named {
+            if prefixed {
+                predicates.push(parse_quote!(for<'__a> &'__a str: #driver::ColumnIndex<#row>));
             } else {
-                (ty.clone(), quote!())
+                predicates.push(parse_quote!(&'static str: #driver::ColumnIndex<#row>));
+            }
+        } else if !data.fields.is_empty() {
+            predicates.push(parse_quote!(usize: #driver::ColumnIndex<#row>));
+        }
+
+        for (index, field) in data.fields.iter().enumerate() {
+            if let Some(ident) = &field.ident
+                && let Some((_, init)) = options.inits.iter().find(|(name, _)| name == ident)
+            {
+                reads.push(quote!(#ident: #init));
+                continue;
+            }
+
+            let attrs = FieldAttrs::parse(&field.attrs).map_err(|e| syn::Error::new(field.span(), e.to_string()))?;
+            let ty = &field.ty;
+
+            let key = match &field.ident {
+                Some(ident) => {
+                    let column = column_name(ident, &attrs, &container);
+                    if prefixed {
+                        quote!(::std::format!("{}{}", prefix, #column).as_str())
+                    } else {
+                        quote!(#column)
+                    }
+                }
+                None => quote!(#index),
             };
-            predicates.push(decodes(&decoded));
-
-            let read = quote!(#driver::Row::try_get::<#decoded, _>(row, #key));
-            if attrs.default || container.default {
-                predicates.push(parse_quote!(#ty: ::core::default::Default));
-                quote! {
-                    match #read {
-                        ::core::result::Result::Ok(value) => value #convert,
-                        ::core::result::Result::Err(#driver::Error::ColumnNotFound(_)) => ::core::default::Default::default(),
-                        ::core::result::Result::Err(error) => return ::core::result::Result::Err(error),
+            let key_text = match &field.ident {
+                Some(ident) => {
+                    let column = column_name(ident, &attrs, &container);
+                    if prefixed {
+                        quote!(::std::format!("{}{}", prefix, #column))
+                    } else {
+                        quote!(::std::string::ToString::to_string(#column))
                     }
                 }
+                None => quote!(::std::string::ToString::to_string(&#key)),
+            };
+
+            let value = if attrs.skip {
+                predicates.push(parse_quote!(#ty: ::core::default::Default));
+                quote!(::core::default::Default::default())
+            } else if attrs.flatten {
+                if prefixed {
+                    predicates.push(parse_quote!(#ty: #krate::db::__private::Prefixed<#r, #row>));
+                    quote!(<#ty as #krate::db::__private::Prefixed<#r, #row>>::__from_prefixed(row, prefix)?)
+                } else {
+                    predicates.push(parse_quote!(#ty: #driver::FromRow<#r, #row>));
+                    quote!(<#ty as #driver::FromRow<#r, #row>>::from_row(row)?)
+                }
             } else {
-                quote!(#read? #convert)
-            }
-        };
+                let (decoded, convert) = if attrs.json {
+                    match option_inner(ty) {
+                        // Both SQL `NULL` and JSON `null` read as `None`.
+                        Some(inner) => {
+                            let json: Type = parse_quote!(
+                                ::core::option::Option<#driver::types::Json<::core::option::Option<#inner>>>
+                            );
+                            (json, quote!(.and_then(|json| json.0)))
+                        }
+                        None => (parse_quote!(#driver::types::Json<#ty>), quote!(.0)),
+                    }
+                } else if let Some(from) = &attrs.try_from {
+                    predicates.push(parse_quote!(#ty: ::core::convert::TryFrom<#from>));
+                    predicates.push(parse_quote!(
+                        <#ty as ::core::convert::TryFrom<#from>>::Error:
+                            ::core::convert::Into<#driver::error::BoxDynError>
+                    ));
+                    (
+                        from.clone(),
+                        quote!(.try_into().map_err(|source: <#ty as ::core::convert::TryFrom<#from>>::Error| {
+                            #driver::Error::ColumnDecode { index: #key_text, source: source.into() }
+                        })?),
+                    )
+                } else {
+                    (ty.clone(), quote!())
+                };
+                predicates.push(decodes(&decoded));
 
-        reads.push(match &field.ident {
-            Some(ident) => quote!(#ident: #value),
-            None => value,
-        });
-    }
+                let read = quote!(#driver::Row::try_get::<#decoded, _>(row, #key));
+                if attrs.default || container.default {
+                    predicates.push(parse_quote!(#ty: ::core::default::Default));
+                    quote! {
+                        match #read {
+                            ::core::result::Result::Ok(value) => value #convert,
+                            ::core::result::Result::Err(#driver::Error::ColumnNotFound(_)) => ::core::default::Default::default(),
+                            ::core::result::Result::Err(error) => return ::core::result::Result::Err(error),
+                        }
+                    }
+                } else {
+                    quote!(#read? #convert)
+                }
+            };
 
-    let construct = match &data.fields {
+            reads.push(match &field.ident {
+                Some(ident) => quote!(#ident: #value),
+                None => value,
+            });
+        }
+        Ok((reads, predicates))
+    };
+
+    let construct = |reads: &[TokenStream]| match &data.fields {
         Fields::Named(_) => quote!(#name { #(#reads),* }),
         Fields::Unnamed(_) => quote!(#name(#(#reads),*)),
         Fields::Unit => quote!(#name),
@@ -314,17 +359,39 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     let (impl_generics, _, _) = generics.split_for_impl();
     let (_, ty_generics, where_clause) = input.generics.split_for_impl();
-    let mut where_clause = where_clause.cloned().unwrap_or_else(|| parse_quote!(where));
-    where_clause.predicates.extend(predicates);
+    let base_where = where_clause.cloned().unwrap_or_else(|| parse_quote!(where));
 
-    Ok(quote! {
+    let (reads, predicates) = reads_for(false)?;
+    let construct_plain = construct(&reads);
+    let mut plain_where = base_where.clone();
+    plain_where.predicates.extend(predicates);
+    let mut tokens = quote! {
         #[automatically_derived]
-        impl #impl_generics #driver::FromRow<#r, #row> for #name #ty_generics #where_clause {
+        impl #impl_generics #driver::FromRow<#r, #row> for #name #ty_generics #plain_where {
             fn from_row(row: &#r #row) -> ::core::result::Result<Self, #driver::Error> {
-                ::core::result::Result::Ok(#construct)
+                ::core::result::Result::Ok(#construct_plain)
             }
         }
-    })
+    };
+
+    if options.prefixed && named {
+        let (reads, predicates) = reads_for(true)?;
+        let construct_prefixed = construct(&reads);
+        let mut prefixed_where = base_where;
+        prefixed_where.predicates.extend(predicates);
+        tokens.extend(quote! {
+            #[automatically_derived]
+            impl #impl_generics #krate::db::__private::Prefixed<#r, #row> for #name #ty_generics #prefixed_where {
+                fn __from_prefixed(
+                    row: &#r #row,
+                    prefix: &str,
+                ) -> ::core::result::Result<Self, #driver::Error> {
+                    ::core::result::Result::Ok(#construct_prefixed)
+                }
+            }
+        });
+    }
+    Ok(tokens)
 }
 
 #[cfg(test)]
