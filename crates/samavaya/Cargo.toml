@@ -49,12 +49,14 @@ uuid = ["samavaya-db/uuid"]
 [dependencies]
 # Released in lockstep: always the exact same version (decision 0005).
 samavaya-db = { path = "../samavaya-db", version = "=0.1.0" }
+samavaya-macros = { path = "../samavaya-macros", version = "=0.1.0" }
 
 karmaio = { workspace = true, features = ["sync"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 karmaio = { workspace = true, features = ["stream"] }
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 [lints]

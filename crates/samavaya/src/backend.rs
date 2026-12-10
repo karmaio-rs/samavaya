@@ -130,6 +130,10 @@ pub(crate) mod sealed {
             arguments: Self::Arguments,
         ) -> impl Stream<Item = Result<Self::Row, samavaya_db::Error>>;
 
+        /// Runs SQL without preparing it, so it may hold several statements.
+        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        async fn execute_unprepared(conn: &mut Self::Connection, sql: String) -> Result<(), samavaya_db::Error>;
+
         /// Reads the integer column `name` of `row`.
         #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
         fn get_i64(row: &Self::Row, name: &str) -> Result<i64, samavaya_db::Error>;
@@ -205,6 +209,11 @@ macro_rules! run_methods {
             samavaya_db::Row::try_get(row, name)
         }
 
+        async fn execute_unprepared(conn: &mut Self::Connection, sql: String) -> Result<(), samavaya_db::Error> {
+            Box::pin(samavaya_db::raw_sql(samavaya_db::AssertSqlSafe(sql)).execute(conn)).await?;
+            Ok(())
+        }
+
         fn int(value: i64) -> Value<Self> {
             Value::new(value)
         }
@@ -268,7 +277,7 @@ macro_rules! impl_backend {
             }
 
             fn narrow(value: Value<Any>) -> Value<Self> {
-                Value::new(Narrowed(value))
+                value.rebind(Narrowed(value.clone()))
             }
 
             run_methods!();

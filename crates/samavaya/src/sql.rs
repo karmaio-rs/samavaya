@@ -43,21 +43,52 @@ where
 }
 
 /// A bound value in the tree: shared, so cloning a query clones no values.
-pub struct Value<DB: Database>(Rc<dyn Bind<DB>>);
+pub struct Value<DB: Database> {
+    value: Rc<dyn Bind<DB>>,
+    /// Text bound without a type ([`Untyped`](samavaya_db::types::Untyped)), which a
+    /// polymorphic function on Postgres can't type.
+    untyped: bool,
+}
 
 impl<DB: Database> Value<DB> {
     pub(crate) fn new<T: Bind<DB> + 'static>(value: T) -> Self {
-        Self(Rc::new(value))
+        Self {
+            value: Rc::new(value),
+            untyped: false,
+        }
+    }
+
+    /// Text bound without a type.
+    pub(crate) fn untyped<T: Bind<DB> + 'static>(value: T) -> Self {
+        Self {
+            value: Rc::new(value),
+            untyped: true,
+        }
+    }
+
+    /// The same value, bound by `bind` for another backend.
+    pub(crate) fn rebind<D: Database>(&self, bind: impl Bind<D> + 'static) -> Value<D> {
+        Value {
+            value: Rc::new(bind),
+            untyped: self.untyped,
+        }
+    }
+
+    pub(crate) fn is_untyped(&self) -> bool {
+        self.untyped
     }
 
     pub(crate) fn bind(&self, arguments: &mut DB::Arguments) -> Result<(), BoxDynError> {
-        self.0.bind(arguments)
+        self.value.bind(arguments)
     }
 }
 
 impl<DB: Database> Clone for Value<DB> {
     fn clone(&self) -> Self {
-        Self(Rc::clone(&self.0))
+        Self {
+            value: Rc::clone(&self.value),
+            untyped: self.untyped,
+        }
     }
 }
 

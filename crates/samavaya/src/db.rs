@@ -51,12 +51,20 @@ pub use registry::{register, set_default, unregister};
 pub use transaction::Transaction;
 
 pub use crate::query::{
-    Builder, Condition, Expr, IntoColumn, IntoExpr, IntoList, IntoOrder, IntoRows, IntoSelection, IntoSelections,
-    IntoSource, Number, Order, Selection, Source, Target, Values, all, any, coalesce, col, exists, not_exists, now,
-    raw, sub, table, union, union_all, val,
+    Builder, Condition, Expr, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoOrder, IntoRows, IntoSelection,
+    IntoSelections, IntoSource, Number, Order, RawQuery, Selection, Source, Target, Values, all, any, coalesce, col,
+    exists, not_exists, now, raw, sub, table, union, union_all, val,
 };
 #[doc(inline)]
 pub use crate::values;
+#[doc(inline)]
+pub use crate::{FromRow, query, raw};
+
+/// What the macros expand to. Not public API.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::query::{RawBuilder, TargetRef};
+}
 
 use crate::error::Result;
 

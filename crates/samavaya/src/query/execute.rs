@@ -6,7 +6,7 @@ use samavaya_db::{Decode, FromRow, Type};
 
 use super::Builder;
 use super::expr::{IntoColumn, IntoExpr, col};
-use super::target::Resolved;
+use super::target::{On, Resolved};
 use super::values::{IntoRows, Values};
 
 use crate::backend::{Backend, Dialect};
@@ -45,7 +45,10 @@ macro_rules! numbers {
 numbers!(i16 => SmallInt, i32 => Integer, i64 => BigInt, f32 => Real, f64 => Double);
 
 /// Compiles `statement` for `conn`.
-fn compile_for<DB: Backend>(conn: &DB::Connection, statement: &Statement<Tree<DB>>) -> Result<(String, DB::Arguments)> {
+pub(crate) fn compile_for<DB: Backend>(
+    conn: &DB::Connection,
+    statement: &Statement<Tree<DB>>,
+) -> Result<(String, DB::Arguments)> {
     let mut arguments = DB::arguments(conn);
     let sql = compile(statement, DB::dialect(conn), &mut arguments)?;
     Ok((sql, arguments))
@@ -72,35 +75,27 @@ impl<M, DB: Backend> Builder<M, DB> {
     }
 
     async fn fetch_all(&self, select: Select<Tree<DB>>) -> Result<Vec<DB::Row>> {
-        let statement = query(select);
-        self.on
-            .run(async |conn| {
-                let (sql, arguments) = compile_for::<DB>(conn, &statement)?;
-                Ok(DB::fetch_all(conn, sql, arguments).await?)
-            })
-            .await
+        fetch_all(&self.on, &query(select)).await
     }
 
     async fn fetch_optional(&self, select: Select<Tree<DB>>) -> Result<Option<DB::Row>> {
-        let statement = query(select);
-        self.on
-            .run(async |conn| {
-                let (sql, arguments) = compile_for::<DB>(conn, &statement)?;
-                Ok(DB::fetch_optional(conn, sql, arguments).await?)
-            })
-            .await
+        fetch_optional(&self.on, &query(select)).await
     }
 
     async fn execute(&self, statement: Statement<Tree<DB>>) -> Result<u64> {
-        self.on
-            .run(async |conn| {
-                let (sql, arguments) = compile_for::<DB>(conn, &statement)?;
-                Ok(DB::execute(conn, sql, arguments).await?.rows_affected())
-            })
-            .await
+        execute(&self.on, &statement).await
     }
 
     // Reading rows.
+
+    /// Returns every row as the backend's row type, to read columns by name or position.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query fails.
+    pub async fn rows(&self) -> Result<Vec<DB::Row>> {
+        self.fetch_all(self.select.clone()).await
+    }
 
     /// Returns every row, decoded as `T`: a tuple (`get::<(i64, String)>()`), the backend's row
     /// type, or a struct that derives `FromRow`.
@@ -362,28 +357,7 @@ impl<M, DB: Backend> Builder<M, DB> {
     where
         T: for<'r> FromRow<'r, DB::Row> + 'static,
     {
-        let statement = query(self.select.clone());
-        let on = self.on.clone();
-
-        TryAsyncStream::new(move |yielder: Yielder<T>| async move {
-            match on.resolve()? {
-                Resolved::Shared(shared, depth) => {
-                    let (mut conn, _streaming) = shared.lock_for_stream().await?;
-                    if depth.is_some_and(|depth| !shared.is_open(depth)) {
-                        return Err(Error::TransactionFinished);
-                    }
-                    let conn = DB::connection(&mut conn).ok_or_else(|| Error::WrongBackend {
-                        connection: shared.name().to_owned(),
-                        expected: <DB as samavaya_db::Database>::NAME,
-                    })?;
-                    stream_rows::<DB, T>(conn, &statement, &yielder).await
-                }
-                Resolved::Pool(pool) => {
-                    let mut conn = DB::acquire(&pool).await?;
-                    stream_rows::<DB, T>(&mut conn, &statement, &yielder).await
-                }
-            }
-        })
+        stream(self.on.clone(), query(self.select.clone()))
     }
 
     /// Streams the rows in pages of `size`, one query per page, ordered by the query's order,
@@ -740,6 +714,63 @@ impl<M, DB: Backend> Builder<M, DB> {
         let table = self.write_table("a truncate needs a query on one table")?;
         self.execute(Statement::Truncate(table)).await.map(drop)
     }
+}
+
+/// Runs `statement` on `on` and returns its rows.
+pub(crate) async fn fetch_all<DB: Backend>(on: &On<DB>, statement: &Statement<Tree<DB>>) -> Result<Vec<DB::Row>> {
+    on.run(async |conn| {
+        let (sql, arguments) = compile_for::<DB>(conn, statement)?;
+        Ok(DB::fetch_all(conn, sql, arguments).await?)
+    })
+    .await
+}
+
+/// Runs `statement` on `on` and returns its first row.
+pub(crate) async fn fetch_optional<DB: Backend>(
+    on: &On<DB>,
+    statement: &Statement<Tree<DB>>,
+) -> Result<Option<DB::Row>> {
+    on.run(async |conn| {
+        let (sql, arguments) = compile_for::<DB>(conn, statement)?;
+        Ok(DB::fetch_optional(conn, sql, arguments).await?)
+    })
+    .await
+}
+
+/// Runs `statement` on `on` and returns the rows it affected.
+pub(crate) async fn execute<DB: Backend>(on: &On<DB>, statement: &Statement<Tree<DB>>) -> Result<u64> {
+    on.run(async |conn| {
+        let (sql, arguments) = compile_for::<DB>(conn, statement)?;
+        Ok(DB::execute(conn, sql, arguments).await?.rows_affected())
+    })
+    .await
+}
+
+/// Streams the rows of `statement` as `T`, holding one connection of `on` while the stream is
+/// open. Inside a transaction, its connection is busy meanwhile: other queries on it fail.
+pub(crate) fn stream<DB: Backend, T>(on: On<DB>, statement: Statement<Tree<DB>>) -> TryAsyncStream<'static, T, Error>
+where
+    T: for<'r> FromRow<'r, DB::Row> + 'static,
+{
+    TryAsyncStream::new(move |yielder: Yielder<T>| async move {
+        match on.resolve()? {
+            Resolved::Shared(shared, depth) => {
+                let (mut conn, _streaming) = shared.lock_for_stream().await?;
+                if depth.is_some_and(|depth| !shared.is_open(depth)) {
+                    return Err(Error::TransactionFinished);
+                }
+                let conn = DB::connection(&mut conn).ok_or_else(|| Error::WrongBackend {
+                    connection: shared.name().to_owned(),
+                    expected: <DB as samavaya_db::Database>::NAME,
+                })?;
+                stream_rows::<DB, T>(conn, &statement, &yielder).await
+            }
+            Resolved::Pool(pool) => {
+                let mut conn = DB::acquire(&pool).await?;
+                stream_rows::<DB, T>(&mut conn, &statement, &yielder).await
+            }
+        }
+    })
 }
 
 /// Runs `statement` on `conn` and yields its rows as `T`.

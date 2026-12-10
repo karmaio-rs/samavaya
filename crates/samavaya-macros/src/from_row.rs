@@ -1,0 +1,330 @@
+//! `#[derive(FromRow)]`: decodes a struct from a row of any backend, as SQLx's derive does.
+
+use proc_macro2::{Span, TokenStream};
+use quote::{format_ident, quote};
+use syn::spanned::Spanned;
+use syn::{
+    Attribute, Data, DeriveInput, Fields, GenericArgument, GenericParam, Lifetime, LitStr, PathArguments, Type,
+    WherePredicate, parse_quote,
+};
+
+/// How field names become column names.
+#[derive(Clone, Copy)]
+enum RenameAll {
+    Lower,
+    Upper,
+    Snake,
+    ScreamingSnake,
+    Kebab,
+    Camel,
+    Pascal,
+}
+
+impl RenameAll {
+    fn parse(lit: &LitStr) -> syn::Result<Self> {
+        Ok(match lit.value().as_str() {
+            "lowercase" => Self::Lower,
+            "UPPERCASE" => Self::Upper,
+            "snake_case" => Self::Snake,
+            "SCREAMING_SNAKE_CASE" => Self::ScreamingSnake,
+            "kebab-case" => Self::Kebab,
+            "camelCase" => Self::Camel,
+            "PascalCase" => Self::Pascal,
+            _ => {
+                return Err(syn::Error::new(
+                    lit.span(),
+                    "expected one of \"lowercase\", \"UPPERCASE\", \"snake_case\", \"SCREAMING_SNAKE_CASE\", \
+                     \"kebab-case\", \"camelCase\" or \"PascalCase\"",
+                ));
+            }
+        })
+    }
+
+    /// Converts a snake_case field name.
+    fn apply(self, name: &str) -> String {
+        let words = name.split('_').filter(|w| !w.is_empty());
+        let capitalized = |w: &str| {
+            let mut chars = w.chars();
+            chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect::<String>())
+                .unwrap_or_default()
+        };
+        match self {
+            Self::Lower => name.to_lowercase(),
+            Self::Upper => name.to_uppercase(),
+            Self::Snake => name.to_owned(),
+            Self::ScreamingSnake => name.to_uppercase(),
+            Self::Kebab => words.collect::<Vec<_>>().join("-"),
+            Self::Pascal => words.map(capitalized).collect(),
+            Self::Camel => words
+                .enumerate()
+                .map(|(i, w)| if i == 0 { w.to_owned() } else { capitalized(w) })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ContainerAttrs {
+    rename_all: Option<RenameAll>,
+    default: bool,
+    krate: Option<syn::Path>,
+}
+
+#[derive(Default)]
+struct FieldAttrs {
+    rename: Option<String>,
+    default: bool,
+    flatten: bool,
+    skip: bool,
+    json: bool,
+    try_from: Option<Type>,
+}
+
+fn samavaya_attrs(attrs: &[Attribute]) -> impl Iterator<Item = &Attribute> {
+    attrs.iter().filter(|attr| attr.path().is_ident("samavaya"))
+}
+
+impl ContainerAttrs {
+    fn parse(attrs: &[Attribute]) -> syn::Result<Self> {
+        let mut parsed = Self::default();
+        for attr in samavaya_attrs(attrs) {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("rename_all") {
+                    parsed.rename_all = Some(RenameAll::parse(&meta.value()?.parse()?)?);
+                } else if meta.path.is_ident("default") {
+                    parsed.default = true;
+                } else if meta.path.is_ident("crate") {
+                    let path: LitStr = meta.value()?.parse()?;
+                    parsed.krate = Some(path.parse()?);
+                } else {
+                    return Err(meta.error("expected `rename_all = \"..\"`, `default` or `crate = \"..\"`"));
+                }
+                Ok(())
+            })?;
+        }
+        Ok(parsed)
+    }
+}
+
+impl FieldAttrs {
+    fn parse(attrs: &[Attribute]) -> syn::Result<Self> {
+        let mut parsed = Self::default();
+        for attr in samavaya_attrs(attrs) {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("rename") {
+                    parsed.rename = Some(meta.value()?.parse::<LitStr>()?.value());
+                } else if meta.path.is_ident("default") {
+                    parsed.default = true;
+                } else if meta.path.is_ident("flatten") {
+                    parsed.flatten = true;
+                } else if meta.path.is_ident("skip") {
+                    parsed.skip = true;
+                } else if meta.path.is_ident("json") {
+                    parsed.json = true;
+                } else if meta.path.is_ident("try_from") {
+                    parsed.try_from = Some(meta.value()?.parse::<LitStr>()?.parse()?);
+                } else {
+                    return Err(meta.error(
+                        "expected `rename = \"..\"`, `default`, `flatten`, `skip`, `json` or `try_from = \"..\"`",
+                    ));
+                }
+                Ok(())
+            })?;
+        }
+
+        let conflicting = [parsed.flatten, parsed.skip, parsed.json, parsed.try_from.is_some()]
+            .into_iter()
+            .filter(|&set| set)
+            .count();
+        if conflicting > 1 {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "a field takes at most one of `flatten`, `skip`, `json` and `try_from`",
+            ));
+        }
+        Ok(parsed)
+    }
+}
+
+/// The `T` of an `Option<T>`.
+fn option_inner(ty: &Type) -> Option<&Type> {
+    let Type::Path(path) = ty else { return None };
+    let segment = path.path.segments.last()?;
+    if segment.ident != "Option" {
+        return None;
+    }
+    let PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return None;
+    };
+    match args.args.first()? {
+        GenericArgument::Type(inner) if args.args.len() == 1 => Some(inner),
+        _ => None,
+    }
+}
+
+pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
+    let container = ContainerAttrs::parse(&input.attrs)?;
+    let Data::Struct(data) = &input.data else {
+        return Err(syn::Error::new(
+            input.span(),
+            "`FromRow` can be derived for structs only",
+        ));
+    };
+
+    let krate = container.krate.clone().unwrap_or_else(|| parse_quote!(::samavaya));
+    let driver = quote!(#krate::driver);
+    let name = &input.ident;
+    let row = format_ident!("__R");
+
+    // The row's lifetime: the struct's own if it has one, so borrowed fields decode from the row.
+    let lifetimes: Vec<&Lifetime> = input.generics.lifetimes().map(|l| &l.lifetime).collect();
+    if lifetimes.len() > 1 {
+        return Err(syn::Error::new(
+            input.generics.span(),
+            "`FromRow` supports at most one lifetime parameter, which borrows from the row",
+        ));
+    }
+    let own_lifetime = lifetimes.first().map(|&l| l.clone());
+    let r = own_lifetime
+        .clone()
+        .unwrap_or_else(|| Lifetime::new("'__r", Span::call_site()));
+
+    let mut generics = input.generics.clone();
+    if own_lifetime.is_none() {
+        generics.params.insert(0, GenericParam::Lifetime(parse_quote!(#r)));
+    }
+    generics.params.push(parse_quote!(#row: #driver::Row));
+    let mut predicates: Vec<WherePredicate> = Vec::new();
+    let database = quote!(<#row as #driver::Row>::Database);
+
+    let decodes =
+        |ty: &Type| -> WherePredicate { parse_quote!(#ty: #driver::Decode<#r, #database> + #driver::Type<#database>) };
+
+    let mut reads = Vec::new();
+    let named = matches!(data.fields, Fields::Named(_));
+    if named {
+        predicates.push(parse_quote!(&'static str: #driver::ColumnIndex<#row>));
+    } else if !data.fields.is_empty() {
+        predicates.push(parse_quote!(usize: #driver::ColumnIndex<#row>));
+    }
+
+    for (index, field) in data.fields.iter().enumerate() {
+        let attrs = FieldAttrs::parse(&field.attrs).map_err(|e| syn::Error::new(field.span(), e.to_string()))?;
+        let ty = &field.ty;
+
+        let key = match &field.ident {
+            Some(ident) => {
+                let field_name = ident.to_string();
+                let field_name = field_name.strip_prefix("r#").unwrap_or(&field_name);
+                let column = attrs.rename.clone().unwrap_or_else(|| {
+                    container
+                        .rename_all
+                        .map_or_else(|| field_name.to_owned(), |rename| rename.apply(field_name))
+                });
+                quote!(#column)
+            }
+            None => quote!(#index),
+        };
+        let key_text = match &field.ident {
+            Some(_) => quote!(::std::string::ToString::to_string(#key)),
+            None => quote!(::std::string::ToString::to_string(&#key)),
+        };
+
+        let value = if attrs.skip {
+            predicates.push(parse_quote!(#ty: ::core::default::Default));
+            quote!(::core::default::Default::default())
+        } else if attrs.flatten {
+            predicates.push(parse_quote!(#ty: #driver::FromRow<#r, #row>));
+            quote!(<#ty as #driver::FromRow<#r, #row>>::from_row(row)?)
+        } else {
+            let (decoded, convert) = if attrs.json {
+                match option_inner(ty) {
+                    // Both SQL `NULL` and JSON `null` read as `None`.
+                    Some(inner) => {
+                        let json: Type =
+                            parse_quote!(::core::option::Option<#driver::types::Json<::core::option::Option<#inner>>>);
+                        (json, quote!(.and_then(|json| json.0)))
+                    }
+                    None => (parse_quote!(#driver::types::Json<#ty>), quote!(.0)),
+                }
+            } else if let Some(from) = &attrs.try_from {
+                predicates.push(parse_quote!(#ty: ::core::convert::TryFrom<#from>));
+                predicates.push(parse_quote!(
+                    <#ty as ::core::convert::TryFrom<#from>>::Error:
+                        ::core::convert::Into<#driver::error::BoxDynError>
+                ));
+                (
+                    from.clone(),
+                    quote!(.try_into().map_err(|source: <#ty as ::core::convert::TryFrom<#from>>::Error| {
+                        #driver::Error::ColumnDecode { index: #key_text, source: source.into() }
+                    })?),
+                )
+            } else {
+                (ty.clone(), quote!())
+            };
+            predicates.push(decodes(&decoded));
+
+            let read = quote!(#driver::Row::try_get::<#decoded, _>(row, #key));
+            if attrs.default || container.default {
+                predicates.push(parse_quote!(#ty: ::core::default::Default));
+                quote! {
+                    match #read {
+                        ::core::result::Result::Ok(value) => value #convert,
+                        ::core::result::Result::Err(#driver::Error::ColumnNotFound(_)) => ::core::default::Default::default(),
+                        ::core::result::Result::Err(error) => return ::core::result::Result::Err(error),
+                    }
+                }
+            } else {
+                quote!(#read? #convert)
+            }
+        };
+
+        reads.push(match &field.ident {
+            Some(ident) => quote!(#ident: #value),
+            None => value,
+        });
+    }
+
+    let construct = match &data.fields {
+        Fields::Named(_) => quote!(#name { #(#reads),* }),
+        Fields::Unnamed(_) => quote!(#name(#(#reads),*)),
+        Fields::Unit => quote!(#name),
+    };
+
+    let (impl_generics, _, _) = generics.split_for_impl();
+    let (_, ty_generics, where_clause) = input.generics.split_for_impl();
+    let mut where_clause = where_clause.cloned().unwrap_or_else(|| parse_quote!(where));
+    where_clause.predicates.extend(predicates);
+
+    Ok(quote! {
+        #[automatically_derived]
+        impl #impl_generics #driver::FromRow<#r, #row> for #name #ty_generics #where_clause {
+            fn from_row(row: &#r #row) -> ::core::result::Result<Self, #driver::Error> {
+                ::core::result::Result::Ok(#construct)
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RenameAll;
+
+    #[test]
+    fn renames_snake_case_field_names() {
+        let cases = [
+            (RenameAll::Lower, "email_address"),
+            (RenameAll::Upper, "EMAIL_ADDRESS"),
+            (RenameAll::Snake, "email_address"),
+            (RenameAll::ScreamingSnake, "EMAIL_ADDRESS"),
+            (RenameAll::Kebab, "email-address"),
+            (RenameAll::Camel, "emailAddress"),
+            (RenameAll::Pascal, "EmailAddress"),
+        ];
+        for (rename, expected) in cases {
+            assert_eq!(rename.apply("email_address"), expected);
+        }
+    }
+}

@@ -130,6 +130,7 @@ macro_rules! impl_any {
 }
 
 impl_any!(bool, i8, i16, i32, i64, f32, f64, String, Vec<u8>);
+impl_any_encode!(crate::types::Untyped);
 
 // The drivers implement `Encode` for `&str` and `&[u8]` directly: the blanket impl for `&T`
 // covers only sized types.

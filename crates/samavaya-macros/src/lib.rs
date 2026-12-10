@@ -1,0 +1,131 @@
+//! Procedural macros for samavaya: `query!`, `raw!` and `#[derive(FromRow)]`.
+//!
+//! Use them through `samavaya`, which re-exports and documents them.
+
+use proc_macro::TokenStream;
+use proc_macro2::Span;
+use quote::quote;
+use syn::{DeriveInput, Ident, parse_macro_input};
+
+mod from_row;
+mod template;
+
+/// Raw SQL with captured values, run like a [`db::table`] query.
+///
+/// Write the SQL as usual and put Rust variables in braces. Each capture is bound as a
+/// parameter, so a value can never inject SQL, and the placeholders (`$1` or `?`) are written for
+/// the backend the query runs on.
+///
+/// ```rust,ignore
+/// use samavaya::db;
+///
+/// let user: Option<(i64, String)> = db::query!("SELECT id, name FROM users WHERE id = {id}")
+///     .first()
+///     .await?;
+///
+/// let roles = ["admin", "editor"];
+/// let count = db::query!("SELECT COUNT(*) FROM users WHERE role IN ({...roles})")
+///     .value::<i64>()
+///     .await?;
+///
+/// db::query!(tx, "UPDATE users SET votes = votes + 1 WHERE id = {user.id}")
+///     .execute()
+///     .await?;
+/// ```
+///
+/// - `{name}` and `{name.field}` bind a variable or a field. They are borrowed and cloned into
+///   the query; compute anything else (a method call, arithmetic) into a variable first. Strings
+///   are bound untyped, so Postgres infers their type: they work against enum, `citext` and
+///   date columns. Where nothing gives one a type, cast it: `concat('%', {search}::text, '%')`.
+///   `None` binds `NULL`.
+/// - `{...list}` binds each item of a `Vec`, array or slice, separated by commas. An empty list
+///   is an error when the query runs.
+/// - `{...rows(a, b)}` writes `(a, b), (a, b), ..` for each item's fields, for inserting many
+///   rows: `INSERT INTO users (name, email) VALUES {...users(name, email)}`.
+/// - `{{` and `}}` are literal braces. Inside quoted strings, quoted identifiers, dollar-quoted
+///   strings and comments, braces are copied as written.
+///
+/// An optional first argument picks where the query runs, as [`on`] would: a connection,
+/// transaction or pool. Otherwise it runs on the default connection and joins a transaction its
+/// scope has open on it.
+///
+/// It returns a [`RawQuery`], run with the same methods as a `db::table` query: `get`, `first`,
+/// `sole`, `value`, `pluck`, `rows`, `cursor`, `execute`, and `unprepared` for several
+/// statements without captures. The SQL isn't checked against the schema when compiling.
+///
+/// [`db::table`]: ../samavaya/db/fn.table.html
+/// [`on`]: ../samavaya/db/struct.RawQuery.html#method.on
+/// [`RawQuery`]: ../samavaya/db/struct.RawQuery.html
+#[proc_macro]
+pub fn query(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as template::Input);
+    let parts = match template::parse(&input.sql) {
+        Ok(parts) => parts,
+        Err(error) => return error.to_compile_error().into(),
+    };
+
+    let raw = Ident::new("__samavaya_raw", Span::mixed_site());
+    let steps = template::steps(&parts, &raw);
+    // Borrowed, so a transaction can be used again after the query.
+    let on = input
+        .target
+        .map(|target| quote! { .on(::samavaya::db::__private::TargetRef::target(&#target)) });
+
+    quote! {{
+        let mut #raw = ::samavaya::db::__private::RawBuilder::<::samavaya::driver::any::Any>::new();
+        #steps
+        #raw.into_query() #on
+    }}
+    .into()
+}
+
+/// A raw SQL expression with captured values, for use inside a `db::table` query.
+///
+/// It takes the same captures as [`query!`], and is an expression, or a condition when passed
+/// to `filter`, `having` or a join:
+///
+/// ```rust,ignore
+/// use samavaya::db::{self, col};
+///
+/// let ranked = db::table("players")
+///     .select((col("name"), db::raw!("score * {multiplier}").alias("rank")))
+///     .filter(db::raw!("score > {minimum}"))
+///     .get::<(String, f64)>()
+///     .await?;
+/// ```
+#[proc_macro]
+pub fn raw(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as template::Input);
+    if let Some(target) = input.target {
+        return syn::Error::new_spanned(
+            target,
+            "`raw!` takes only the SQL: it is part of a query, which picks the connection",
+        )
+        .to_compile_error()
+        .into();
+    }
+    let parts = match template::parse(&input.sql) {
+        Ok(parts) => parts,
+        Err(error) => return error.to_compile_error().into(),
+    };
+
+    let raw = Ident::new("__samavaya_raw", Span::mixed_site());
+    let steps = template::steps(&parts, &raw);
+
+    quote! {{
+        let mut #raw = ::samavaya::db::__private::RawBuilder::new();
+        #steps
+        #raw.into_expr()
+    }}
+    .into()
+}
+
+/// Derives `FromRow`, reading each field from the column of the same name, on any backend. The
+/// attributes are documented on `samavaya::FromRow`.
+#[proc_macro_derive(FromRow, attributes(samavaya))]
+pub fn derive_from_row(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    from_row::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}

@@ -5,6 +5,7 @@
 mod builder;
 mod execute;
 mod expr;
+mod raw;
 mod target;
 mod values;
 
@@ -14,10 +15,11 @@ mod tests;
 pub use builder::{Builder, union, union_all};
 pub use execute::Number;
 pub use expr::{
-    Condition, Expr, IntoColumn, IntoExpr, IntoList, IntoOrder, IntoSelection, IntoSelections, IntoSource, Order,
-    Selection, Source, all, any, coalesce, col, exists, not_exists, now, raw, sub, val,
+    Condition, Expr, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoOrder, IntoSelection, IntoSelections,
+    IntoSource, Order, Selection, Source, all, any, coalesce, col, exists, not_exists, now, raw, sub, val,
 };
-pub use target::Target;
+pub use raw::{RawBuilder, RawQuery};
+pub use target::{Target, TargetRef};
 pub use values::{IntoRows, Values};
 
 use samavaya_db::any::Any;

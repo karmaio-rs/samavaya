@@ -1,0 +1,28 @@
+[package]
+name = "samavaya-macros"
+description = "Procedural macros for samavaya: query!, raw! and #[derive(FromRow)]"
+repository.workspace = true
+readme = "README.md"
+authors.workspace = true
+license.workspace = true
+
+version.workspace = true
+
+include = ["/LICENSE-APACHE", "/LICENSE-MIT", "/README.md", "/src/**/*"]
+
+categories = ["database"]
+keywords = ["database", "orm", "macros"]
+
+rust-version.workspace = true
+edition.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+
+[lints]
+workspace = true

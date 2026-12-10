@@ -34,6 +34,7 @@ pub(crate) fn compile<DB: Sealed>(
         Statement::Update(update) => c.update(update)?,
         Statement::Delete(delete) => c.delete(delete)?,
         Statement::Truncate(table) => c.truncate(table),
+        Statement::Raw(raw) => c.raw(raw)?,
     }
     Ok(c.sql)
 }
@@ -440,6 +441,7 @@ impl<DB: Sealed> Compiler<'_, DB> {
                     }
                     self.list(values, |c, value| c.value(value))?;
                 }
+                RawPart::Expr(expr) => self.expr(expr)?,
             }
         }
         Ok(())
@@ -1050,6 +1052,10 @@ impl<DB: Sealed> Compiler<'_, DB> {
                     self.literal(&Self::pg_path(&assignment.path));
                     self.push(", to_jsonb(");
                     self.expr(&assignment.value)?;
+                    // `to_jsonb` takes any type, so an untyped string needs one.
+                    if matches!(&assignment.value, Expr::Value(value) if value.is_untyped()) {
+                        self.push("::text");
+                    }
                     self.push("))");
                 }
             }

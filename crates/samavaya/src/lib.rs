@@ -15,3 +15,39 @@ mod sql;
 
 pub use backend::{Backend, Dialect};
 pub use error::{Error, Result};
+
+/// Decoding a row into a type, and its derive: `#[derive(FromRow)]` reads each field from the
+/// column of the same name, on any backend.
+///
+/// ```rust,ignore
+/// #[derive(samavaya::FromRow)]
+/// #[samavaya(rename_all = "camelCase")]
+/// struct Subscriber {
+///     id: i64,
+///     #[samavaya(rename = "email_address")]
+///     email: String,
+///     nickname: Option<String>,
+///     #[samavaya(json)]
+///     preferences: Preferences,
+///     #[samavaya(default)]
+///     score: i64,
+/// }
+/// ```
+///
+/// Field attributes, under `#[samavaya(...)]`:
+///
+/// - `rename = "column"`: read another column.
+/// - `default`: use `Default::default()` when the column is missing.
+/// - `flatten`: decode the field from the same row with its own `FromRow`.
+/// - `skip`: don't read it; use `Default::default()`.
+/// - `json`: decode JSON into any `Deserialize` type (`json` feature). On an `Option` field,
+///   SQL `NULL` and JSON `null` both read as `None`.
+/// - `try_from = "i64"`: decode that type, then convert with `TryFrom`.
+///
+/// Struct attributes: `rename_all = "snake_case"` (or `"camelCase"`, `"PascalCase"`,
+/// `"lowercase"`, `"UPPERCASE"`, `"SCREAMING_SNAKE_CASE"`, `"kebab-case"`), `default` (every
+/// missing column uses the field's default), and `crate = "path"` when samavaya is re-exported
+/// under another name. Tuple structs read columns by position.
+pub use samavaya_db::FromRow;
+pub use samavaya_macros::FromRow;
+pub use samavaya_macros::{query, raw};

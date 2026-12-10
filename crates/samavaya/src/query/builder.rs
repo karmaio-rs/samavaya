@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use samavaya_db::any::Any;
 
-use super::expr::{Condition, IntoColumn, IntoOrder, IntoSelections, IntoSource};
+use super::expr::{IntoColumn, IntoCondition, IntoOrder, IntoSelections, IntoSource};
 use super::target::{On, Target};
 use crate::backend::Backend;
 use crate::sql::Value;
@@ -73,29 +73,29 @@ impl<M, DB: Backend> Builder<M, DB> {
         self.map(|s| s.distinct = Distinct::Rows)
     }
 
-    fn join_with(self, kind: JoinKind, source: impl IntoSource<DB>, on: Option<Condition<DB>>) -> Self {
+    fn join_with(self, kind: JoinKind, source: impl IntoSource<DB>, on: Option<ast::Condition<Value<DB>>>) -> Self {
         self.map(|s| {
             s.joins.push(Join {
                 kind,
                 source: source.into_source().0,
-                on: on.map(|c| c.0),
+                on,
             });
         })
     }
 
     /// Inner join: `join("posts", col("posts.user_id").eq(col("users.id")))`.
-    pub fn join(self, source: impl IntoSource<DB>, on: Condition<DB>) -> Self {
-        self.join_with(JoinKind::Inner, source, Some(on))
+    pub fn join(self, source: impl IntoSource<DB>, on: impl IntoCondition<DB>) -> Self {
+        self.join_with(JoinKind::Inner, source, Some(on.into_condition().0))
     }
 
     /// Left outer join.
-    pub fn left_join(self, source: impl IntoSource<DB>, on: Condition<DB>) -> Self {
-        self.join_with(JoinKind::Left, source, Some(on))
+    pub fn left_join(self, source: impl IntoSource<DB>, on: impl IntoCondition<DB>) -> Self {
+        self.join_with(JoinKind::Left, source, Some(on.into_condition().0))
     }
 
     /// Right outer join. SQLite supports it from version 3.39.
-    pub fn right_join(self, source: impl IntoSource<DB>, on: Condition<DB>) -> Self {
-        self.join_with(JoinKind::Right, source, Some(on))
+    pub fn right_join(self, source: impl IntoSource<DB>, on: impl IntoCondition<DB>) -> Self {
+        self.join_with(JoinKind::Right, source, Some(on.into_condition().0))
     }
 
     /// Cross join: every combination of rows.
@@ -105,8 +105,8 @@ impl<M, DB: Backend> Builder<M, DB> {
 
     /// Keeps the rows that match `condition`. Several filters must all match; combine conditions
     /// with `|` for "or".
-    pub fn filter(self, condition: Condition<DB>) -> Self {
-        self.map(|s| s.filter.push(condition.0))
+    pub fn filter(self, condition: impl IntoCondition<DB>) -> Self {
+        self.map(|s| s.filter.push(condition.into_condition().0))
     }
 
     /// Groups rows by these columns or expressions: `group_by(["status"])`.
@@ -115,8 +115,8 @@ impl<M, DB: Backend> Builder<M, DB> {
     }
 
     /// Keeps the groups that match `condition`.
-    pub fn having(self, condition: Condition<DB>) -> Self {
-        self.map(|s| s.having.push(condition.0))
+    pub fn having(self, condition: impl IntoCondition<DB>) -> Self {
+        self.map(|s| s.having.push(condition.into_condition().0))
     }
 
     /// Sorts by a column (`"name"`, ascending) or an [`Order`](super::Order):

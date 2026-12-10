@@ -6,8 +6,9 @@ use std::rc::Rc;
 
 use crate::encode::{Encode, IsNull};
 use crate::postgres::error::Error;
+use crate::postgres::types::Oid;
 use crate::postgres::types::Type;
-use crate::postgres::{PgConnection, PgTypeInfo, Postgres};
+use crate::postgres::{PgConnection, PgTypeInfo, PgValueFormat, Postgres};
 
 pub(crate) use crate::arguments::Arguments;
 use crate::error::BoxDynError;
@@ -117,6 +118,26 @@ impl PgArguments {
     pub(crate) fn rollback(&mut self, checkpoint: PgArgumentsCheckpoint) {
         self.types.truncate(checkpoint.types_length);
         self.buffer.reset_to_snapshot(checkpoint.buffer);
+    }
+
+    /// The format of each parameter, for `Bind`: text for parameters declared without a type
+    /// (`Untyped`), whose text the server parses as the type it infers, and binary otherwise.
+    /// One format stands for all when every parameter is binary.
+    pub(crate) fn formats(&self) -> std::borrow::Cow<'static, [PgValueFormat]> {
+        let untyped = |ty: &PgTypeInfo| ty.oid() == Some(Oid(0));
+        if !self.types.iter().any(untyped) {
+            return std::borrow::Cow::Borrowed(&[PgValueFormat::Binary]);
+        }
+        self.types
+            .iter()
+            .map(|ty| {
+                if untyped(ty) {
+                    PgValueFormat::Text
+                } else {
+                    PgValueFormat::Binary
+                }
+            })
+            .collect()
     }
 
     pub(crate) async fn apply_patches(

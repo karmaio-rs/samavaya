@@ -235,10 +235,11 @@ impl PgConnection {
             self.wait_until_ready().await?;
 
             // bind to attach the arguments to the statement and create a portal
+            let formats = arguments.formats();
             self.inner.stream.write_msg(Bind {
                 portal: PortalId::UNNAMED,
                 statement,
-                formats: &[PgValueFormat::Binary],
+                formats: &formats,
                 num_params,
                 params: &arguments.buffer,
                 result_formats: &[PgValueFormat::Binary],

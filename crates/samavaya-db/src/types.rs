@@ -23,6 +23,7 @@ mod non_zero;
 mod json;
 
 mod text;
+mod untyped;
 
 #[cfg(feature = "uuid")]
 #[cfg_attr(docsrs, doc(cfg(feature = "uuid")))]
@@ -91,6 +92,7 @@ pub mod mac_address {
 #[cfg(feature = "json")]
 pub use json::{Json, JsonRawValue, JsonValue};
 pub use text::Text;
+pub use untyped::Untyped;
 
 /// Indicates that a SQL type is supported for a database.
 ///

@@ -4,6 +4,7 @@ use std::fmt;
 use std::ops::{Add, BitAnd, BitOr, Div, Mul, Not, Rem, Sub};
 
 use samavaya_db::any::Any;
+use samavaya_db::types::Untyped;
 use samavaya_db::{Encode, Type};
 
 use super::Builder;
@@ -32,7 +33,7 @@ macro_rules! wrapper_impls {
 
 /// A SQL expression: a column, a bound value, or a function, aggregate or calculation of them.
 ///
-/// Build one with [`col`](crate::db::col), [`val`](crate::db::val) or [`raw`](crate::db::raw),
+/// Build one with [`col`](crate::db::col), [`val`](crate::db::val) or [`raw`](fn@crate::db::raw) (or [`raw!`](macro@crate::db::raw) with captures),
 /// and compare it to get a [`Condition`]. Rust values convert into expressions wherever a method
 /// takes [`IntoExpr`].
 pub struct Expr<DB: Backend = Any>(pub(crate) ast::Expr<Value<DB>>);
@@ -135,8 +136,8 @@ pub(crate) fn parse_table(text: &str) -> ast::Table {
 /// A value or expression usable in a query on `DB`.
 ///
 /// Implemented for expressions, single-column subqueries, and the Rust types the backend encodes:
-/// numbers, `bool`, strings (`&str` is copied), bytes, `Option`s of them, and the date, time,
-/// JSON, UUID and other types of the enabled features. Other types the backend encodes go
+/// numbers, `bool`, strings (bound untyped, and `&str` copied), bytes, `Option`s of them (`None`
+/// is `NULL`), and the date, time, JSON, UUID and other types of the enabled features. Other types the backend encodes go
 /// through [`val`](crate::db::val).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be used as a value in a query on `{DB}`",
@@ -163,13 +164,34 @@ impl<M, DB: Backend> IntoExpr<DB> for Builder<M, DB> {
     }
 }
 
-/// Copies the text.
+/// Text, bound [untyped](samavaya_db::types::Untyped): Postgres infers its type from where it
+/// is used, so it compares with enum, `citext` and date columns as a string literal would.
+impl<DB: Backend> IntoExpr<DB> for String
+where
+    Untyped: Encode<DB> + Type<DB>,
+{
+    fn into_expr(self) -> Expr<DB> {
+        Expr(ast::Expr::Value(Value::untyped(Untyped(self))))
+    }
+}
+
+/// Copies the text, bound like a `String`.
 impl<DB: Backend> IntoExpr<DB> for &str
 where
-    String: Encode<DB> + Type<DB>,
+    Untyped: Encode<DB> + Type<DB>,
 {
     fn into_expr(self) -> Expr<DB> {
         self.to_owned().into_expr()
+    }
+}
+
+/// The value, or an untyped SQL `NULL` for `None`, which takes the type of where it is used.
+impl<DB: Backend, T: IntoExpr<DB>> IntoExpr<DB> for Option<T> {
+    fn into_expr(self) -> Expr<DB> {
+        match self {
+            Some(value) => value.into_expr(),
+            None => Expr(ast::Expr::Null),
+        }
     }
 }
 
@@ -218,8 +240,6 @@ value_types!(
     [] u64,
     [] f32,
     [] f64,
-    [] String,
-    [T] Option<T>,
     [T] Vec<T>,
     [T] samavaya_db::types::Text<T>,
     [] std::time::Duration,
@@ -753,6 +773,25 @@ macro_rules! arithmetic {
 arithmetic!(Add add Add, Sub sub Subtract, Mul mul Multiply, Div div Divide, Rem rem Remainder);
 
 // Conditions.
+
+/// A condition: a [`Condition`], or an [`Expr`] such as [`raw!`](crate::db::raw!) that
+/// evaluates to a boolean.
+pub trait IntoCondition<DB: Backend> {
+    /// Converts `self` into a condition.
+    fn into_condition(self) -> Condition<DB>;
+}
+
+impl<DB: Backend> IntoCondition<DB> for Condition<DB> {
+    fn into_condition(self) -> Condition<DB> {
+        self
+    }
+}
+
+impl<DB: Backend> IntoCondition<DB> for Expr<DB> {
+    fn into_condition(self) -> Condition<DB> {
+        Condition(ast::Condition::Expr(self.0))
+    }
+}
 
 impl<DB: Backend> Condition<DB> {
     /// Uses the condition as a boolean value, for example to select it.

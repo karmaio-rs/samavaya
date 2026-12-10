@@ -157,6 +157,8 @@ pub enum RawPart<V> {
     Value(V),
     /// Values bound one placeholder each, separated by commas: `{...ids}`.
     List(Vec<V>),
+    /// An expression, such as `NULL` or a subquery.
+    Expr(Box<Expr<V>>),
 }
 
 /// A boolean condition.
@@ -426,6 +428,8 @@ pub enum Statement<V> {
     Delete(Delete<V>),
     /// Removes every row of a table.
     Truncate(Table),
+    /// Raw SQL with bound values (`query!`).
+    Raw(Raw<V>),
 }
 
 // Converting bound values, for narrowing.
@@ -471,6 +475,7 @@ impl<V> Raw<V> {
                 RawPart::Sql(sql) => RawPart::Sql(sql),
                 RawPart::Value(value) => RawPart::Value(f(value)),
                 RawPart::List(values) => RawPart::List(map_all(values, &mut *f)),
+                RawPart::Expr(expr) => RawPart::Expr(Box::new(expr.map(f))),
             }),
         }
     }

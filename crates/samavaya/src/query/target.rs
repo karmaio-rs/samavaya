@@ -125,6 +125,43 @@ pool_targets!(
     "_sqlite" samavaya_db::sqlite::Sqlite
 );
 
+/// Anything `query!` can take as its first argument, borrowed: a connection, transaction or pool,
+/// or a reference to one. Not public API.
+#[doc(hidden)]
+pub trait TargetRef<DB: Backend> {
+    fn target(&self) -> Target<DB>;
+}
+
+impl<DB: Backend, T: TargetRef<DB> + ?Sized> TargetRef<DB> for &T {
+    fn target(&self) -> Target<DB> {
+        (**self).target()
+    }
+}
+
+impl<DB: Backend, T: TargetRef<DB> + ?Sized> TargetRef<DB> for &mut T {
+    fn target(&self) -> Target<DB> {
+        (**self).target()
+    }
+}
+
+impl<DB: Backend> TargetRef<DB> for Connection {
+    fn target(&self) -> Target<DB> {
+        self.into()
+    }
+}
+
+impl<DB: Backend> TargetRef<DB> for Transaction<'_> {
+    fn target(&self) -> Target<DB> {
+        self.into()
+    }
+}
+
+impl<DB: Backend> TargetRef<DB> for AnyPool {
+    fn target(&self) -> Target<DB> {
+        self.into()
+    }
+}
+
 /// A resolved target.
 pub(crate) enum Resolved<DB: Backend> {
     /// A transaction's connection; the level, if the query was given the transaction itself.
