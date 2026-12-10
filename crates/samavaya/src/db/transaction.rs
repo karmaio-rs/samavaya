@@ -131,6 +131,23 @@ impl Shared {
 
     /// Begins a level: the transaction, or a savepoint inside it.
     pub(crate) async fn begin_level(self: &Rc<Self>) -> Result<Transaction<'static>> {
+        self.begin_level_with(None).await
+    }
+
+    /// Holds a connection of `entry`'s pool, with no transaction open, for work that needs one
+    /// connection throughout, such as a session lock and the transactions run under it.
+    #[cfg(feature = "migrate")]
+    pub(crate) async fn pin(entry: &Entry) -> Result<Rc<Shared>> {
+        Ok(Rc::new(Shared {
+            name: entry.name.clone(),
+            conn: Mutex::new(Box::pin(entry.pool.acquire()).await?),
+            state: RefCell::default(),
+        }))
+    }
+
+    /// Begins a level, beginning the transaction with `statement` instead of the driver's
+    /// `BEGIN`, such as SQLite's `BEGIN IMMEDIATE`.
+    pub(crate) async fn begin_level_with(self: &Rc<Self>, statement: Option<SqlStr>) -> Result<Transaction<'static>> {
         let mut conn = self.lock().await?;
         let depth = {
             let mut state = self.state.borrow_mut();
@@ -147,7 +164,7 @@ impl Shared {
             parent: PhantomData,
         };
 
-        match Box::pin(Manager::begin(&mut conn, None)).await {
+        match Box::pin(Manager::begin(&mut conn, statement)).await {
             Ok(()) => Ok(tx),
             Err(error) => {
                 // The driver restores its depth before failing: there is nothing to roll back.

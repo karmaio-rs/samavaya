@@ -8,6 +8,7 @@ use quote::quote;
 use syn::{DeriveInput, Ident, parse_macro_input};
 
 mod from_row;
+mod migrations;
 mod model;
 mod relation;
 mod table;
@@ -155,6 +156,16 @@ pub fn model(args: TokenStream, input: TokenStream) -> TokenStream {
 }
 
 /// Inserts a model: `create!(Post { title, user_id: 1 }).await?`. See `samavaya::model`.
+/// Embeds the migrations in a directory as a `samavaya::migrate::Migrator`. Use it as
+/// `samavaya::migrate::migrations!`, whose documentation describes it.
+#[proc_macro]
+pub fn migrations(input: TokenStream) -> TokenStream {
+    let dir = parse_macro_input!(input as syn::LitStr);
+    migrations::expand(dir)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 #[proc_macro]
 pub fn create(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as writes::Create);

@@ -103,6 +103,39 @@ pub enum Error {
     #[error("can't change the schema: {0}")]
     Schema(String),
 
+    /// A migration failed; earlier migrations of the run stay applied.
+    #[cfg(feature = "migrate")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "migrate")))]
+    #[error("migration `{migration}` failed: {source}")]
+    MigrationFailed {
+        /// The migration's name.
+        migration: String,
+        /// Why it failed.
+        #[source]
+        source: Box<Error>,
+    },
+
+    /// Migrations changed since they were applied, so `migrate` refuses to run until they are
+    /// reverted or the migrations table is [repaired](crate::migrate::Migrator::repair).
+    #[cfg(feature = "migrate")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "migrate")))]
+    #[error(
+        "applied migrations changed since they ran: {}; revert them, or repair the migrations table",
+        .0.join(", ")
+    )]
+    MigrationsChanged(Vec<String>),
+
+    /// A migration to roll back has no `down`, or is no longer declared.
+    #[cfg(feature = "migrate")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "migrate")))]
+    #[error("migration `{migration}` can't be rolled back: {why}")]
+    Irreversible {
+        /// The migration's name.
+        migration: String,
+        /// Why not.
+        why: &'static str,
+    },
+
     /// An application error carried through samavaya.
     #[error(transparent)]
     Other(BoxDynError),

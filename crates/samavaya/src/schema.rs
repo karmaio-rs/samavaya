@@ -36,7 +36,7 @@
 //! by its schema: `"audit.logs"`.
 
 mod blueprint;
-mod inspect;
+pub(crate) mod inspect;
 mod sqlite;
 #[cfg(test)]
 mod tests;
@@ -104,6 +104,82 @@ impl Transaction<'_> {
 }
 
 impl Schema {
+    /// Runs on the connection `shared` holds, which may have no transaction open.
+    #[cfg(feature = "migrate")]
+    pub(crate) fn pinned(shared: std::rc::Rc<crate::db::transaction::Shared>) -> Self {
+        Self {
+            on: On::Transaction { shared, depth: 0 },
+        }
+    }
+
+    /// Drops every table in the current schema (Postgres), database (MySQL) or main database
+    /// (SQLite), ignoring foreign keys between them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a table can't be dropped.
+    pub async fn drop_all_tables(&self) -> Result<()> {
+        let tables = self.tables().await?;
+        if tables.is_empty() {
+            return Ok(());
+        }
+        let quoted = |dialect| {
+            let names: Vec<_> = tables
+                .iter()
+                .map(|table| {
+                    let mut sql = String::new();
+                    crate::sql::push_ident(&mut sql, table, dialect);
+                    sql
+                })
+                .collect();
+            names
+        };
+        self.on
+            .run_in(async |conn, in_transaction| {
+                let dialect = Any::dialect(conn);
+                let names = quoted(dialect);
+                match dialect {
+                    Dialect::Postgres => {
+                        Any::execute_unprepared(conn, format!("DROP TABLE {} CASCADE", names.join(", "))).await?;
+                    }
+                    Dialect::MySql | Dialect::MariaDb => {
+                        let checks =
+                            inspect::query(conn, dialect, "SELECT @@foreign_key_checks AS checks", &[]).await?;
+                        let checks = inspect::get_i64(&checks[0], "checks")?;
+                        Any::execute_unprepared(conn, "SET foreign_key_checks = 0".into()).await?;
+                        let dropped = Any::execute_unprepared(conn, format!("DROP TABLE {}", names.join(", "))).await;
+                        Any::execute_unprepared(conn, format!("SET foreign_key_checks = {checks}")).await?;
+                        dropped?;
+                    }
+                    Dialect::Sqlite => {
+                        let keys =
+                            inspect::query(conn, dialect, "SELECT foreign_keys FROM pragma_foreign_keys", &[]).await?;
+                        let keys = inspect::get_i64(&keys[0], "foreign_keys")? != 0;
+                        // Foreign keys can't be turned off inside a transaction, only deferred.
+                        let toggle = keys && !in_transaction;
+                        if toggle {
+                            Any::execute_unprepared(conn, "PRAGMA foreign_keys = OFF".into()).await?;
+                        } else if keys {
+                            Any::execute_unprepared(conn, "PRAGMA defer_foreign_keys = ON".into()).await?;
+                        }
+                        let mut dropped = Ok(());
+                        for name in names {
+                            dropped = Any::execute_unprepared(conn, format!("DROP TABLE {name}")).await;
+                            if dropped.is_err() {
+                                break;
+                            }
+                        }
+                        if toggle {
+                            Any::execute_unprepared(conn, "PRAGMA foreign_keys = ON".into()).await?;
+                        }
+                        dropped?;
+                    }
+                }
+                Ok(())
+            })
+            .await
+    }
+
     fn operation(&self, statement: Result<SchemaStatement, &'static str>) -> Operation {
         Operation {
             on: self.on.clone(),
@@ -239,6 +315,15 @@ pub fn drop(table: &str) -> Operation {
 /// Drops the table `table` on the default connection, if it exists.
 pub fn drop_if_exists(table: &str) -> Operation {
     Schema::default().drop_if_exists(table)
+}
+
+/// Drops every table on the default connection. See [`Schema::drop_all_tables`].
+///
+/// # Errors
+///
+/// Returns an error if a table can't be dropped.
+pub async fn drop_all_tables() -> Result<()> {
+    Schema::default().drop_all_tables().await
 }
 
 /// The names of the tables in the default connection's current schema (Postgres), database

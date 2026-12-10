@@ -9,6 +9,12 @@ mod backend;
 #[cfg_attr(docsrs, doc(cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))))]
 pub mod db;
 mod error;
+#[cfg(all(
+    feature = "migrate",
+    any(feature = "postgres", feature = "mysql", feature = "_sqlite")
+))]
+#[cfg_attr(docsrs, doc(cfg(feature = "migrate")))]
+pub mod migrate;
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))))]
 pub mod model;
