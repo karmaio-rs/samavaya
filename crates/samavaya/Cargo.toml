@@ -34,6 +34,9 @@ sqlite-regexp = ["samavaya-db/sqlite-regexp"]
 sqlite-unlock-notify = ["samavaya-db/sqlite-unlock-notify"]
 tls = ["samavaya-db/tls"]
 
+# The schema builder, `samavaya::schema` (decision 0015).
+schema = []
+
 # Type integrations, forwarded to `samavaya-db`.
 bigdecimal = ["samavaya-db/bigdecimal"]
 bit-vec = ["samavaya-db/bit-vec"]

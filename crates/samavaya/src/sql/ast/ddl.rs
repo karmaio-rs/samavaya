@@ -1,0 +1,173 @@
+//! Schema statements: creating, altering, renaming and dropping tables (decision 0015).
+//!
+//! They bind no values: defaults are written into the SQL as literals.
+
+use super::{Name, Table};
+
+/// A schema statement to compile.
+#[derive(Debug, Clone)]
+pub enum SchemaStatement {
+    Create(CreateTable),
+    Alter(AlterTable),
+    Rename { from: Table, to: Name },
+    Drop { table: Table, if_exists: bool },
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateTable {
+    pub table: Table,
+    pub columns: Vec<ColumnDef>,
+    /// Keys and indexes, in the order they were declared.
+    pub constraints: Vec<Constraint>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AlterTable {
+    pub table: Table,
+    pub commands: Vec<AlterCommand>,
+}
+
+/// One change to an existing table, applied in order.
+#[derive(Debug, Clone)]
+pub enum AlterCommand {
+    AddColumn(ColumnDef),
+    /// Redefines a column: its type and every modifier, as if it were added anew.
+    ChangeColumn(ColumnDef),
+    DropColumn(Name),
+    RenameColumn {
+        from: Name,
+        to: Name,
+    },
+    Add(Constraint),
+    DropIndex(Name),
+    DropUnique(Name),
+    /// Drops the primary key, by name where the dialect needs one.
+    DropPrimary(Option<Name>),
+    DropForeign(ForeignRef),
+    RenameIndex {
+        from: Name,
+        to: Name,
+    },
+}
+
+/// A foreign key to drop: by name, or by its columns where the dialect can find it that way.
+#[derive(Debug, Clone)]
+pub struct ForeignRef {
+    pub name: Name,
+    /// The columns, when the key was given by them; its name is then the default one.
+    pub columns: Option<Vec<Name>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ColumnDef {
+    pub name: Name,
+    pub ty: ColumnType,
+    pub nullable: bool,
+    pub default: Option<DefaultValue>,
+    /// MySQL's `ON UPDATE CURRENT_TIMESTAMP`.
+    pub on_update_current: bool,
+    /// An auto-incrementing primary key.
+    pub auto_increment: bool,
+    pub comment: Option<String>,
+}
+
+/// The portable column types. Each decodes into the same Rust type on every backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ColumnType {
+    TinyInteger,
+    SmallInteger,
+    MediumInteger,
+    Integer,
+    BigInteger,
+    Float,
+    Double,
+    Decimal {
+        precision: u8,
+        scale: u8,
+    },
+    Boolean,
+    String(u32),
+    Char(u32),
+    TinyText,
+    Text,
+    MediumText,
+    LongText,
+    /// Bytes; a length makes it `VARBINARY(n)` on MySQL.
+    Binary(Option<u32>),
+    Date,
+    Time,
+    /// A date and time without a time zone.
+    DateTime,
+    /// A point in time, read as UTC.
+    Timestamp,
+    Json,
+    Uuid,
+    /// Text limited to the given values.
+    Enum(Vec<String>),
+    /// A type spelled out, used as written on every dialect.
+    Raw(String),
+}
+
+impl ColumnType {
+    /// Whether the type holds a time of day with fractional seconds, whose `CURRENT_TIMESTAMP`
+    /// default MySQL wants at the same precision.
+    pub(crate) fn has_fraction(&self) -> bool {
+        matches!(self, Self::Time | Self::DateTime | Self::Timestamp)
+    }
+}
+
+/// A column default, written into the SQL.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DefaultValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+    CurrentTimestamp,
+    /// An SQL expression, used as written.
+    Raw(String),
+}
+
+/// A key or index on a table.
+#[derive(Debug, Clone)]
+pub enum Constraint {
+    Primary(Key),
+    Unique(Key),
+    Index(Key),
+    Foreign(ForeignKey),
+}
+
+#[derive(Debug, Clone)]
+pub struct Key {
+    pub name: Name,
+    pub columns: Vec<Name>,
+    /// For a primary key: whether the name was given, since Postgres and SQLite otherwise name
+    /// it themselves and MySQL always calls it `PRIMARY`.
+    pub named: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ForeignKey {
+    pub name: Name,
+    pub columns: Vec<Name>,
+    pub table: Table,
+    pub references: Vec<Name>,
+    pub on_delete: Option<ForeignAction>,
+    pub on_update: Option<ForeignAction>,
+}
+
+/// What a foreign key does when the row it references is deleted or its key changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ForeignAction {
+    /// Deletes or updates the referencing rows too.
+    Cascade,
+    /// Refuses the change, immediately.
+    Restrict,
+    /// Sets the referencing columns to `NULL`.
+    SetNull,
+    /// Sets the referencing columns to their defaults.
+    SetDefault,
+    /// Refuses the change, at the end of the statement (or transaction, if deferred).
+    NoAction,
+}

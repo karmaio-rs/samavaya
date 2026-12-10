@@ -20,6 +20,8 @@ mod tests;
 pub use builder::{Builder, union, union_all};
 pub use execute::Number;
 pub(crate) use execute::{compile_for, execute, number_cast};
+#[cfg(feature = "schema")]
+pub(crate) use expr::parse_table;
 pub use expr::{
     Condition, Expr, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoOrder, IntoSelection, IntoSelections,
     IntoSource, Order, Selection, Source, all, any, coalesce, col, exists, not_exists, now, raw, sub, val,

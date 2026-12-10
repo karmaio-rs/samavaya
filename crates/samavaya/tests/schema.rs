@@ -1,0 +1,499 @@
+//! The schema builder against real databases.
+//!
+//! Each scenario runs against SQLite, and against Postgres and MySQL (or MariaDB) when
+//! `SAMAVAYA_POSTGRES_URL` and `SAMAVAYA_MYSQL_URL` are set. Tests share the process-wide registry
+//! and the servers' databases, so each uses connection and table names of its own.
+
+#![cfg(all(
+    feature = "schema",
+    feature = "postgres",
+    feature = "mysql",
+    feature = "_sqlite",
+    feature = "json",
+    feature = "chrono",
+    feature = "uuid"
+))]
+
+use samavaya::db::{self, col};
+use samavaya::driver::any::{AnyKind, AnyPool};
+use samavaya::driver::types::Uuid;
+use samavaya::driver::types::chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use samavaya::schema::{self, ForeignAction};
+use samavaya::{Error, Result, values};
+
+fn run<F: Future>(future: F) -> F::Output {
+    karmaio::Runtime::new().expect("runtime").block_on(future)
+}
+
+fn targets(test: &str) -> Vec<(AnyKind, String)> {
+    let path = std::env::temp_dir().join(format!("samavaya-schema-{test}-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut targets = vec![(AnyKind::Sqlite, format!("sqlite://{}?mode=rwc", path.display()))];
+    if let Ok(url) = std::env::var("SAMAVAYA_POSTGRES_URL") {
+        targets.push((AnyKind::Postgres, url));
+    }
+    if let Ok(url) = std::env::var("SAMAVAYA_MYSQL_URL") {
+        targets.push((AnyKind::MySql, url));
+    }
+    targets
+}
+
+/// Runs `scenario` once per target, with a connection of its own as the default, then drops
+/// the tables named `tables`, children first.
+fn each_target(test: &str, tables: &[&str], scenario: impl AsyncFn(AnyKind) -> Result<()>) {
+    for (kind, url) in targets(test) {
+        let name = format!("schema-{test}-{kind:?}");
+        run(async {
+            db::register(&name, AnyPool::connect(&url).await.expect("connect"));
+            let drop = async || {
+                for table in tables {
+                    schema::drop_if_exists(table).await.expect("drop");
+                }
+            };
+            db::using_connection(&name, drop()).await;
+
+            let result = db::using_connection(&name, scenario(kind)).await;
+
+            db::using_connection(&name, drop()).await;
+            db::unregister(&name).expect("registered").close();
+            if let Err(error) = result {
+                panic!("{kind:?}: {error}");
+            }
+        });
+    }
+}
+
+async fn create_users(users: &str) -> Result<()> {
+    schema::create(users, |t| {
+        t.id();
+        t.string("email").unique();
+        t.string("name").length(100);
+        t.integer("votes").default(0);
+        t.boolean("active").default(true);
+        t.timestamps();
+    })
+    .await
+}
+
+async fn create_posts(posts: &str, users: &str) -> Result<()> {
+    schema::create(posts, |t| {
+        t.id();
+        t.foreign_id("user_id").constrained_on(users).cascade_on_delete();
+        t.string("title");
+        t.json("meta").nullable();
+        t.index(["user_id", "title"]);
+    })
+    .await
+}
+
+#[test]
+fn creates_and_inspects_tables() {
+    let (users, posts) = ("sb_inspect_users", "sb_inspect_posts");
+    each_target("inspect", &[posts, users], async |kind| {
+        create_users(users).await?;
+        create_posts(posts, users).await?;
+
+        assert!(schema::has_table(users).await?);
+        assert!(!schema::has_table("sb_inspect_missing").await?);
+        let tables = schema::tables().await?;
+        assert!(tables.iter().any(|t| t == users) && tables.iter().any(|t| t == posts));
+        assert!(schema::has_column(users, "EMAIL").await?);
+        assert!(schema::has_columns(users, ["id", "votes"]).await?);
+        assert!(!schema::has_columns(users, ["id", "missing"]).await?);
+        assert_eq!(
+            schema::column_names(users).await?,
+            ["id", "email", "name", "votes", "active", "created_at", "updated_at"]
+        );
+
+        let columns = schema::columns(users).await?;
+        let column = |name: &str| columns.iter().find(|c| c.name == name).unwrap();
+        assert!(column("id").auto_increment && !column("id").nullable);
+        assert!(!column("email").auto_increment && !column("email").nullable);
+        assert!(column("created_at").nullable);
+        assert!(column("name").full_type.contains("100"), "{:?}", column("name"));
+        assert!(column("votes").default.as_deref().unwrap_or_default().contains('0'));
+        assert!(schema::columns("sb_inspect_missing").await?.is_empty());
+
+        let indexes = schema::indexes(users).await?;
+        assert!(indexes.iter().any(|i| i.primary && i.columns == ["id"]), "{indexes:?}");
+        let email = indexes
+            .iter()
+            .find(|i| i.name == format!("{users}_email_unique"))
+            .unwrap();
+        assert!(email.unique && !email.primary && email.columns == ["email"]);
+        assert!(schema::has_index(posts, ["user_id", "title"]).await?);
+        assert!(schema::has_index(posts, format!("{posts}_user_id_title_index")).await?);
+        assert!(!schema::has_index(posts, ["title"]).await?);
+
+        let keys = schema::foreign_keys(posts).await?;
+        assert_eq!(keys.len(), 1);
+        let key = &keys[0];
+        assert_eq!(key.name.as_deref(), Some(format!("{posts}_user_id_foreign").as_str()));
+        assert_eq!(
+            (key.columns.as_slice(), key.foreign_table.as_str()),
+            (&["user_id".to_owned()][..], users)
+        );
+        assert_eq!(key.foreign_columns, ["id"]);
+        assert_eq!(key.on_delete, ForeignAction::Cascade);
+        // MariaDB reports the default as `RESTRICT`, which InnoDB treats as `NO ACTION`.
+        assert!(matches!(
+            key.on_update,
+            ForeignAction::NoAction | ForeignAction::Restrict
+        ));
+        assert_eq!(key.foreign_schema.is_some(), kind != AnyKind::Sqlite);
+
+        // The keys work: defaults apply, and deleting a user deletes their posts.
+        db::table(users)
+            .insert(values! { email: "ada@example.com", name: "Ada" })
+            .await?;
+        let (id, votes, active): (i64, i32, bool) = db::table(users)
+            .select(["id", "votes", "active"])
+            .first()
+            .await?
+            .unwrap();
+        assert_eq!((votes, active), (0, true));
+        db::table(posts).insert(values! { user_id: id, title: "Hi" }).await?;
+        let orphan = db::table(posts)
+            .insert(values! { user_id: id + 100, title: "Lost" })
+            .await;
+        assert!(orphan.is_err(), "the foreign key refuses a missing user");
+        db::table(users).filter(col("id").eq(id)).delete().await?;
+        assert_eq!(db::table(posts).count().await?, 0);
+        Ok(())
+    });
+}
+
+#[test]
+fn column_types_decode_the_same_everywhere() {
+    let table = "sb_types";
+    each_target("types", &[table], async |_| {
+        schema::create(table, |t| {
+            t.tiny_integer("tiny");
+            t.small_integer("small");
+            t.medium_integer("medium");
+            t.integer("int");
+            t.big_integer("big");
+            t.float("float");
+            t.double("double");
+            t.boolean("flag");
+            t.string("string");
+            t.char("code").length(3);
+            t.text("text");
+            t.long_text("long");
+            t.enumeration("status", ["draft", "live"]);
+            t.binary("bytes");
+            t.date("date");
+            t.time("time");
+            t.date_time("local");
+            t.timestamp("at");
+            t.json("json");
+            t.uuid("uuid");
+            t.timestamp("defaulted").use_current();
+        })
+        .await?;
+
+        let date = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let time = NaiveTime::from_hms_micro_opt(12, 30, 15, 250_000).unwrap();
+        let local = NaiveDateTime::new(date, time);
+        let at: DateTime<Utc> = local.and_utc();
+        let uuid = Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
+        let json = serde_json::json!({ "a": [1, 2] });
+        db::table(table)
+            .insert(values! {
+                tiny: 7_i16, small: -300_i16, medium: 70_000_i32, int: 2_000_000_000_i32,
+                big: 9_000_000_000_i64, float: 1.5_f32, double: 2.25_f64, flag: true,
+                string: "s", code: "abc", text: "t", long: "l", status: "live",
+                bytes: vec![0_u8, 1, 255], date: date, time: time, local: local, at: at,
+                json: json.clone(), uuid: uuid,
+            })
+            .await?;
+
+        let numbers: (i16, i16, i32, i32, i64, f32, f64, bool) = db::table(table)
+            .select(["tiny", "small", "medium", "int", "big", "float", "double", "flag"])
+            .first()
+            .await?
+            .unwrap();
+        assert_eq!(
+            numbers,
+            (7, -300, 70_000, 2_000_000_000, 9_000_000_000, 1.5, 2.25, true)
+        );
+
+        let texts: (String, String, String, String, String, Vec<u8>) = db::table(table)
+            .select(["string", "code", "text", "long", "status", "bytes"])
+            .first()
+            .await?
+            .unwrap();
+        assert_eq!(
+            texts,
+            (
+                "s".into(),
+                "abc".into(),
+                "t".into(),
+                "l".into(),
+                "live".into(),
+                vec![0, 1, 255]
+            )
+        );
+
+        let times: (
+            NaiveDate,
+            NaiveTime,
+            NaiveDateTime,
+            DateTime<Utc>,
+            serde_json::Value,
+            Uuid,
+            DateTime<Utc>,
+        ) = db::table(table)
+            .select(["date", "time", "local", "at", "json", "uuid", "defaulted"])
+            .first()
+            .await?
+            .unwrap();
+        assert_eq!((times.0, times.1, times.2, times.3), (date, time, local, at));
+        assert_eq!((&times.4, times.5), (&json, uuid));
+        assert!(
+            (Utc::now() - times.6).num_minutes().abs() < 60,
+            "defaulted to now: {}",
+            times.6
+        );
+
+        // The enum refuses other values.
+        let bad = db::table(table)
+            .insert(values! {
+                tiny: 1_i16, small: 1_i16, medium: 1_i32, int: 1_i32, big: 1_i64, float: 1_f32, double: 1_f64,
+                flag: false, string: "s", code: "abc", text: "t", long: "l", status: "gone",
+                bytes: vec![0_u8], date: date, time: time, local: local, at: at, json: json, uuid: uuid,
+            })
+            .await;
+        assert!(bad.is_err(), "an enum column refuses other values");
+        Ok(())
+    });
+}
+
+#[test]
+fn alters_tables_and_keeps_their_rows() {
+    let (users, posts) = ("sb_alter_users", "sb_alter_posts");
+    each_target("alter", &[posts, users], async |_| {
+        create_users(users).await?;
+        create_posts(posts, users).await?;
+        db::table(users)
+            .insert([
+                values! { email: "ada@example.com", name: "Ada", votes: 3 },
+                values! { email: "bo@example.com", name: "Bo", votes: 5 },
+            ])
+            .await?;
+        let ada: i64 = db::table(users)
+            .filter(col("name").eq("Ada"))
+            .value("id")
+            .await?
+            .unwrap();
+        db::table(posts)
+            .insert(values! { user_id: ada, title: "Hello" })
+            .await?;
+
+        // Added columns, with and without defaults.
+        schema::table(users, |t| {
+            t.string("nickname").nullable().unique();
+            t.integer("level").default(1).index();
+            t.timestamp("seen_at").nullable();
+        })
+        .await?;
+        let levels: Vec<i32> = db::table(users).order_by("id").pluck("level").await?;
+        assert_eq!(levels, [1, 1]);
+        assert!(schema::has_index(users, ["nickname"]).await?);
+
+        // A changed column: wider, nullable, with a default. SQLite recreates the table.
+        schema::table(users, |t| {
+            t.string("name").length(200).nullable().default("anonymous").change();
+            t.big_integer("votes").default(0).change();
+        })
+        .await?;
+        let columns = schema::columns(users).await?;
+        let name = columns.iter().find(|c| c.name == "name").unwrap();
+        assert!(name.nullable && name.full_type.contains("200"), "{name:?}");
+        db::table(users).insert(values! { email: "cy@example.com" }).await?;
+        let names: Vec<(String, i64)> = db::table(users).order_by("id").select(["name", "votes"]).get().await?;
+        assert_eq!(
+            names,
+            [("Ada".into(), 3), ("Bo".into(), 5), ("anonymous".into(), 0)],
+            "rows and the key sequence survive"
+        );
+        // Indexes and keys survive too.
+        assert!(schema::has_index(users, ["email"]).await? && schema::has_index(users, ["level"]).await?);
+        assert!(
+            schema::indexes(users)
+                .await?
+                .iter()
+                .any(|i| i.primary && i.columns == ["id"])
+        );
+        assert_eq!(
+            db::table(posts).count().await?,
+            1,
+            "recreating a table keeps its children's rows"
+        );
+
+        // Renamed and dropped columns, and an index on a dropped column.
+        schema::table(users, |t| {
+            t.rename_column("nickname", "handle");
+            t.drop_column(["level", "seen_at"]);
+        })
+        .await?;
+        assert!(schema::has_column(users, "handle").await?);
+        assert!(!schema::has_columns(users, ["level"]).await? && !schema::has_column(users, "seen_at").await?);
+        assert!(!schema::has_index(users, ["level"]).await?);
+
+        // Indexes: renamed, then dropped.
+        schema::table(users, |t| {
+            t.index("handle").name("users_handle_lookup");
+        })
+        .await?;
+        schema::table(users, |t| t.rename_index("users_handle_lookup", "users_handle_find")).await?;
+        assert!(schema::has_index(users, "users_handle_find").await?);
+        schema::table(users, |t| {
+            t.drop_index("users_handle_find");
+            t.drop_unique(["email"]);
+        })
+        .await?;
+        assert!(!schema::has_index(users, "users_handle_find").await?);
+        assert!(!schema::has_index(users, ["email"]).await?);
+
+        // Foreign keys: dropped by columns, added back with another action.
+        schema::table(posts, |t| t.drop_foreign(["user_id"])).await?;
+        assert!(schema::foreign_keys(posts).await?.is_empty());
+        schema::table(posts, |t| {
+            t.foreign("user_id").on(users).restrict_on_delete();
+        })
+        .await?;
+        let keys = schema::foreign_keys(posts).await?;
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].on_delete, ForeignAction::Restrict);
+        assert!(db::table(users).filter(col("id").eq(ada)).delete().await.is_err());
+
+        // A foreign key column, dropped with its key.
+        schema::table(posts, |t| t.drop_constrained_foreign_id("user_id")).await?;
+        assert!(!schema::has_column(posts, "user_id").await?);
+        assert!(schema::foreign_keys(posts).await?.is_empty());
+        Ok(())
+    });
+}
+
+#[test]
+fn renames_and_drops_tables() {
+    let (from, to) = ("sb_rename_from", "sb_rename_to");
+    each_target("rename", &[from, to], async |_| {
+        schema::create(from, |t| {
+            t.integer("a");
+            t.integer("b");
+            t.primary("a");
+        })
+        .await?;
+        let primary = async |table| {
+            let indexes = schema::indexes(table).await?;
+            Ok::<_, Error>(indexes.into_iter().find(|i| i.primary).map(|i| i.columns))
+        };
+        assert_eq!(primary(from).await?, Some(vec!["a".to_owned()]));
+
+        // The primary key, replaced.
+        schema::table(from, |t| {
+            t.drop_primary();
+            t.primary(["a", "b"]);
+        })
+        .await?;
+        assert_eq!(primary(from).await?, Some(vec!["a".to_owned(), "b".to_owned()]));
+
+        schema::rename(from, to).await?;
+        assert!(!schema::has_table(from).await? && schema::has_table(to).await?);
+        schema::drop(to).await?;
+        assert!(!schema::has_table(to).await?);
+        assert!(schema::drop(to).await.is_err());
+        schema::drop_if_exists(to).await?;
+        Ok(())
+    });
+}
+
+#[test]
+fn runs_in_transactions_and_on_explicit_targets() {
+    let (users, posts) = ("sb_tx_users", "sb_tx_posts");
+    each_target("tx", &[posts, users], async |kind| {
+        let conn = db::default_connection()?;
+        create_users(users).await?;
+        conn.schema()
+            .table(users, |t| {
+                t.string("bio").nullable();
+            })
+            .await?;
+        assert!(conn.schema().has_column(users, "bio").await?);
+
+        // Postgres and SQLite roll schema changes back with the transaction.
+        let result = db::transaction(async |tx| {
+            tx.schema()
+                .table(users, |t| {
+                    t.string("motto").nullable();
+                })
+                .await?;
+            Err::<(), _>(Error::InvalidQuery("roll back"))
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(schema::has_column(users, "motto").await?, kind == AnyKind::MySql);
+
+        // SQLite can't recreate a table other tables reference inside a transaction.
+        create_posts(posts, users).await?;
+        let change = db::transaction(async |_| {
+            schema::table(users, |t| {
+                t.text("bio").nullable().change();
+            })
+            .await
+        })
+        .await;
+        match kind {
+            AnyKind::Sqlite => assert!(matches!(change, Err(Error::Schema(_))), "{change:?}"),
+            _ => change?,
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn sqlite_rebuilds_keep_checks_generated_columns_and_triggers() {
+    use samavaya::driver::{AssertSqlSafe, raw_sql};
+
+    let (items, log) = ("sb_rebuild_items", "sb_rebuild_log");
+    each_target("rebuild", &[items, log], async |kind| {
+        if kind != AnyKind::Sqlite {
+            return Ok(());
+        }
+        let conn = db::default_connection()?;
+        raw_sql(AssertSqlSafe(format!(
+            "CREATE TABLE {log} (note TEXT); \
+             CREATE TABLE {items} (id INTEGER PRIMARY KEY, price INTEGER NOT NULL CHECK (price >= 0), \
+             qty INTEGER NOT NULL DEFAULT 1, total INTEGER GENERATED ALWAYS AS (price * qty) VIRTUAL, \
+             note TEXT COLLATE NOCASE, CONSTRAINT positive_qty CHECK (qty > 0)); \
+             CREATE TRIGGER {items}_logged AFTER INSERT ON {items} BEGIN INSERT INTO {log} VALUES ('added'); END"
+        )))
+        .execute(&conn)
+        .await?;
+        db::table(items).insert(values! { price: 5, qty: 2, note: "a" }).await?;
+
+        schema::table(items, |t| {
+            t.text("note").nullable().change();
+            t.string("label").default("none");
+        })
+        .await?;
+
+        let total: Option<i64> = db::table(items).value("total").await?;
+        assert_eq!(total, Some(10), "the generated column is kept");
+        assert!(
+            db::table(items).insert(values! { price: -1 }).await.is_err(),
+            "the column check is kept"
+        );
+        assert!(
+            db::table(items).insert(values! { price: 1, qty: 0 }).await.is_err(),
+            "the table check is kept"
+        );
+        db::table(items).insert(values! { price: 1 }).await?;
+        assert_eq!(db::table(log).count().await?, 2, "the trigger is kept");
+        let label: Option<String> = db::table(items).value("label").await?;
+        assert_eq!(label.as_deref(), Some("none"));
+        Ok(())
+    });
+}

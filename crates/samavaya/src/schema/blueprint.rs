@@ -1,0 +1,1000 @@
+//! The blueprint of a table: the columns, keys and indexes a create or alter declares.
+
+use crate::sql::ast::ddl::{
+    AlterCommand, AlterTable, ColumnDef, ColumnType, Constraint, CreateTable, DefaultValue, ForeignAction, ForeignKey,
+    ForeignRef, Key, SchemaStatement,
+};
+use crate::sql::ast::{Name, Table};
+
+/// The columns, keys and indexes of a table to create, or the changes to a table to alter: what
+/// the closure of [`schema::create`](super::create) and [`schema::table`](super::table) declares.
+///
+/// Column methods add a column and return its [`ColumnDefinition`], whose modifiers chain:
+///
+/// ```rust,no_run
+/// # async fn example() -> samavaya::Result<()> {
+/// use samavaya::schema;
+///
+/// schema::create("posts", |t| {
+///     t.id();
+///     t.foreign_id("user_id").constrained().cascade_on_delete();
+///     t.string("title");
+///     t.string("slug").length(100).unique();
+///     t.text("body").nullable();
+///     t.boolean("published").default(false);
+///     t.timestamps();
+///     t.index(["user_id", "published"]);
+/// })
+/// .await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Types
+///
+/// Each type decodes into the same Rust type on every backend:
+///
+/// | Method | Rust type | Postgres | MySQL, MariaDB | SQLite |
+/// |---|---|---|---|---|
+/// | [`tiny_integer`](Self::tiny_integer), [`small_integer`](Self::small_integer) | `i16` | `SMALLINT` | `TINYINT`, `SMALLINT` | `INTEGER` |
+/// | [`medium_integer`](Self::medium_integer), [`integer`](Self::integer) | `i32` | `INTEGER` | `MEDIUMINT`, `INT` | `INTEGER` |
+/// | [`big_integer`](Self::big_integer), [`id`](Self::id), [`foreign_id`](Self::foreign_id) | `i64` | `BIGINT` | `BIGINT` | `INTEGER` |
+/// | [`float`](Self::float) | `f32` | `REAL` | `FLOAT` | `REAL` |
+/// | [`double`](Self::double) | `f64` | `DOUBLE PRECISION` | `DOUBLE` | `REAL` |
+/// | [`decimal`](Self::decimal) | a decimal type | `NUMERIC(p, s)` | `DECIMAL(p, s)` | `NUMERIC(p, s)` |
+/// | [`boolean`](Self::boolean) | `bool` | `BOOLEAN` | `TINYINT(1)` | `BOOLEAN` |
+/// | [`string`](Self::string), [`char`](Self::char) | `String` | `VARCHAR(n)`, `CHAR(n)` | `VARCHAR(n)`, `CHAR(n)` | `VARCHAR(n)`, `CHAR(n)` |
+/// | [`text`](Self::text) and its sizes | `String` | `TEXT` | `TINYTEXT` .. `LONGTEXT` | `TEXT` |
+/// | [`enumeration`](Self::enumeration) | `String` | `VARCHAR(255)` with a check | `ENUM(..)` | `VARCHAR(255)` with a check |
+/// | [`binary`](Self::binary) | `Vec<u8>` | `BYTEA` | `BLOB` | `BLOB` |
+/// | [`date`](Self::date) | `NaiveDate`, `Date` | `DATE` | `DATE` | `TEXT` |
+/// | [`time`](Self::time) | `NaiveTime`, `Time` | `TIME(6)` | `TIME(6)` | `TEXT` |
+/// | [`date_time`](Self::date_time) | `NaiveDateTime`, `PrimitiveDateTime` | `TIMESTAMP(6)` | `DATETIME(6)` | `TEXT` |
+/// | [`timestamp`](Self::timestamp) | `DateTime<Utc>`, `OffsetDateTime` | `TIMESTAMP(6) WITH TIME ZONE` | `DATETIME(6)` | `TEXT` |
+/// | [`json`](Self::json) | `serde_json::Value`, `Json<T>` | `JSONB` | `JSON` | `TEXT` |
+/// | [`uuid`](Self::uuid) | `Uuid` | `UUID` | `BINARY(16)` | `BLOB` |
+/// | [`ulid`](Self::ulid) | `String` | `CHAR(26)` | `CHAR(26)` | `CHAR(26)` |
+///
+/// [`column`](Self::column) adds a column of a type spelled out, used as written.
+///
+/// # Altering
+///
+/// In [`schema::table`](super::table), new columns are added, and
+/// [`change`](ColumnDefinition::change) redefines an existing one: declare its type and every
+/// modifier it keeps. Changes apply in the order declared. SQLite changes columns, primary keys
+/// and foreign keys by recreating the table, keeping its rows, indexes and triggers.
+pub struct Blueprint {
+    table: Table,
+    columns: Vec<ColumnDefinition>,
+    indexes: Vec<IndexDefinition>,
+    foreign_keys: Vec<ForeignKeyDefinition>,
+    commands: Vec<Command>,
+}
+
+enum Command {
+    Column(usize),
+    Index(usize),
+    Foreign(usize),
+    Alter(AlterCommand),
+}
+
+/// Column names: one name, or an array or `Vec` of them.
+pub trait IntoColumns {
+    fn into_columns(self) -> Vec<Name>;
+}
+
+impl IntoColumns for &str {
+    fn into_columns(self) -> Vec<Name> {
+        vec![self.to_owned().into()]
+    }
+}
+
+impl IntoColumns for String {
+    fn into_columns(self) -> Vec<Name> {
+        vec![self.into()]
+    }
+}
+
+impl<S: Into<String>, const N: usize> IntoColumns for [S; N] {
+    fn into_columns(self) -> Vec<Name> {
+        self.into_iter().map(|c| Name::from(c.into())).collect()
+    }
+}
+
+impl<S: Into<String>> IntoColumns for Vec<S> {
+    fn into_columns(self) -> Vec<Name> {
+        self.into_iter().map(|c| Name::from(c.into())).collect()
+    }
+}
+
+impl<S: AsRef<str>> IntoColumns for &[S] {
+    fn into_columns(self) -> Vec<Name> {
+        self.iter().map(|c| Name::from(c.as_ref().to_owned())).collect()
+    }
+}
+
+/// An index or key to drop: its name (`"users_email_unique"`), or its columns (`["email"]`), from
+/// which its default name is derived.
+pub trait IntoKeyName {
+    #[doc(hidden)]
+    fn into_key_name(self) -> KeyName;
+}
+
+#[doc(hidden)]
+pub enum KeyName {
+    Name(Name),
+    Columns(Vec<Name>),
+}
+
+impl IntoKeyName for &str {
+    fn into_key_name(self) -> KeyName {
+        KeyName::Name(self.to_owned().into())
+    }
+}
+
+impl IntoKeyName for String {
+    fn into_key_name(self) -> KeyName {
+        KeyName::Name(self.into())
+    }
+}
+
+impl<S: Into<String>, const N: usize> IntoKeyName for [S; N] {
+    fn into_key_name(self) -> KeyName {
+        KeyName::Columns(self.into_columns())
+    }
+}
+
+impl<S: Into<String>> IntoKeyName for Vec<S> {
+    fn into_key_name(self) -> KeyName {
+        KeyName::Columns(self.into_columns())
+    }
+}
+
+/// The default name of a key or index: `{table}_{columns}_{kind}`.
+pub(crate) fn key_name(table: &str, columns: &[Name], kind: &str) -> Name {
+    let mut name = String::from(table);
+    for column in columns {
+        name.push('_');
+        name.push_str(column);
+    }
+    name.push('_');
+    name.push_str(kind);
+    name.to_lowercase().replace(['-', '.'], "_").into()
+}
+
+macro_rules! columns {
+    ($($(#[$doc:meta])* $method:ident => $ty:expr;)*) => {$(
+        $(#[$doc])*
+        pub fn $method(&mut self, name: &str) -> &mut ColumnDefinition {
+            self.add(name, $ty)
+        }
+    )*};
+}
+
+macro_rules! increments {
+    ($($(#[$doc:meta])* $method:ident => $ty:expr;)*) => {$(
+        $(#[$doc])*
+        pub fn $method(&mut self, name: &str) -> &mut ColumnDefinition {
+            let column = self.add(name, $ty);
+            column.def.auto_increment = true;
+            column
+        }
+    )*};
+}
+
+impl Blueprint {
+    pub(crate) fn new(table: Table) -> Self {
+        Self {
+            table,
+            columns: Vec::new(),
+            indexes: Vec::new(),
+            foreign_keys: Vec::new(),
+            commands: Vec::new(),
+        }
+    }
+
+    /// The name of the table.
+    pub fn table_name(&self) -> &str {
+        &self.table.name
+    }
+
+    fn add(&mut self, name: &str, ty: ColumnType) -> &mut ColumnDefinition {
+        self.commands.push(Command::Column(self.columns.len()));
+        self.columns.push(ColumnDefinition::new(name, ty));
+        self.columns.last_mut().expect("just added")
+    }
+
+    // Columns.
+
+    /// Adds an auto-incrementing `BIGINT` primary key named `id`.
+    pub fn id(&mut self) -> &mut ColumnDefinition {
+        self.big_increments("id")
+    }
+
+    increments! {
+        /// Adds an auto-incrementing `BIGINT` primary key.
+        big_increments => ColumnType::BigInteger;
+        /// Adds an auto-incrementing `INTEGER` primary key.
+        increments => ColumnType::Integer;
+        /// Adds an auto-incrementing `MEDIUMINT` primary key (`INTEGER` on Postgres).
+        medium_increments => ColumnType::MediumInteger;
+        /// Adds an auto-incrementing `SMALLINT` primary key.
+        small_increments => ColumnType::SmallInteger;
+        /// Adds an auto-incrementing `TINYINT` primary key (`SMALLINT` on Postgres).
+        tiny_increments => ColumnType::TinyInteger;
+    }
+
+    columns! {
+        /// Adds a `TINYINT` column (`SMALLINT` on Postgres), read as `i16`.
+        tiny_integer => ColumnType::TinyInteger;
+        /// Adds a `SMALLINT` column, read as `i16`.
+        small_integer => ColumnType::SmallInteger;
+        /// Adds a `MEDIUMINT` column (`INTEGER` on Postgres), read as `i32`.
+        medium_integer => ColumnType::MediumInteger;
+        /// Adds an `INTEGER` column, read as `i32`.
+        integer => ColumnType::Integer;
+        /// Adds a `BIGINT` column, read as `i64`.
+        big_integer => ColumnType::BigInteger;
+        /// Adds a single-precision float column, read as `f32`.
+        float => ColumnType::Float;
+        /// Adds a double-precision float column, read as `f64`.
+        double => ColumnType::Double;
+        /// Adds a boolean column, read as `bool`.
+        boolean => ColumnType::Boolean;
+        /// Adds a `VARCHAR(255)` column; [`length`](ColumnDefinition::length) changes the length.
+        string => ColumnType::String(255);
+        /// Adds a `CHAR(255)` column; [`length`](ColumnDefinition::length) changes the length.
+        char => ColumnType::Char(255);
+        /// Adds a `TINYTEXT` column (`TEXT` on Postgres and SQLite).
+        tiny_text => ColumnType::TinyText;
+        /// Adds a `TEXT` column.
+        text => ColumnType::Text;
+        /// Adds a `MEDIUMTEXT` column (`TEXT` on Postgres and SQLite).
+        medium_text => ColumnType::MediumText;
+        /// Adds a `LONGTEXT` column (`TEXT` on Postgres and SQLite).
+        long_text => ColumnType::LongText;
+        /// Adds a bytes column; a [`length`](ColumnDefinition::length) makes it `VARBINARY(n)` on
+        /// MySQL.
+        binary => ColumnType::Binary(None);
+        /// Adds a date column.
+        date => ColumnType::Date;
+        /// Adds a time-of-day column, with microseconds.
+        time => ColumnType::Time;
+        /// Adds a date and time column without a time zone, with microseconds.
+        date_time => ColumnType::DateTime;
+        /// Adds a timestamp column, with microseconds, read as `DateTime<Utc>`: `TIMESTAMP WITH
+        /// TIME ZONE` on Postgres, and UTC by convention elsewhere.
+        timestamp => ColumnType::Timestamp;
+        /// Adds a JSON column (`JSONB` on Postgres).
+        json => ColumnType::Json;
+        /// Adds a UUID column, read as `Uuid`.
+        uuid => ColumnType::Uuid;
+        /// Adds a `CHAR(26)` column for a ULID.
+        ulid => ColumnType::Char(26);
+    }
+
+    /// Adds a `DECIMAL(precision, scale)` column.
+    pub fn decimal(&mut self, name: &str, precision: u8, scale: u8) -> &mut ColumnDefinition {
+        self.add(name, ColumnType::Decimal { precision, scale })
+    }
+
+    /// Adds a text column limited to `values`: `ENUM` on MySQL, and `VARCHAR(255)` with a check
+    /// constraint elsewhere.
+    pub fn enumeration<S: Into<String>>(
+        &mut self,
+        name: &str,
+        values: impl IntoIterator<Item = S>,
+    ) -> &mut ColumnDefinition {
+        let values = values.into_iter().map(Into::into).collect();
+        self.add(name, ColumnType::Enum(values))
+    }
+
+    /// Adds a column of the type `ty`, used as written on every backend: `t.column("tags",
+    /// "TEXT[]")`.
+    pub fn column(&mut self, name: &str, ty: &str) -> &mut ColumnDefinition {
+        self.add(name, ColumnType::Raw(ty.to_owned()))
+    }
+
+    /// Adds a `BIGINT` column for a foreign key; [`constrained`](ColumnDefinition::constrained)
+    /// adds the key.
+    pub fn foreign_id(&mut self, name: &str) -> &mut ColumnDefinition {
+        self.big_integer(name)
+    }
+
+    /// Adds a UUID column for a foreign key.
+    pub fn foreign_uuid(&mut self, name: &str) -> &mut ColumnDefinition {
+        self.uuid(name)
+    }
+
+    /// Adds a ULID column for a foreign key.
+    pub fn foreign_ulid(&mut self, name: &str) -> &mut ColumnDefinition {
+        self.ulid(name)
+    }
+
+    /// Adds nullable `created_at` and `updated_at` timestamps.
+    pub fn timestamps(&mut self) {
+        self.timestamp("created_at").nullable();
+        self.timestamp("updated_at").nullable();
+    }
+
+    /// Adds a nullable `deleted_at` timestamp.
+    pub fn soft_deletes(&mut self) -> &mut ColumnDefinition {
+        self.timestamp("deleted_at").nullable()
+    }
+
+    /// Adds the columns of a polymorphic relation, `{name}_type` and `{name}_id`, and an index
+    /// on them.
+    pub fn morphs(&mut self, name: &str) {
+        self.morph_columns(name, false);
+    }
+
+    /// Adds nullable columns of a polymorphic relation, and an index on them.
+    pub fn nullable_morphs(&mut self, name: &str) {
+        self.morph_columns(name, true);
+    }
+
+    fn morph_columns(&mut self, name: &str, nullable: bool) {
+        let (ty, id) = (format!("{name}_type"), format!("{name}_id"));
+        self.string(&ty).def.nullable = nullable;
+        self.big_integer(&id).def.nullable = nullable;
+        self.index([ty, id]);
+    }
+
+    // Keys and indexes.
+
+    fn key(&mut self, columns: Vec<Name>, kind: IndexKind) -> &mut IndexDefinition {
+        self.commands.push(Command::Index(self.indexes.len()));
+        self.indexes.push(IndexDefinition {
+            kind,
+            columns,
+            name: None,
+        });
+        self.indexes.last_mut().expect("just added")
+    }
+
+    /// Adds the primary key: `t.primary(["post_id", "tag_id"])`.
+    pub fn primary(&mut self, columns: impl IntoColumns) -> &mut IndexDefinition {
+        self.key(columns.into_columns(), IndexKind::Primary)
+    }
+
+    /// Adds a unique index, named `{table}_{columns}_unique` unless [named](IndexDefinition::name).
+    pub fn unique(&mut self, columns: impl IntoColumns) -> &mut IndexDefinition {
+        self.key(columns.into_columns(), IndexKind::Unique)
+    }
+
+    /// Adds an index, named `{table}_{columns}_index` unless [named](IndexDefinition::name).
+    pub fn index(&mut self, columns: impl IntoColumns) -> &mut IndexDefinition {
+        self.key(columns.into_columns(), IndexKind::Index)
+    }
+
+    /// Adds a foreign key on `columns`, named `{table}_{columns}_foreign` unless
+    /// [named](ForeignKeyDefinition::name): `t.foreign("user_id").on("users")`.
+    pub fn foreign(&mut self, columns: impl IntoColumns) -> &mut ForeignKeyDefinition {
+        self.commands.push(Command::Foreign(self.foreign_keys.len()));
+        self.foreign_keys.push(ForeignKeyDefinition {
+            columns: columns.into_columns(),
+            ..ForeignKeyDefinition::default()
+        });
+        self.foreign_keys.last_mut().expect("just added")
+    }
+
+    // Changes.
+
+    fn alter(&mut self, command: AlterCommand) {
+        self.commands.push(Command::Alter(command));
+    }
+
+    fn name_of(&self, key: impl IntoKeyName, kind: &str) -> Name {
+        match key.into_key_name() {
+            KeyName::Name(name) => name,
+            KeyName::Columns(columns) => key_name(&self.table.name, &columns, kind),
+        }
+    }
+
+    /// Drops columns: `t.drop_column(["votes", "avatar"])`.
+    pub fn drop_column(&mut self, columns: impl IntoColumns) {
+        for column in columns.into_columns() {
+            self.alter(AlterCommand::DropColumn(column));
+        }
+    }
+
+    /// Renames a column.
+    pub fn rename_column(&mut self, from: &str, to: &str) {
+        self.alter(AlterCommand::RenameColumn {
+            from: from.to_owned().into(),
+            to: to.to_owned().into(),
+        });
+    }
+
+    /// Drops an index, given its name or its columns.
+    pub fn drop_index(&mut self, index: impl IntoKeyName) {
+        let name = self.name_of(index, "index");
+        self.alter(AlterCommand::DropIndex(name));
+    }
+
+    /// Drops a unique index, given its name or its columns.
+    pub fn drop_unique(&mut self, index: impl IntoKeyName) {
+        let name = self.name_of(index, "unique");
+        self.alter(AlterCommand::DropUnique(name));
+    }
+
+    /// Drops the primary key.
+    pub fn drop_primary(&mut self) {
+        self.alter(AlterCommand::DropPrimary(None));
+    }
+
+    /// Drops a foreign key, given its name or its columns.
+    pub fn drop_foreign(&mut self, key: impl IntoKeyName) {
+        let foreign = match key.into_key_name() {
+            KeyName::Name(name) => ForeignRef { name, columns: None },
+            KeyName::Columns(columns) => ForeignRef {
+                name: key_name(&self.table.name, &columns, "foreign"),
+                columns: Some(columns),
+            },
+        };
+        self.alter(AlterCommand::DropForeign(foreign));
+    }
+
+    /// Drops the foreign key on `column`, then the column.
+    pub fn drop_constrained_foreign_id(&mut self, column: &str) {
+        self.drop_foreign([column]);
+        self.drop_column(column);
+    }
+
+    /// Renames an index.
+    pub fn rename_index(&mut self, from: &str, to: &str) {
+        self.alter(AlterCommand::RenameIndex {
+            from: from.to_owned().into(),
+            to: to.to_owned().into(),
+        });
+    }
+
+    /// Drops `created_at` and `updated_at`.
+    pub fn drop_timestamps(&mut self) {
+        self.drop_column(["created_at", "updated_at"]);
+    }
+
+    /// Drops `deleted_at`.
+    pub fn drop_soft_deletes(&mut self) {
+        self.drop_column("deleted_at");
+    }
+
+    /// Drops the columns of a polymorphic relation and their index.
+    pub fn drop_morphs(&mut self, name: &str) {
+        let columns = [format!("{name}_type"), format!("{name}_id")];
+        self.drop_index(columns.clone());
+        self.drop_column(columns);
+    }
+
+    // Statements.
+
+    fn foreign_key(&self, foreign: &ForeignKeyDefinition) -> Result<ForeignKey, &'static str> {
+        let Some(table) = &foreign.table else {
+            return Err("a foreign key needs the table it references, from `on`");
+        };
+        Ok(ForeignKey {
+            name: foreign
+                .name
+                .clone()
+                .unwrap_or_else(|| key_name(&self.table.name, &foreign.columns, "foreign")),
+            columns: foreign.columns.clone(),
+            table: crate::query::parse_table(table),
+            references: foreign.references.clone().unwrap_or_else(|| vec!["id".into()]),
+            on_delete: foreign.on_delete,
+            on_update: foreign.on_update,
+        })
+    }
+
+    fn index_constraint(&self, index: &IndexDefinition) -> Constraint {
+        let kind = match index.kind {
+            IndexKind::Primary => "primary",
+            IndexKind::Unique => "unique",
+            IndexKind::Index => "index",
+        };
+        let key = Key {
+            name: index
+                .name
+                .clone()
+                .unwrap_or_else(|| key_name(&self.table.name, &index.columns, kind)),
+            columns: index.columns.clone(),
+            named: index.name.is_some(),
+        };
+        match index.kind {
+            IndexKind::Primary => Constraint::Primary(key),
+            IndexKind::Unique => Constraint::Unique(key),
+            IndexKind::Index => Constraint::Index(key),
+        }
+    }
+
+    /// The keys and indexes a column's modifiers add.
+    fn column_constraints(&self, column: &ColumnDefinition) -> Result<Vec<Constraint>, &'static str> {
+        let columns = vec![column.def.name.clone()];
+        let mut constraints = Vec::new();
+        if column.primary {
+            constraints.push(self.index_constraint(&IndexDefinition {
+                kind: IndexKind::Primary,
+                columns: columns.clone(),
+                name: None,
+            }));
+        }
+        if column.unique {
+            constraints.push(self.index_constraint(&IndexDefinition {
+                kind: IndexKind::Unique,
+                columns: columns.clone(),
+                name: None,
+            }));
+        }
+        if column.index {
+            constraints.push(self.index_constraint(&IndexDefinition {
+                kind: IndexKind::Index,
+                columns: columns.clone(),
+                name: None,
+            }));
+        }
+        match &column.foreign {
+            Some(foreign) => {
+                let mut foreign = foreign.clone();
+                foreign.columns = columns;
+                constraints.push(Constraint::Foreign(self.foreign_key(&foreign)?));
+            }
+            None if column.foreign_actions => {
+                return Err("a column's foreign key actions need `constrained` first");
+            }
+            None => {}
+        }
+        Ok(constraints)
+    }
+
+    /// The `CREATE TABLE` statement.
+    pub(crate) fn create(self) -> Result<SchemaStatement, &'static str> {
+        let mut columns = Vec::new();
+        let mut primary = Vec::new();
+        let mut constraints = Vec::new();
+        for command in &self.commands {
+            match command {
+                Command::Column(i) => {
+                    let column = &self.columns[*i];
+                    if column.change {
+                        return Err("a table being created has no columns to change");
+                    }
+                    columns.push(column.def.clone());
+                    for constraint in self.column_constraints(column)? {
+                        match constraint {
+                            // Primary key modifiers make one key, which may span columns.
+                            Constraint::Primary(key) => primary.extend(key.columns),
+                            constraint => constraints.push(constraint),
+                        }
+                    }
+                }
+                Command::Index(i) => constraints.push(self.index_constraint(&self.indexes[*i])),
+                Command::Foreign(i) => constraints.push(Constraint::Foreign(self.foreign_key(&self.foreign_keys[*i])?)),
+                Command::Alter(_) => return Err("a table being created has nothing to drop or rename"),
+            }
+        }
+        if !primary.is_empty() {
+            let key = Key {
+                name: key_name(&self.table.name, &primary, "primary"),
+                columns: primary,
+                named: false,
+            };
+            constraints.insert(0, Constraint::Primary(key));
+        }
+        Ok(SchemaStatement::Create(CreateTable {
+            table: self.table,
+            columns,
+            constraints,
+        }))
+    }
+
+    /// The `ALTER TABLE` statement.
+    pub(crate) fn alter_table(self) -> Result<SchemaStatement, &'static str> {
+        let mut commands = Vec::new();
+        for command in &self.commands {
+            match command {
+                Command::Column(i) => {
+                    let column = &self.columns[*i];
+                    commands.push(if column.change {
+                        AlterCommand::ChangeColumn(column.def.clone())
+                    } else {
+                        AlterCommand::AddColumn(column.def.clone())
+                    });
+                    commands.extend(self.column_constraints(column)?.into_iter().map(AlterCommand::Add));
+                }
+                Command::Index(i) => commands.push(AlterCommand::Add(self.index_constraint(&self.indexes[*i]))),
+                Command::Foreign(i) => {
+                    commands.push(AlterCommand::Add(Constraint::Foreign(
+                        self.foreign_key(&self.foreign_keys[*i])?,
+                    )));
+                }
+                Command::Alter(command) => commands.push(command.clone()),
+            }
+        }
+        Ok(SchemaStatement::Alter(AlterTable {
+            table: self.table,
+            commands,
+        }))
+    }
+}
+
+/// A column being added or changed. Its modifiers chain: `t.string("email").nullable().unique()`.
+pub struct ColumnDefinition {
+    def: ColumnDef,
+    change: bool,
+    primary: bool,
+    unique: bool,
+    index: bool,
+    foreign: Option<ForeignKeyDefinition>,
+    /// Whether foreign key actions were set, which need a key.
+    foreign_actions: bool,
+}
+
+impl ColumnDefinition {
+    fn new(name: &str, ty: ColumnType) -> Self {
+        Self {
+            def: ColumnDef {
+                name: name.to_owned().into(),
+                ty,
+                nullable: false,
+                default: None,
+                on_update_current: false,
+                auto_increment: false,
+                comment: None,
+            },
+            change: false,
+            primary: false,
+            unique: false,
+            index: false,
+            foreign: None,
+            foreign_actions: false,
+        }
+    }
+
+    /// Allows `NULL`. Columns are `NOT NULL` otherwise.
+    pub fn nullable(&mut self) -> &mut Self {
+        self.def.nullable = true;
+        self
+    }
+
+    /// Sets the column's default, written into the SQL: a number, `bool` or string.
+    pub fn default(&mut self, value: impl IntoDefault) -> &mut Self {
+        self.def.default = Some(value.into_default());
+        self
+    }
+
+    /// Sets the column's default to an SQL expression, used as written.
+    pub fn default_raw(&mut self, sql: &str) -> &mut Self {
+        self.def.default = Some(DefaultValue::Raw(sql.to_owned()));
+        self
+    }
+
+    /// Defaults the column to the current time.
+    pub fn use_current(&mut self) -> &mut Self {
+        self.def.default = Some(DefaultValue::CurrentTimestamp);
+        self
+    }
+
+    /// Sets the column to the current time whenever its row is updated. MySQL and MariaDB only.
+    pub fn use_current_on_update(&mut self) -> &mut Self {
+        self.def.on_update_current = true;
+        self
+    }
+
+    /// Sets the length of a string, char or binary column.
+    pub fn length(&mut self, length: u32) -> &mut Self {
+        match &mut self.def.ty {
+            ColumnType::String(n) | ColumnType::Char(n) => *n = length,
+            ColumnType::Binary(n) => *n = Some(length),
+            _ => {}
+        }
+        self
+    }
+
+    /// Sets the column's comment. SQLite has none, and ignores it.
+    pub fn comment(&mut self, comment: &str) -> &mut Self {
+        self.def.comment = Some(comment.to_owned());
+        self
+    }
+
+    /// Makes the column the primary key, or part of it.
+    pub fn primary(&mut self) -> &mut Self {
+        self.primary = true;
+        self
+    }
+
+    /// Adds a unique index on the column.
+    pub fn unique(&mut self) -> &mut Self {
+        self.unique = true;
+        self
+    }
+
+    /// Adds an index on the column.
+    pub fn index(&mut self) -> &mut Self {
+        self.index = true;
+        self
+    }
+
+    /// Redefines an existing column instead of adding it, in
+    /// [`schema::table`](super::table). Declare every modifier the column keeps: a modifier left
+    /// out is removed.
+    pub fn change(&mut self) -> &mut Self {
+        self.change = true;
+        self
+    }
+
+    /// Adds a foreign key on the column to the `id` of the table its name implies: `user_id`
+    /// references `users`, and `author_post_id` references `author_posts`.
+    pub fn constrained(&mut self) -> &mut Self {
+        let stem = self.def.name.strip_suffix("_id").unwrap_or(&self.def.name);
+        let table = plural(stem);
+        self.constrained_on(&table)
+    }
+
+    /// Adds a foreign key on the column to the `id` of `table`.
+    pub fn constrained_on(&mut self, table: &str) -> &mut Self {
+        let foreign = self.foreign.get_or_insert_with(ForeignKeyDefinition::default);
+        foreign.table = Some(table.to_owned());
+        self
+    }
+
+    /// Sets the column the foreign key references, instead of `id`.
+    pub fn references(&mut self, column: &str) -> &mut Self {
+        let foreign = self.foreign.get_or_insert_with(ForeignKeyDefinition::default);
+        foreign.references = Some(vec![column.to_owned().into()]);
+        self
+    }
+
+    fn foreign_action(&mut self, set: impl FnOnce(&mut ForeignKeyDefinition)) -> &mut Self {
+        match &mut self.foreign {
+            Some(foreign) => set(foreign),
+            None => self.foreign_actions = true,
+        }
+        self
+    }
+
+    /// Sets what the foreign key does when the referenced row is deleted.
+    pub fn on_delete(&mut self, action: ForeignAction) -> &mut Self {
+        self.foreign_action(|f| f.on_delete = Some(action))
+    }
+
+    /// Sets what the foreign key does when the referenced key changes.
+    pub fn on_update(&mut self, action: ForeignAction) -> &mut Self {
+        self.foreign_action(|f| f.on_update = Some(action))
+    }
+
+    /// Deletes the row when the row it references is deleted.
+    pub fn cascade_on_delete(&mut self) -> &mut Self {
+        self.on_delete(ForeignAction::Cascade)
+    }
+
+    /// Refuses to delete a row this one references.
+    pub fn restrict_on_delete(&mut self) -> &mut Self {
+        self.on_delete(ForeignAction::Restrict)
+    }
+
+    /// Sets the column to `NULL` when the row it references is deleted.
+    pub fn null_on_delete(&mut self) -> &mut Self {
+        self.on_delete(ForeignAction::SetNull)
+    }
+
+    /// Refuses to delete a row this one references, at the end of the statement.
+    pub fn no_action_on_delete(&mut self) -> &mut Self {
+        self.on_delete(ForeignAction::NoAction)
+    }
+
+    /// Updates the column when the key it references changes.
+    pub fn cascade_on_update(&mut self) -> &mut Self {
+        self.on_update(ForeignAction::Cascade)
+    }
+
+    /// Refuses to change a key this row references.
+    pub fn restrict_on_update(&mut self) -> &mut Self {
+        self.on_update(ForeignAction::Restrict)
+    }
+
+    /// Sets the column to `NULL` when the key it references changes.
+    pub fn null_on_update(&mut self) -> &mut Self {
+        self.on_update(ForeignAction::SetNull)
+    }
+}
+
+/// A value a column can default to: an integer, float, `bool` or string.
+pub trait IntoDefault {
+    #[doc(hidden)]
+    fn into_default(self) -> DefaultValue;
+}
+
+macro_rules! int_defaults {
+    ($($ty:ty),*) => {$(
+        impl IntoDefault for $ty {
+            fn into_default(self) -> DefaultValue {
+                DefaultValue::Int(self.into())
+            }
+        }
+    )*};
+}
+
+int_defaults!(i8, i16, i32, i64, u8, u16, u32);
+
+impl IntoDefault for f32 {
+    fn into_default(self) -> DefaultValue {
+        DefaultValue::Float(self.into())
+    }
+}
+
+impl IntoDefault for f64 {
+    fn into_default(self) -> DefaultValue {
+        DefaultValue::Float(self)
+    }
+}
+
+impl IntoDefault for bool {
+    fn into_default(self) -> DefaultValue {
+        DefaultValue::Bool(self)
+    }
+}
+
+impl IntoDefault for &str {
+    fn into_default(self) -> DefaultValue {
+        DefaultValue::Text(self.to_owned())
+    }
+}
+
+impl IntoDefault for String {
+    fn into_default(self) -> DefaultValue {
+        DefaultValue::Text(self)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum IndexKind {
+    Primary,
+    Unique,
+    Index,
+}
+
+/// A primary key, unique index or index being added.
+pub struct IndexDefinition {
+    kind: IndexKind,
+    columns: Vec<Name>,
+    name: Option<Name>,
+}
+
+impl IndexDefinition {
+    /// Names the index, instead of `{table}_{columns}_{kind}`. MySQL names every primary key
+    /// `PRIMARY`.
+    pub fn name(&mut self, name: &str) -> &mut Self {
+        self.name = Some(name.to_owned().into());
+        self
+    }
+}
+
+/// A foreign key being added: `t.foreign("author_id").references("id").on("users")`.
+#[derive(Clone, Default)]
+pub struct ForeignKeyDefinition {
+    columns: Vec<Name>,
+    table: Option<String>,
+    references: Option<Vec<Name>>,
+    name: Option<Name>,
+    on_delete: Option<ForeignAction>,
+    on_update: Option<ForeignAction>,
+}
+
+impl ForeignKeyDefinition {
+    /// Sets the columns the key references; `id` by default.
+    pub fn references(&mut self, columns: impl IntoColumns) -> &mut Self {
+        self.references = Some(columns.into_columns());
+        self
+    }
+
+    /// Sets the table the key references.
+    pub fn on(&mut self, table: &str) -> &mut Self {
+        self.table = Some(table.to_owned());
+        self
+    }
+
+    /// Names the key, instead of `{table}_{columns}_foreign`.
+    pub fn name(&mut self, name: &str) -> &mut Self {
+        self.name = Some(name.to_owned().into());
+        self
+    }
+
+    /// Sets what the key does when the referenced row is deleted.
+    pub fn on_delete(&mut self, action: ForeignAction) -> &mut Self {
+        self.on_delete = Some(action);
+        self
+    }
+
+    /// Sets what the key does when the referenced key changes.
+    pub fn on_update(&mut self, action: ForeignAction) -> &mut Self {
+        self.on_update = Some(action);
+        self
+    }
+
+    /// Deletes the row when the row it references is deleted.
+    pub fn cascade_on_delete(&mut self) -> &mut Self {
+        self.on_delete(ForeignAction::Cascade)
+    }
+
+    /// Refuses to delete a row this one references.
+    pub fn restrict_on_delete(&mut self) -> &mut Self {
+        self.on_delete(ForeignAction::Restrict)
+    }
+
+    /// Sets the columns to `NULL` when the row they reference is deleted.
+    pub fn null_on_delete(&mut self) -> &mut Self {
+        self.on_delete(ForeignAction::SetNull)
+    }
+
+    /// Refuses to delete a row this one references, at the end of the statement.
+    pub fn no_action_on_delete(&mut self) -> &mut Self {
+        self.on_delete(ForeignAction::NoAction)
+    }
+
+    /// Updates the columns when the key they reference changes.
+    pub fn cascade_on_update(&mut self) -> &mut Self {
+        self.on_update(ForeignAction::Cascade)
+    }
+
+    /// Refuses to change a key this row references.
+    pub fn restrict_on_update(&mut self) -> &mut Self {
+        self.on_update(ForeignAction::Restrict)
+    }
+
+    /// Sets the columns to `NULL` when the key they reference changes.
+    pub fn null_on_update(&mut self) -> &mut Self {
+        self.on_update(ForeignAction::SetNull)
+    }
+}
+
+/// The English plural of the last word of a snake_case name, for
+/// [`constrained`](ColumnDefinition::constrained). Kept in step with `samavaya-macros`' `plural`,
+/// which names model tables.
+pub(crate) fn plural(name: &str) -> String {
+    let (head, word) = match name.rfind('_') {
+        Some(at) => name.split_at(at + 1),
+        None => ("", name),
+    };
+    const IRREGULAR: &[(&str, &str)] = &[
+        ("person", "people"),
+        ("child", "children"),
+        ("man", "men"),
+        ("woman", "women"),
+        ("mouse", "mice"),
+        ("goose", "geese"),
+        ("tooth", "teeth"),
+        ("foot", "feet"),
+        ("ox", "oxen"),
+        ("datum", "data"),
+        ("medium", "media"),
+        ("index", "indices"),
+        ("status", "statuses"),
+    ];
+    const UNCOUNTABLE: &[&str] = &[
+        "equipment",
+        "information",
+        "money",
+        "series",
+        "species",
+        "news",
+        "sheep",
+        "fish",
+        "deer",
+        "metadata",
+        "feedback",
+    ];
+
+    let plural = if let Some((_, plural)) = IRREGULAR.iter().find(|(singular, _)| *singular == word) {
+        (*plural).to_owned()
+    } else if UNCOUNTABLE.contains(&word) {
+        word.to_owned()
+    } else if let Some(stem) = word.strip_suffix('y')
+        && !stem.ends_with(['a', 'e', 'i', 'o', 'u'])
+    {
+        format!("{stem}ies")
+    } else if word.ends_with(['s', 'x', 'z']) || word.ends_with("ch") || word.ends_with("sh") {
+        format!("{word}es")
+    } else {
+        format!("{word}s")
+    };
+    format!("{head}{plural}")
+}

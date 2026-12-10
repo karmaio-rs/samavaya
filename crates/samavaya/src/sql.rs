@@ -19,6 +19,8 @@ use crate::backend::Dialect;
 
 pub(crate) mod ast;
 mod compile;
+#[cfg(feature = "schema")]
+pub(crate) mod ddl;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
@@ -26,6 +28,11 @@ mod tests;
 
 #[allow(unused_imports, reason = "the query front ends that use it are built in later steps")]
 pub(crate) use compile::compile;
+#[cfg(all(
+    feature = "schema",
+    any(feature = "postgres", feature = "mysql", feature = "_sqlite")
+))]
+pub(crate) use compile::push_ident;
 
 /// A value bound to a query, encoded by the driver when the query runs.
 pub trait Bind<DB: Database> {

@@ -17,6 +17,12 @@ pub mod model;
 pub mod pagination;
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 mod query;
+#[cfg(all(
+    feature = "schema",
+    any(feature = "postgres", feature = "mysql", feature = "_sqlite")
+))]
+#[cfg_attr(docsrs, doc(cfg(feature = "schema")))]
+pub mod schema;
 mod sql;
 
 pub use backend::{Backend, Dialect, FullText, Returning};

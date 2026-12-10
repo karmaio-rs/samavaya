@@ -204,6 +204,11 @@ impl<DB: Backend> On<DB> {
 
     /// Runs `f` on a connection of the target.
     pub(crate) async fn run<R>(&self, f: impl AsyncFnOnce(&mut DB::Connection) -> Result<R>) -> Result<R> {
+        self.run_in(async |conn, _| f(conn).await).await
+    }
+
+    /// Runs `f` on a connection of the target, telling it whether a transaction is open there.
+    pub(crate) async fn run_in<R>(&self, f: impl AsyncFnOnce(&mut DB::Connection, bool) -> Result<R>) -> Result<R> {
         match self.resolve()? {
             Resolved::Shared(shared, depth) => {
                 let mut conn = shared.lock().await?;
@@ -211,11 +216,11 @@ impl<DB: Backend> On<DB> {
                     return Err(Error::TransactionFinished);
                 }
                 let conn = DB::connection(&mut conn).ok_or_else(|| wrong_backend::<DB>(shared.name()))?;
-                f(conn).await
+                f(conn, true).await
             }
             Resolved::Pool(pool) => {
                 let mut conn = DB::acquire(&pool).await?;
-                f(&mut conn).await
+                f(&mut conn, false).await
             }
         }
     }

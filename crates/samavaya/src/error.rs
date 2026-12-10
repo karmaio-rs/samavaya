@@ -96,6 +96,13 @@ pub enum Error {
     #[error("the transaction committed, but an after-commit callback failed: {0}")]
     AfterCommit(#[source] Box<Error>),
 
+    /// A schema change can't be made as asked, such as dropping a foreign key the table
+    /// doesn't have.
+    #[cfg(feature = "schema")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "schema")))]
+    #[error("can't change the schema: {0}")]
+    Schema(String),
+
     /// An application error carried through samavaya.
     #[error(transparent)]
     Other(BoxDynError),

@@ -10,8 +10,11 @@ use std::borrow::Cow;
 /// An identifier, unquoted: a table, column or alias name.
 pub type Name = Cow<'static, str>;
 
+#[cfg(feature = "schema")]
+pub mod ddl;
+
 /// A table, optionally qualified by a schema and given an alias.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
     pub schema: Option<Name>,
     pub name: Name,

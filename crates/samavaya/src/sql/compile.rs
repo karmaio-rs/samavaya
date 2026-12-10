@@ -64,29 +64,12 @@ impl<DB: Sealed> Compiler<'_, DB> {
     // Names and literals.
 
     fn ident(&mut self, name: &str) {
-        let quote = if self.mysql() { '`' } else { '"' };
-        self.sql.push(quote);
-        for c in name.chars() {
-            if c == quote {
-                self.sql.push(quote);
-            }
-            self.sql.push(c);
-        }
-        self.sql.push(quote);
+        push_ident(&mut self.sql, name, self.dialect);
     }
 
     /// A string literal. Only for text the compiler builds, such as JSON paths.
     fn literal(&mut self, text: &str) {
-        self.sql.push('\'');
-        for c in text.chars() {
-            match c {
-                '\'' => self.sql.push_str("''"),
-                // MySQL treats backslashes in literals as escapes.
-                '\\' if self.mysql() => self.sql.push_str("\\\\"),
-                c => self.sql.push(c),
-            }
-        }
-        self.sql.push('\'');
+        push_literal(&mut self.sql, text, self.dialect);
     }
 
     fn table(&mut self, table: &Table) {
@@ -1212,6 +1195,33 @@ pub(super) fn like_pattern_for_tests(text: &str, kind: LikeKind) -> String {
         text: text.to_owned(),
         kind,
     })
+}
+
+/// Writes `name` as a quoted identifier.
+pub(crate) fn push_ident(sql: &mut String, name: &str, dialect: Dialect) {
+    let quote = if dialect.is_mysql_family() { '`' } else { '"' };
+    sql.push(quote);
+    for c in name.chars() {
+        if c == quote {
+            sql.push(quote);
+        }
+        sql.push(c);
+    }
+    sql.push(quote);
+}
+
+/// Writes `text` as a string literal.
+pub(crate) fn push_literal(sql: &mut String, text: &str, dialect: Dialect) {
+    sql.push('\'');
+    for c in text.chars() {
+        match c {
+            '\'' => sql.push_str("''"),
+            // MySQL treats backslashes in literals as escapes.
+            '\\' if dialect.is_mysql_family() => sql.push_str("\\\\"),
+            c => sql.push(c),
+        }
+    }
+    sql.push('\'');
 }
 
 /// Translates a `LIKE` pattern (with `\` escapes) into SQLite's `GLOB` syntax.
