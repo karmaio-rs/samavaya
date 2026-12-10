@@ -68,8 +68,13 @@ impl Shared {
         &self.name
     }
 
+    /// Whether the level `depth` is still open.
+    pub(crate) fn is_open(&self, depth: usize) -> bool {
+        self.state.borrow().depth >= depth
+    }
+
     /// Locks the connection for one query, after rolling back levels dropped while open.
-    async fn lock(&self) -> Result<MutexGuard<'_, AnyPoolConnection>, samavaya_db::Error> {
+    pub(crate) async fn lock(&self) -> Result<MutexGuard<'_, AnyPoolConnection>, samavaya_db::Error> {
         if self.state.borrow().streaming {
             return Err(busy());
         }
@@ -80,7 +85,9 @@ impl Shared {
     }
 
     /// Locks the connection for a query stream, which holds it until the stream is dropped.
-    async fn lock_for_stream(&self) -> Result<(MutexGuard<'_, AnyPoolConnection>, Streaming<'_>), samavaya_db::Error> {
+    pub(crate) async fn lock_for_stream(
+        &self,
+    ) -> Result<(MutexGuard<'_, AnyPoolConnection>, Streaming<'_>), samavaya_db::Error> {
         let conn = self.lock().await?;
         self.state.borrow_mut().streaming = true;
         Ok((conn, Streaming(self)))
@@ -140,7 +147,7 @@ impl Shared {
             parent: PhantomData,
         };
 
-        match Manager::begin(&mut conn, None).await {
+        match Box::pin(Manager::begin(&mut conn, None)).await {
             Ok(()) => Ok(tx),
             Err(error) => {
                 // The driver restores its depth before failing: there is nothing to roll back.
@@ -179,7 +186,7 @@ impl Drop for Shared {
 }
 
 /// Marks a transaction's connection as held by a query stream, until dropped.
-struct Streaming<'a>(&'a Shared);
+pub(crate) struct Streaming<'a>(&'a Shared);
 
 impl Drop for Streaming<'_> {
     fn drop(&mut self) {
@@ -226,8 +233,8 @@ impl Target {
         E: 'q + Execute<'q, Any>,
     {
         match self {
-            Self::Transaction(shared) => shared.lock().await?.execute(query).await,
-            Self::Pool(entry) => entry.pool.execute(query).await,
+            Self::Transaction(shared) => Box::pin(shared.lock().await?.execute(query)).await,
+            Self::Pool(entry) => Box::pin(entry.pool.execute(query)).await,
         }
     }
 
@@ -236,8 +243,8 @@ impl Target {
         E: 'q + Execute<'q, Any>,
     {
         match self {
-            Self::Transaction(shared) => shared.lock().await?.fetch_all(query).await,
-            Self::Pool(entry) => entry.pool.fetch_all(query).await,
+            Self::Transaction(shared) => Box::pin(shared.lock().await?.fetch_all(query)).await,
+            Self::Pool(entry) => Box::pin(entry.pool.fetch_all(query)).await,
         }
     }
 
@@ -246,8 +253,8 @@ impl Target {
         E: 'q + Execute<'q, Any>,
     {
         match self {
-            Self::Transaction(shared) => shared.lock().await?.fetch_optional(query).await,
-            Self::Pool(entry) => entry.pool.fetch_optional(query).await,
+            Self::Transaction(shared) => Box::pin(shared.lock().await?.fetch_optional(query)).await,
+            Self::Pool(entry) => Box::pin(entry.pool.fetch_optional(query)).await,
         }
     }
 
@@ -257,8 +264,8 @@ impl Target {
         parameters: &[AnyTypeInfo],
     ) -> Result<AnyStatement, samavaya_db::Error> {
         match self {
-            Self::Transaction(shared) => shared.lock().await?.prepare_with(sql, parameters).await,
-            Self::Pool(entry) => entry.pool.prepare_with(sql, parameters).await,
+            Self::Transaction(shared) => Box::pin(shared.lock().await?.prepare_with(sql, parameters)).await,
+            Self::Pool(entry) => Box::pin(entry.pool.prepare_with(sql, parameters)).await,
         }
     }
 }
@@ -284,11 +291,15 @@ impl Transaction<'_> {
     pub(crate) async fn begin_root(entry: &Entry) -> Result<Transaction<'static>> {
         let shared = Rc::new(Shared {
             name: entry.name.clone(),
-            conn: Mutex::new(entry.pool.acquire().await?),
+            conn: Mutex::new(Box::pin(entry.pool.acquire()).await?),
             state: RefCell::default(),
         });
 
         shared.begin_level().await
+    }
+
+    pub(crate) fn shared(&self) -> &Rc<Shared> {
+        &self.shared
     }
 
     /// The name of the connection the transaction runs on.
@@ -360,7 +371,7 @@ impl Transaction<'_> {
                 Ordering::Equal => {}
             }
 
-            Manager::commit(&mut conn).await?;
+            Box::pin(Manager::commit(&mut conn)).await?;
             self.open = false;
 
             let mut state = shared.state.borrow_mut();
@@ -388,7 +399,7 @@ impl Transaction<'_> {
                     return Err(Error::SavepointOpen);
                 }
 
-                Manager::commit(&mut conn).await?;
+                Box::pin(Manager::commit(&mut conn)).await?;
                 shared.state.borrow_mut().depth = 0;
             }
 
@@ -441,7 +452,7 @@ impl Transaction<'_> {
             }
         }
 
-        Manager::rollback(&mut conn).await?;
+        Box::pin(Manager::rollback(&mut conn)).await?;
         self.open = false;
         shared.state.borrow_mut().depth -= 1;
         Ok(())

@@ -1,0 +1,185 @@
+//! Where a query runs: the default connection, a named one, a transaction, or a pool.
+
+use std::fmt;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use samavaya_db::any::{Any, AnyPool};
+
+use crate::backend::Backend;
+use crate::db::transaction::Shared;
+use crate::db::{self, Connection, Transaction, registry, scope};
+use crate::error::{Error, Result};
+
+/// Where a query runs, for [`Builder::on`](super::Builder::on): a [`Connection`], a
+/// [`Transaction`], or a pool.
+pub struct Target<DB: Backend = Any>(pub(crate) On<DB>);
+
+pub(crate) enum On<DB: Backend> {
+    /// The default connection of the scope, or of the registry.
+    Default,
+    Named(Arc<str>),
+    Connection(Connection),
+    /// A transaction level, which must still be open when the query runs.
+    Transaction {
+        shared: Rc<Shared>,
+        depth: usize,
+    },
+    AnyPool(AnyPool),
+    Pool(DB::Pool),
+}
+
+impl<DB: Backend> Clone for On<DB> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Default => Self::Default,
+            Self::Named(name) => Self::Named(name.clone()),
+            Self::Connection(conn) => Self::Connection(conn.clone()),
+            Self::Transaction { shared, depth } => Self::Transaction {
+                shared: shared.clone(),
+                depth: *depth,
+            },
+            Self::AnyPool(pool) => Self::AnyPool(pool.clone()),
+            Self::Pool(pool) => Self::Pool(pool.clone()),
+        }
+    }
+}
+
+impl<DB: Backend> fmt::Debug for On<DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Default => f.write_str("Default"),
+            Self::Named(name) => f.debug_tuple("Named").field(name).finish(),
+            Self::Connection(conn) => f.debug_tuple("Connection").field(&conn.name()).finish(),
+            Self::Transaction { shared, depth } => f
+                .debug_struct("Transaction")
+                .field("connection", &shared.name())
+                .field("depth", depth)
+                .finish(),
+            Self::AnyPool(pool) => f.debug_tuple("Pool").field(pool).finish(),
+            Self::Pool(pool) => f.debug_tuple("Pool").field(pool).finish(),
+        }
+    }
+}
+
+impl On<Any> {
+    pub(crate) fn narrow<DB: Backend>(self) -> On<DB> {
+        match self {
+            Self::Default => On::Default,
+            Self::Named(name) => On::Named(name),
+            Self::Connection(conn) => On::Connection(conn),
+            Self::Transaction { shared, depth } => On::Transaction { shared, depth },
+            Self::AnyPool(pool) | Self::Pool(pool) => On::AnyPool(pool),
+        }
+    }
+}
+
+impl<DB: Backend> From<&Connection> for Target<DB> {
+    fn from(conn: &Connection) -> Self {
+        Self(On::Connection(conn.clone()))
+    }
+}
+
+impl<DB: Backend> From<&Transaction<'_>> for Target<DB> {
+    fn from(tx: &Transaction<'_>) -> Self {
+        Self(On::Transaction {
+            shared: tx.shared().clone(),
+            depth: tx.depth(),
+        })
+    }
+}
+
+impl<DB: Backend> From<&mut Transaction<'_>> for Target<DB> {
+    fn from(tx: &mut Transaction<'_>) -> Self {
+        Self::from(&*tx)
+    }
+}
+
+impl<DB: Backend> From<&AnyPool> for Target<DB> {
+    fn from(pool: &AnyPool) -> Self {
+        Self(On::AnyPool(pool.clone()))
+    }
+}
+
+macro_rules! pool_targets {
+    ($($feature:literal $db:ty),*) => {$(
+        #[cfg(feature = $feature)]
+        impl From<&samavaya_db::Pool<$db>> for Target<$db> {
+            fn from(pool: &samavaya_db::Pool<$db>) -> Self {
+                Self(On::Pool(pool.clone()))
+            }
+        }
+
+        #[cfg(feature = $feature)]
+        impl From<&samavaya_db::Pool<$db>> for Target<Any> {
+            fn from(pool: &samavaya_db::Pool<$db>) -> Self {
+                Self(On::AnyPool(pool.clone().into()))
+            }
+        }
+    )*};
+}
+
+pool_targets!(
+    "postgres" samavaya_db::postgres::Postgres,
+    "mysql" samavaya_db::mysql::MySql,
+    "_sqlite" samavaya_db::sqlite::Sqlite
+);
+
+/// A resolved target.
+pub(crate) enum Resolved<DB: Backend> {
+    /// A transaction's connection; the level, if the query was given the transaction itself.
+    Shared(Rc<Shared>, Option<usize>),
+    Pool(DB::Pool),
+}
+
+fn wrong_backend<DB: Backend>(connection: &str) -> Error {
+    Error::WrongBackend {
+        connection: connection.to_owned(),
+        expected: <DB as samavaya_db::Database>::NAME,
+    }
+}
+
+impl<DB: Backend> On<DB> {
+    /// Finds where the query runs now: a transaction the scope has open on its connection, or
+    /// the connection's pool.
+    pub(crate) fn resolve(&self) -> Result<Resolved<DB>> {
+        let entry = match self {
+            Self::Default => db::default_entry()?,
+            Self::Named(name) => registry::lookup(name)?,
+            Self::Connection(conn) => conn.entry().clone(),
+            Self::Transaction { shared, depth } => return Ok(Resolved::Shared(shared.clone(), Some(*depth))),
+            Self::AnyPool(pool) => {
+                return DB::pool(pool)
+                    .map(Resolved::Pool)
+                    .ok_or_else(|| wrong_backend::<DB>("(pool)"));
+            }
+            Self::Pool(pool) => return Ok(Resolved::Pool(pool.clone())),
+        };
+
+        if let Some(shared) = scope::transaction_for(&entry.name) {
+            return Ok(Resolved::Shared(shared, None));
+        }
+
+        DB::pool(&entry.pool)
+            .map(Resolved::Pool)
+            .ok_or_else(|| wrong_backend::<DB>(&entry.name))
+    }
+
+    /// Runs `f` on a connection of the target.
+    pub(crate) async fn run<R>(&self, f: impl AsyncFnOnce(&mut DB::Connection) -> Result<R>) -> Result<R> {
+        match self.resolve()? {
+            Resolved::Shared(shared, depth) => {
+                let mut conn = shared.lock().await?;
+                if depth.is_some_and(|depth| !shared.is_open(depth)) {
+                    return Err(Error::TransactionFinished);
+                }
+                let conn = DB::connection(&mut conn).ok_or_else(|| wrong_backend::<DB>(shared.name()))?;
+                f(conn).await
+            }
+            Resolved::Pool(pool) => {
+                let mut conn = DB::acquire(&pool).await?;
+                f(&mut conn).await
+            }
+        }
+    }
+}

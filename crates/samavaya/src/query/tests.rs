@@ -1,0 +1,125 @@
+//! The SQL builder queries compile to, per dialect. They need no database server.
+
+#![cfg(all(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+
+use crate::backend::Dialect;
+use crate::db::{self, Builder, col, exists, raw, sub};
+
+fn sql<M>(query: &Builder<M>, dialect: Dialect) -> String {
+    query.to_sql(dialect).unwrap_or_else(|e| panic!("{dialect}: {e}"))
+}
+
+/// Checks the SQL for Postgres, MySQL (and MariaDB) and SQLite.
+fn check<M>(query: Builder<M>, postgres: &str, mysql: &str, sqlite: &str) {
+    assert_eq!(sql(&query, Dialect::Postgres), postgres, "Postgres");
+    assert_eq!(sql(&query, Dialect::MySql), mysql, "MySQL");
+    assert_eq!(sql(&query, Dialect::MariaDb), mysql, "MariaDB");
+    assert_eq!(sql(&query, Dialect::Sqlite), sqlite, "SQLite");
+}
+
+#[test]
+fn names_parse_tables_columns_aliases_and_json_paths() {
+    check(
+        db::table("app.users as u")
+            .select(["u.id", "name as author", "u.*"])
+            .filter(col("options->theme").eq("dark")),
+        r#"SELECT "u"."id", "name" AS "author", "u".* FROM "app"."users" AS "u" WHERE ("options" ->> 'theme') = $1"#,
+        "SELECT `u`.`id`, `name` AS `author`, `u`.* FROM `app`.`users` AS `u` WHERE JSON_UNQUOTE(JSON_EXTRACT(`options`, '$.\"theme\"')) = ?",
+        r#"SELECT "u"."id", "name" AS "author", "u".* FROM "app"."users" AS "u" WHERE json_extract("options", '$."theme"') = ?"#,
+    );
+}
+
+#[test]
+fn conditions_combine_with_operators() {
+    check(
+        db::table("users").filter((col("votes").gt(100) | col("name").starts_with("T")) & !col("banned").eq(true)),
+        r#"SELECT * FROM "users" WHERE ("votes" > $1 OR "name" ILIKE $2) AND NOT ("banned" = $3)"#,
+        "SELECT * FROM `users` WHERE (`votes` > ? OR `name` LIKE ?) AND NOT (`banned` = ?)",
+        r#"SELECT * FROM "users" WHERE ("votes" > ? OR "name" LIKE ? ESCAPE '\') AND NOT ("banned" = ?)"#,
+    );
+}
+
+#[test]
+fn joins_grouping_ordering_and_limits() {
+    check(
+        db::table("users")
+            .select((col("users.name"), col("posts.id").count().alias("posts")))
+            .left_join("posts", col("posts.user_id").eq(col("users.id")))
+            .group_by(["users.name"])
+            .having(col("posts.id").count().ge(2))
+            .order_by(col("posts").desc())
+            .order_by("users.name")
+            .limit(10)
+            .offset(20),
+        r#"SELECT "users"."name", COUNT("posts"."id") AS "posts" FROM "users" LEFT JOIN "posts" ON "posts"."user_id" = "users"."id" GROUP BY "users"."name" HAVING COUNT("posts"."id") >= $1 ORDER BY "posts" DESC, "users"."name" LIMIT 10 OFFSET 20"#,
+        "SELECT `users`.`name`, COUNT(`posts`.`id`) AS `posts` FROM `users` LEFT JOIN `posts` ON `posts`.`user_id` = `users`.`id` GROUP BY `users`.`name` HAVING COUNT(`posts`.`id`) >= ? ORDER BY `posts` DESC, `users`.`name` LIMIT 10 OFFSET 20",
+        r#"SELECT "users"."name", COUNT("posts"."id") AS "posts" FROM "users" LEFT JOIN "posts" ON "posts"."user_id" = "users"."id" GROUP BY "users"."name" HAVING COUNT("posts"."id") >= ? ORDER BY "posts" DESC, "users"."name" LIMIT 10 OFFSET 20"#,
+    );
+}
+
+#[test]
+fn subqueries_in_lists_exists_and_sources() {
+    let active = db::table("logins")
+        .select(["user_id"])
+        .filter(col("at").gt(raw("CURRENT_DATE")));
+    check(
+        db::table(sub(db::table("users").filter(col("votes").gt(1)), "u"))
+            .filter(col("u.id").is_in(active))
+            .filter(exists(db::table("posts").filter(col("posts.user_id").eq(col("u.id"))))),
+        r#"SELECT * FROM (SELECT * FROM "users" WHERE "votes" > $1) AS "u" WHERE "u"."id" IN (SELECT "user_id" FROM "logins" WHERE "at" > CURRENT_DATE) AND EXISTS (SELECT * FROM "posts" WHERE "posts"."user_id" = "u"."id")"#,
+        "SELECT * FROM (SELECT * FROM `users` WHERE `votes` > ?) AS `u` WHERE `u`.`id` IN (SELECT `user_id` FROM `logins` WHERE `at` > CURRENT_DATE) AND EXISTS (SELECT * FROM `posts` WHERE `posts`.`user_id` = `u`.`id`)",
+        r#"SELECT * FROM (SELECT * FROM "users" WHERE "votes" > ?) AS "u" WHERE "u"."id" IN (SELECT "user_id" FROM "logins" WHERE "at" > CURRENT_DATE) AND EXISTS (SELECT * FROM "posts" WHERE "posts"."user_id" = "u"."id")"#,
+    );
+}
+
+#[test]
+fn unions_are_read_as_a_derived_table() {
+    let names = |table: &str| db::table(table).select(["name"]);
+    let all = db::union([names("users"), names("admins"), names("guests")])
+        .order_by("name")
+        .limit(5);
+    check(
+        all,
+        r#"SELECT * FROM ((SELECT "name" FROM "users") UNION (SELECT "name" FROM "admins") UNION (SELECT "name" FROM "guests")) AS "union" ORDER BY "name" LIMIT 5"#,
+        "SELECT * FROM ((SELECT `name` FROM `users`) UNION (SELECT `name` FROM `admins`) UNION (SELECT `name` FROM `guests`)) AS `union` ORDER BY `name` LIMIT 5",
+        r#"SELECT * FROM (SELECT "name" FROM "users" UNION SELECT "name" FROM "admins" UNION SELECT "name" FROM "guests") AS "union" ORDER BY "name" LIMIT 5"#,
+    );
+}
+
+#[test]
+fn when_and_when_some_apply_clauses_conditionally() {
+    let query = |search: Option<&str>, only_active: bool| {
+        db::table("users")
+            .when(only_active, |q| q.filter(col("active").eq(true)))
+            .when_some(search, |q, text| q.filter(col("name").contains(text)))
+    };
+    assert_eq!(sql(&query(None, false), Dialect::Postgres), r#"SELECT * FROM "users""#);
+    assert_eq!(
+        sql(&query(Some("a_b"), true), Dialect::Postgres),
+        r#"SELECT * FROM "users" WHERE "active" = $1 AND "name" ILIKE $2"#
+    );
+}
+
+#[test]
+fn row_locks_and_their_waits() {
+    check(
+        db::table("jobs").limit(1).lock_for_update().skip_locked(),
+        r#"SELECT * FROM "jobs" LIMIT 1 FOR UPDATE SKIP LOCKED"#,
+        "SELECT * FROM `jobs` LIMIT 1 FOR UPDATE SKIP LOCKED",
+        r#"SELECT * FROM "jobs" LIMIT 1"#,
+    );
+}
+
+#[test]
+fn narrowed_queries_compile_for_their_backend() {
+    use samavaya_db::postgres::Postgres;
+
+    let query = db::table("events")
+        .filter(col("year").eq(2026))
+        .narrow::<Postgres>()
+        .filter(col("tags").eq(vec!["rust".to_owned()]));
+    assert_eq!(
+        query.to_sql(Dialect::Postgres).unwrap(),
+        r#"SELECT * FROM "events" WHERE "year" = $1 AND "tags" = $2"#
+    );
+}

@@ -41,14 +41,22 @@
 //! it does not inherit it: pass the transaction to the task explicitly instead.
 
 mod connection;
-mod registry;
-mod scope;
-mod stream;
-mod transaction;
+pub(crate) mod registry;
+pub(crate) mod scope;
+pub(crate) mod stream;
+pub(crate) mod transaction;
 
 pub use connection::Connection;
 pub use registry::{register, set_default, unregister};
 pub use transaction::Transaction;
+
+pub use crate::query::{
+    Builder, Condition, Expr, IntoColumn, IntoExpr, IntoList, IntoOrder, IntoRows, IntoSelection, IntoSelections,
+    IntoSource, Number, Order, Selection, Source, Target, Values, all, any, coalesce, col, exists, not_exists, now,
+    raw, sub, table, union, union_all, val,
+};
+#[doc(inline)]
+pub use crate::values;
 
 use crate::error::Result;
 
@@ -71,11 +79,15 @@ pub fn connection(name: &str) -> Result<Connection> {
 /// registered, or [`Error::UnknownConnection`](crate::Error::UnknownConnection) if
 /// [`using_connection`] named a connection that isn't registered.
 pub fn default_connection() -> Result<Connection> {
+    default_entry().map(Connection::new)
+}
+
+/// The default connection's registry entry.
+pub(crate) fn default_entry() -> Result<std::rc::Rc<registry::Entry>> {
     match scope::default_name() {
         Some(name) => registry::lookup(&name),
         None => registry::default_entry(),
     }
-    .map(Connection::new)
 }
 
 /// Runs `f` in a transaction on the default connection, which commits when `f` returns `Ok` and

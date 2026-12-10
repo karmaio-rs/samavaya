@@ -28,7 +28,7 @@ mod tests;
 pub(crate) use compile::compile;
 
 /// A value bound to a query, encoded by the driver when the query runs.
-pub(crate) trait Bind<DB: Database> {
+pub trait Bind<DB: Database> {
     fn bind(&self, arguments: &mut DB::Arguments) -> Result<(), BoxDynError>;
 }
 
@@ -43,7 +43,7 @@ where
 }
 
 /// A bound value in the tree: shared, so cloning a query clones no values.
-pub(crate) struct Value<DB: Database>(Rc<dyn Bind<DB>>);
+pub struct Value<DB: Database>(Rc<dyn Bind<DB>>);
 
 impl<DB: Database> Value<DB> {
     pub(crate) fn new<T: Bind<DB> + 'static>(value: T) -> Self {

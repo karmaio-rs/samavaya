@@ -7,9 +7,9 @@ use samavaya_db::Arguments;
 use crate::backend::Dialect;
 use crate::backend::sealed::Sealed;
 use crate::sql::ast::{
-    Aggregate, Arithmetic, Assignment, ColumnRef, Compare, Condition, ConflictAction, Delete, Distinct, Expr, Function,
-    InList, Insert, InsertSource, JoinKind, JsonKey, LikeKind, LikePattern, Lock, LockMode, LockWait, Name, Order,
-    Query, Raw, RawPart, Select, Selection, Source, Statement, Table, Union, Update,
+    Aggregate, Arithmetic, Assignment, Cast, ColumnRef, Compare, Condition, ConflictAction, Delete, Distinct, Expr,
+    Function, InList, Insert, InsertSource, JoinKind, JsonKey, LikeKind, LikePattern, Lock, LockMode, LockWait, Name,
+    Order, Query, Raw, RawPart, Select, Selection, Source, Statement, Table, Union, Update,
 };
 use crate::sql::{CompileError, Value};
 
@@ -33,6 +33,7 @@ pub(crate) fn compile<DB: Sealed>(
         Statement::Insert(insert) => c.insert(insert)?,
         Statement::Update(update) => c.update(update)?,
         Statement::Delete(delete) => c.delete(delete)?,
+        Statement::Truncate(table) => c.truncate(table),
     }
     Ok(c.sql)
 }
@@ -219,6 +220,24 @@ impl<DB: Sealed> Compiler<'_, DB> {
                     self.sql.push(')');
                 }
             },
+            Expr::Cast(expr, cast) => {
+                self.push("CAST(");
+                self.expr(expr)?;
+                self.push(match (self.dialect, cast) {
+                    (Dialect::Postgres, Cast::SmallInt) => " AS SMALLINT)",
+                    (Dialect::Postgres, Cast::Integer) => " AS INTEGER)",
+                    (Dialect::Postgres, Cast::BigInt) => " AS BIGINT)",
+                    (Dialect::Postgres, Cast::Real) => " AS REAL)",
+                    (Dialect::Postgres, Cast::Double) => " AS DOUBLE PRECISION)",
+                    // MySQL casts integers only to a 64-bit `SIGNED`, which its driver decodes
+                    // into any integer type that fits.
+                    (Dialect::MySql | Dialect::MariaDb, Cast::SmallInt | Cast::Integer | Cast::BigInt) => " AS SIGNED)",
+                    (Dialect::MySql | Dialect::MariaDb, Cast::Real) => " AS FLOAT)",
+                    (Dialect::MySql | Dialect::MariaDb, Cast::Double) => " AS DOUBLE)",
+                    (Dialect::Sqlite, Cast::SmallInt | Cast::Integer | Cast::BigInt) => " AS INTEGER)",
+                    (Dialect::Sqlite, Cast::Real | Cast::Double) => " AS REAL)",
+                });
+            }
             Expr::Raw(raw) => self.raw(raw)?,
         }
         Ok(())
@@ -960,6 +979,16 @@ impl<DB: Sealed> Compiler<'_, DB> {
         self.assignments(&update.set)?;
         self.filter(" WHERE ", &update.filter)?;
         self.returning(&update.returning, true)
+    }
+
+    /// `TRUNCATE` on Postgres and MySQL; SQLite has none, so a `DELETE` of every row.
+    fn truncate(&mut self, table: &Table) {
+        self.push(if self.dialect == Dialect::Sqlite {
+            "DELETE FROM "
+        } else {
+            "TRUNCATE TABLE "
+        });
+        self.table(table);
     }
 
     fn delete(&mut self, delete: &Delete<Value<DB>>) -> Result {

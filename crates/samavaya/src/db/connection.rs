@@ -29,6 +29,10 @@ impl Connection {
         Self { entry }
     }
 
+    pub(crate) fn entry(&self) -> &Rc<Entry> {
+        &self.entry
+    }
+
     /// The name the connection is registered as.
     pub fn name(&self) -> &str {
         &self.entry.name

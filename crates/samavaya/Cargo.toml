@@ -54,7 +54,7 @@ karmaio = { workspace = true, features = ["sync"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-karmaio = { workspace = true }
+karmaio = { workspace = true, features = ["stream"] }
 serde_json = { workspace = true }
 
 [lints]

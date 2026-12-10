@@ -874,3 +874,49 @@ fn deletes_with_conditions() {
         r#"DELETE FROM "users" WHERE "users"."votes" < ?"#,
     );
 }
+
+#[test]
+fn casts_per_dialect() {
+    let select = |cast| {
+        let mut s = Select::from(Source::Table(Table::new("t")));
+        s.columns = vec![Selection {
+            expr: Expr::Cast(
+                Box::new(Expr::Aggregate(
+                    Aggregate::Sum,
+                    Box::new(Expr::Column(ColumnRef::new(None, "n"))),
+                )),
+                cast,
+            ),
+            alias: None,
+        }];
+        Statement::Query(Query::Select(Box::new(s)))
+    };
+    check(
+        &select(Cast::BigInt),
+        r#"SELECT CAST(SUM("n") AS BIGINT) FROM "t""#,
+        "SELECT CAST(SUM(`n`) AS SIGNED) FROM `t`",
+        r#"SELECT CAST(SUM("n") AS INTEGER) FROM "t""#,
+    );
+    check(
+        &select(Cast::Double),
+        r#"SELECT CAST(SUM("n") AS DOUBLE PRECISION) FROM "t""#,
+        "SELECT CAST(SUM(`n`) AS DOUBLE) FROM `t`",
+        r#"SELECT CAST(SUM("n") AS REAL) FROM "t""#,
+    );
+    check(
+        &select(Cast::Real),
+        r#"SELECT CAST(SUM("n") AS REAL) FROM "t""#,
+        "SELECT CAST(SUM(`n`) AS FLOAT) FROM `t`",
+        r#"SELECT CAST(SUM("n") AS REAL) FROM "t""#,
+    );
+}
+
+#[test]
+fn truncate_is_a_delete_on_sqlite() {
+    check(
+        &Statement::Truncate(Table::new("users")),
+        r#"TRUNCATE TABLE "users""#,
+        "TRUNCATE TABLE `users`",
+        r#"DELETE FROM "users""#,
+    );
+}

@@ -18,20 +18,20 @@ use samavaya_db::Error;
 ///
 /// Built with [`try_stream!`](crate::db::stream::try_stream). The stream ends when the future returns, and
 /// yields the future's error as its last item.
-pub(crate) struct TryAsyncStream<'a, T> {
+pub(crate) struct TryAsyncStream<'a, T, E = Error> {
     slot: Rc<Cell<Option<T>>>,
-    future: Option<Generator<'a>>,
+    future: Option<Generator<'a, E>>,
 }
 
 /// The future that drives a [`TryAsyncStream`].
-type Generator<'a> = Pin<Box<dyn Future<Output = Result<(), Error>> + 'a>>;
+type Generator<'a, E> = Pin<Box<dyn Future<Output = Result<(), E>> + 'a>>;
 
-impl<'a, T: 'a> TryAsyncStream<'a, T> {
+impl<'a, T: 'a, E> TryAsyncStream<'a, T, E> {
     /// Creates a stream from the future `f` returns.
     pub(crate) fn new<F, Fut>(f: F) -> Self
     where
         F: FnOnce(Yielder<T>) -> Fut,
-        Fut: Future<Output = Result<(), Error>> + 'a,
+        Fut: Future<Output = Result<(), E>> + 'a,
     {
         let slot = Rc::new(Cell::new(None));
         let future = f(Yielder { slot: slot.clone() });
@@ -43,8 +43,8 @@ impl<'a, T: 'a> TryAsyncStream<'a, T> {
     }
 }
 
-impl<T> Stream for TryAsyncStream<'_, T> {
-    type Item = Result<T, Error>;
+impl<T, E> Stream for TryAsyncStream<'_, T, E> {
+    type Item = Result<T, E>;
 
     /// Runs the future until it yields a value or returns.
     ///

@@ -2,6 +2,9 @@
 
 use samavaya_db::error::BoxDynError;
 
+use crate::backend::Dialect;
+use crate::sql::CompileError;
+
 /// A specialized `Result` type for samavaya.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -25,6 +28,36 @@ pub enum Error {
     #[error("no default database connection is registered")]
     NoDefaultConnection,
 
+    /// A query narrowed to one backend ran on a connection to another.
+    #[error("the connection `{connection}` is not to {expected}")]
+    WrongBackend {
+        /// The connection's name.
+        connection: String,
+        /// The backend the query was narrowed to.
+        expected: &'static str,
+    },
+
+    /// The query uses something the connection's SQL dialect lacks.
+    #[error("{dialect} does not support {what}")]
+    Unsupported {
+        /// What is missing.
+        what: &'static str,
+        /// The connection's dialect.
+        dialect: Dialect,
+    },
+
+    /// The query can't be built, such as an update of a query with joins.
+    #[error("invalid query: {0}")]
+    InvalidQuery(&'static str),
+
+    /// A query expected one row and found several.
+    #[error("the query returned more than one row")]
+    MultipleRows,
+
+    /// A query ran on a transaction or savepoint that was already committed or rolled back.
+    #[error("the transaction was already committed or rolled back")]
+    TransactionFinished,
+
     /// A transaction or savepoint was committed while a savepoint begun inside it was still open.
     #[error("a savepoint begun inside this transaction is still open")]
     SavepointOpen,
@@ -43,6 +76,16 @@ pub enum Error {
     /// An application error carried through samavaya.
     #[error(transparent)]
     Other(BoxDynError),
+}
+
+impl From<CompileError> for Error {
+    fn from(error: CompileError) -> Self {
+        match error {
+            CompileError::Unsupported { what, dialect } => Self::Unsupported { what, dialect },
+            CompileError::Invalid(why) => Self::InvalidQuery(why),
+            CompileError::Encode(error) => Self::Database(samavaya_db::Error::Encode(error)),
+        }
+    }
 }
 
 impl Error {

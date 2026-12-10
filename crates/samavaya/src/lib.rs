@@ -9,6 +9,8 @@ mod backend;
 #[cfg_attr(docsrs, doc(cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))))]
 pub mod db;
 mod error;
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+mod query;
 mod sql;
 
 pub use backend::{Backend, Dialect};
