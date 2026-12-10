@@ -2,7 +2,7 @@
 
 The ORM and query builder for the [karmaio](https://github.com/karmaio-rs/karmaio) runtime, and the official ORM of the kavi web framework.
 
-> **Status:** pre-alpha, under construction. The driver layer, [`samavaya-db`](../samavaya-db), works, and this crate re-exports it as `samavaya::driver`. So far this crate adds named connections, scoped transactions, a query builder (`db::table`), raw SQL with captured values (`db::query!`), `#[derive(FromRow)]`, and typed columns for tables without a model (`#[derive(Table)]`); models are next.
+> **Status:** pre-alpha, under construction. The driver layer, [`samavaya-db`](../samavaya-db), works, and this crate re-exports it as `samavaya::driver`. So far this crate adds named connections, scoped transactions, a query builder (`db::table`), raw SQL with captured values (`db::query!`), `#[derive(FromRow)]`, typed columns for tables without a model (`#[derive(Table)]`), and models (`#[model]`, `create!`, `update!`, hooks and events); relations are next.
 
 Its API is expressive, typed Rust: typed columns, values and projections over one SQL compiler for PostgreSQL, MySQL/MariaDB and SQLite.
 

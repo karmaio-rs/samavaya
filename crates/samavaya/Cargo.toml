@@ -44,7 +44,7 @@ json = ["samavaya-db/json"]
 mac_address = ["samavaya-db/mac_address"]
 rust_decimal = ["samavaya-db/rust_decimal"]
 time = ["samavaya-db/time"]
-uuid = ["samavaya-db/uuid"]
+uuid = ["samavaya-db/uuid", "dep:uuid"]
 
 [dependencies]
 # Released in lockstep: always the exact same version (decision 0005).
@@ -53,6 +53,8 @@ samavaya-macros = { path = "../samavaya-macros", version = "=0.1.0" }
 
 karmaio = { workspace = true, features = ["sync"] }
 thiserror = { workspace = true }
+# Version 7 keys for models with a `Uuid` key.
+uuid = { workspace = true, features = ["v7"], optional = true }
 
 [dev-dependencies]
 karmaio = { workspace = true, features = ["stream"] }

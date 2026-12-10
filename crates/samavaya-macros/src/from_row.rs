@@ -81,6 +81,10 @@ pub(crate) struct FieldAttrs {
     pub(crate) skip: bool,
     json: bool,
     pub(crate) try_from: Option<Type>,
+    /// `#[model]` only: the key.
+    pub(crate) key: bool,
+    /// `#[model]` only: the column has a database default.
+    pub(crate) db_default: bool,
 }
 
 fn samavaya_attrs(attrs: &[Attribute]) -> impl Iterator<Item = &Attribute> {
@@ -130,9 +134,14 @@ impl FieldAttrs {
                     parsed.json = true;
                 } else if meta.path.is_ident("try_from") {
                     parsed.try_from = Some(meta.value()?.parse::<LitStr>()?.parse()?);
+                } else if meta.path.is_ident("key") {
+                    parsed.key = true;
+                } else if meta.path.is_ident("db_default") {
+                    parsed.db_default = true;
                 } else {
                     return Err(meta.error(
-                        "expected `rename = \"..\"`, `default`, `flatten`, `skip`, `json` or `try_from = \"..\"`",
+                        "expected `rename = \"..\"`, `default`, `flatten`, `skip`, `json`, `try_from = \"..\"`, \
+                         or on a `#[model]`, `key` or `db_default`",
                     ));
                 }
                 Ok(())
@@ -154,7 +163,7 @@ impl FieldAttrs {
 }
 
 /// The `T` of an `Option<T>`.
-fn option_inner(ty: &Type) -> Option<&Type> {
+pub(crate) fn option_inner(ty: &Type) -> Option<&Type> {
     let Type::Path(path) = ty else { return None };
     let segment = path.path.segments.last()?;
     if segment.ident != "Option" {

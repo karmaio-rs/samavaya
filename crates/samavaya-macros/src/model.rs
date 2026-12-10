@@ -1,0 +1,597 @@
+//! `#[model]`: a plain struct as a model (decision 0010).
+
+use proc_macro2::{Span, TokenStream};
+use quote::{format_ident, quote};
+use syn::parse::{Parse, ParseStream};
+use syn::spanned::Spanned;
+use syn::{Data, DeriveInput, Fields, Ident, LitStr, Path, Token, Type, parse_quote};
+
+use crate::from_row::{self, ContainerAttrs, FieldAttrs, column_name, option_inner};
+use crate::table::snake_case;
+
+/// `#[model(table = "..", connection = "..", db = Postgres, hooks, crate = "..")]`.
+#[derive(Default)]
+pub(crate) struct Args {
+    table: Option<String>,
+    connection: Option<String>,
+    db: Option<Path>,
+    hooks: bool,
+    krate: Option<Path>,
+}
+
+impl Parse for Args {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let mut args = Self::default();
+        while !input.is_empty() {
+            let name: Ident = input.parse()?;
+            match name.to_string().as_str() {
+                "hooks" => args.hooks = true,
+                "table" => {
+                    input.parse::<Token![=]>()?;
+                    args.table = Some(input.parse::<LitStr>()?.value());
+                }
+                "connection" => {
+                    input.parse::<Token![=]>()?;
+                    args.connection = Some(input.parse::<LitStr>()?.value());
+                }
+                "db" => {
+                    input.parse::<Token![=]>()?;
+                    args.db = Some(input.parse()?);
+                }
+                "crate" => {
+                    input.parse::<Token![=]>()?;
+                    args.krate = Some(input.parse::<LitStr>()?.parse()?);
+                }
+                _ => {
+                    return Err(syn::Error::new(
+                        name.span(),
+                        "expected `table = \"..\"`, `connection = \"..\"`, `db = Backend`, `hooks` or `crate = \"..\"`",
+                    ));
+                }
+            }
+            if !input.is_empty() {
+                input.parse::<Token![,]>()?;
+            }
+        }
+        Ok(args)
+    }
+}
+
+/// The English plural of the last word of a snake_case name: `blog_post` is `blog_posts`,
+/// `category` is `categories`, `person` is `people`.
+pub(crate) fn plural(name: &str) -> String {
+    let (head, word) = match name.rfind('_') {
+        Some(at) => name.split_at(at + 1),
+        None => ("", name),
+    };
+    const IRREGULAR: &[(&str, &str)] = &[
+        ("person", "people"),
+        ("child", "children"),
+        ("man", "men"),
+        ("woman", "women"),
+        ("mouse", "mice"),
+        ("goose", "geese"),
+        ("tooth", "teeth"),
+        ("foot", "feet"),
+        ("ox", "oxen"),
+        ("datum", "data"),
+        ("medium", "media"),
+        ("index", "indices"),
+        ("status", "statuses"),
+    ];
+    const UNCOUNTABLE: &[&str] = &[
+        "equipment",
+        "information",
+        "money",
+        "series",
+        "species",
+        "news",
+        "sheep",
+        "fish",
+        "deer",
+        "metadata",
+        "feedback",
+    ];
+
+    let plural = if let Some((_, plural)) = IRREGULAR.iter().find(|(singular, _)| *singular == word) {
+        (*plural).to_owned()
+    } else if UNCOUNTABLE.contains(&word) {
+        word.to_owned()
+    } else if let Some(stem) = word.strip_suffix('y')
+        && !stem.ends_with(['a', 'e', 'i', 'o', 'u'])
+    {
+        format!("{stem}ies")
+    } else if word.ends_with(['s', 'x', 'z']) || word.ends_with("ch") || word.ends_with("sh") {
+        format!("{word}es")
+    } else {
+        format!("{word}s")
+    };
+    format!("{head}{plural}")
+}
+
+/// Names `#[model]` generates, which fields can't use.
+const RESERVED: &[&str] = &[
+    "query",
+    "all",
+    "find",
+    "find_or_fail",
+    "find_many",
+    "first_where",
+    "destroy",
+    "create",
+    "update",
+    "delete",
+    "delete_quietly",
+    "fresh",
+    "refresh",
+    "increment",
+    "decrement",
+    "key",
+];
+
+fn is_integer(ty: &Type) -> bool {
+    matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|s| {
+        matches!(
+            s.ident.to_string().as_str(),
+            "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "isize" | "usize"
+        )
+    }))
+}
+
+fn is_uuid(ty: &Type) -> bool {
+    matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == "Uuid"))
+}
+
+/// Removes `#[samavaya(..)]` attributes, which only the macro reads.
+fn strip(attrs: &mut Vec<syn::Attribute>) {
+    attrs.retain(|attr| !attr.path().is_ident("samavaya"));
+}
+
+pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream> {
+    let Data::Struct(data) = &input.data else {
+        return Err(syn::Error::new(input.span(), "`#[model]` applies to structs"));
+    };
+    let Fields::Named(fields) = &data.fields else {
+        return Err(syn::Error::new(
+            input.span(),
+            "a model needs named fields, one per column",
+        ));
+    };
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new(input.generics.span(), "a model can't be generic"));
+    }
+
+    let container = ContainerAttrs::parse(&input.attrs)?;
+    let krate = args
+        .krate
+        .clone()
+        .or(container.krate.clone())
+        .unwrap_or_else(|| parse_quote!(::samavaya));
+    let name = &input.ident;
+    let vis = &input.vis;
+    let table = args
+        .table
+        .clone()
+        .unwrap_or_else(|| plural(&snake_case(&name.to_string())));
+    let db: Type = match &args.db {
+        Some(db) => parse_quote!(#db),
+        None => parse_quote!(#krate::driver::any::Any),
+    };
+    let connection = match &args.connection {
+        Some(connection) => quote!(::core::option::Option::Some(#connection)),
+        None => quote!(::core::option::Option::None),
+    };
+
+    struct Column {
+        ident: Ident,
+        ty: Type,
+        column: String,
+        required: bool,
+    }
+    let mut columns = Vec::new();
+    let mut key: Option<(Ident, Type, String)> = None;
+    let mut created_at = None;
+    let mut updated_at = None;
+    let mut generated_key = quote!();
+
+    for field in &fields.named {
+        let ident = field.ident.clone().expect("named fields have names");
+        let attrs = FieldAttrs::parse(&field.attrs).map_err(|e| syn::Error::new(field.span(), e.to_string()))?;
+        if attrs.skip || attrs.flatten || attrs.try_from.is_some() {
+            return Err(syn::Error::new(
+                field.span(),
+                "model fields take `key`, `db_default` and `rename`: `skip`, `flatten` and `try_from` are for \
+                 `FromRow`, and a JSON column is a `Json<T>` field",
+            ));
+        }
+        let field_name = ident.to_string();
+        let field_name = field_name.strip_prefix("r#").unwrap_or(&field_name).to_owned();
+        if RESERVED.contains(&field_name.as_str()) {
+            return Err(syn::Error::new(
+                ident.span(),
+                format!(
+                    "`#[model]` generates a `{field_name}` method, so a field can't be named `{field_name}`: \
+                     name the field something else and add `#[samavaya(rename = \"{field_name}\")]`"
+                ),
+            ));
+        }
+        let column = column_name(&ident, &attrs, &container);
+        let ty = field.ty.clone();
+
+        let is_key = attrs.key || (field_name == "id" && key.is_none());
+        if attrs.key && key.as_ref().is_some_and(|(k, _, _)| *k != "id") {
+            return Err(syn::Error::new(field.span(), "a model has one key"));
+        }
+        let managed = field_name == "created_at" || field_name == "updated_at";
+        let generated = is_key && (is_integer(&ty) || is_uuid(&ty));
+        if is_key {
+            key = Some((ident.clone(), ty.clone(), column.clone()));
+            if is_uuid(&ty) {
+                generated_key = quote! {
+                    if !draft.contains(#column) {
+                        draft.insert(#column, #krate::model::__private::draft_value::<#db, _>(
+                            #krate::model::__private::new_uuid(),
+                        ));
+                    }
+                };
+            } else {
+                generated_key = quote!();
+            }
+        }
+        if field_name == "created_at" {
+            created_at = Some((ty.clone(), column.clone()));
+        }
+        if field_name == "updated_at" {
+            updated_at = Some((ty.clone(), column.clone()));
+        }
+        let required = option_inner(&ty).is_none() && !attrs.db_default && !generated && !managed;
+        columns.push(Column {
+            ident,
+            ty,
+            column,
+            required,
+        });
+    }
+    let Some((key_ident, key_ty, key_column)) = key else {
+        return Err(syn::Error::new(
+            input.ident.span(),
+            "a model needs a key: an `id` field, or a field with `#[samavaya(key)]`",
+        ));
+    };
+
+    // The struct, with the derives `#[model]` promises and without the macro's attributes.
+    let mut item = input.clone();
+    if let Data::Struct(data) = &mut item.data {
+        for field in data.fields.iter_mut() {
+            strip(&mut field.attrs);
+        }
+    }
+    strip(&mut item.attrs);
+
+    let from_row = from_row::expand(&input)?;
+
+    let columns_struct = format_ident!("__{}Columns", name);
+    let column_fields = columns.iter().map(|c| {
+        let (ident, ty) = (&c.ident, &c.ty);
+        quote!(pub #ident: #krate::db::Column<#name, #ty>)
+    });
+    let column_values = columns.iter().map(|c| {
+        let ident = &c.ident;
+        quote!(#ident: #name::#ident)
+    });
+    let column_consts = columns.iter().map(|c| {
+        let (ident, ty, column) = (&c.ident, &c.ty, &c.column);
+        let doc = format!("The `{column}` column.");
+        quote! {
+            #[doc = #doc]
+            #vis const #ident: #krate::db::Column<#name, #ty> = #krate::db::Column::new(#table, #column);
+        }
+    });
+
+    let required: Vec<&Column> = columns.iter().filter(|c| c.required).collect();
+    let required_pairs = required.iter().map(|c| {
+        let field = c.ident.to_string();
+        let column = &c.column;
+        quote!((#field, #column))
+    });
+    // A `creating` hook may set required columns, so a model with hooks checks at run time.
+    let compile_time = if args.hooks { &[][..] } else { &required[..] };
+    let required_checks = compile_time.iter().map(|c| {
+        let field = c.ident.to_string();
+        let message = format!("can't create a `{name}` without `{field}`");
+        quote! {
+            if !#krate::model::__private::has(given, #field) {
+                panic!(#message);
+            }
+        }
+    });
+
+    let field_arms = columns.iter().map(|c| {
+        let (ident, column) = (&c.ident, &c.column);
+        quote!(#column => ::core::option::Option::Some(&self.#ident as &dyn ::core::any::Any))
+    });
+    let field_mut_arms = columns.iter().map(|c| {
+        let (ident, column) = (&c.ident, &c.column);
+        quote!(#column => ::core::option::Option::Some(&mut self.#ident as &mut dyn ::core::any::Any))
+    });
+    let expr_arms = columns.iter().map(|c| {
+        let (ident, column) = (&c.ident, &c.column);
+        quote! {
+            #column => ::core::option::Option::Some(
+                #krate::db::IntoExpr::<#db>::into_expr(::core::clone::Clone::clone(&self.#ident)),
+            )
+        }
+    });
+    let changed = columns.iter().map(|c| {
+        let (ident, column) = (&c.ident, &c.column);
+        quote! {
+            if self.#ident != before.#ident {
+                changed.push(#column);
+            }
+        }
+    });
+
+    let stamp = |stamp: &Option<(Type, String)>| match stamp {
+        Some((ty, column)) => quote! {
+            if !draft.contains(#column) {
+                draft.insert(#column, #krate::model::__private::draft_value::<#db, _>(
+                    <#ty as #krate::model::Timestamp>::now(),
+                ));
+            }
+        },
+        None => quote!(),
+    };
+    let same_type = matches!((&created_at, &updated_at), (Some((a, _)), Some((b, _))) if quote!(#a).to_string() == quote!(#b).to_string());
+    let (stamp_created, stamp_updated) = if same_type {
+        // One instant for both.
+        let (ty, created) = created_at.as_ref().expect("checked above");
+        let updated = &updated_at.as_ref().expect("checked above").1;
+        (
+            quote! {
+                let now = <#ty as #krate::model::Timestamp>::now();
+                if !draft.contains(#created) {
+                    draft.insert(#created, #krate::model::__private::draft_value::<#db, _>(::core::clone::Clone::clone(&now)));
+                }
+                if !draft.contains(#updated) {
+                    draft.insert(#updated, #krate::model::__private::draft_value::<#db, _>(now));
+                }
+            },
+            quote!(),
+        )
+    } else {
+        (stamp(&created_at), stamp(&updated_at))
+    };
+    let (touch, touch_value) = match &updated_at {
+        Some((ty, column)) => {
+            let ident = Ident::new("updated_at", Span::call_site());
+            (
+                quote!(self.#ident = <#ty as #krate::model::Timestamp>::now();),
+                quote! {
+                    ::core::option::Option::Some((
+                        #column,
+                        #krate::db::IntoExpr::<#db>::into_expr(<#ty as #krate::model::Timestamp>::now()),
+                    ))
+                },
+            )
+        }
+        None => (quote!(), quote!(::core::option::Option::None)),
+    };
+
+    let hooks = if args.hooks {
+        quote!()
+    } else {
+        quote! {
+            impl #krate::model::Hooks for #name {}
+        }
+    };
+    let name_str = name.to_string();
+    let query_doc = format!("A query on `{table}`, which returns `{name}`s.");
+
+    Ok(quote! {
+        #[derive(::core::clone::Clone, ::core::fmt::Debug, ::core::cmp::PartialEq)]
+        #item
+
+        #from_row
+
+        impl #krate::db::Record for #name {}
+
+        #[doc(hidden)]
+        #[allow(non_camel_case_types, reason = "named after the model")]
+        #vis struct #columns_struct {
+            #(#column_fields,)*
+        }
+
+        #[allow(non_upper_case_globals, reason = "columns are named after their fields")]
+        impl #name {
+            #(#column_consts)*
+
+            #[doc = #query_doc]
+            #vis fn query() -> #krate::db::Builder<Self, #db> {
+                #krate::model::query::<Self>()
+            }
+
+            /// Every row.
+            #vis async fn all() -> #krate::Result<::std::vec::Vec<Self>> {
+                #krate::model::all::<Self>().await
+            }
+
+            /// The model with this key, if any.
+            #vis async fn find(key: impl #krate::db::Operand<#key_ty, #db>) -> #krate::Result<::core::option::Option<Self>> {
+                #krate::model::find::<Self>(key).await
+            }
+
+            /// The model with this key, or `Error::ModelNotFound`.
+            #vis async fn find_or_fail(key: #key_ty) -> #krate::Result<Self> {
+                #krate::model::find_or_fail::<Self>(key).await
+            }
+
+            /// The models with these keys, in key order.
+            #vis async fn find_many(keys: impl #krate::db::OperandList<#key_ty, #db>) -> #krate::Result<::std::vec::Vec<Self>> {
+                #krate::model::find_many::<Self>(keys).await
+            }
+
+            /// The first model matching `condition`, if any.
+            #vis async fn first_where(condition: impl #krate::db::IntoCondition<#db>) -> #krate::Result<::core::option::Option<Self>> {
+                #krate::model::query::<Self>().filter(condition).first().await
+            }
+
+            /// Deletes the models with these keys, running their hooks and events, and returns how
+            /// many were deleted.
+            #vis async fn destroy(keys: impl #krate::db::OperandList<#key_ty, #db>) -> #krate::Result<u64> {
+                #krate::model::destroy::<Self>(keys).await
+            }
+
+            /// Starts an insert; `create!` is usually shorter.
+            #vis fn create() -> #krate::model::CreateBuilder<Self> {
+                #krate::model::CreateBuilder::new()
+            }
+
+            /// Starts an update of this model; `update!` is usually shorter.
+            #vis fn update(&mut self) -> #krate::model::UpdateBuilder<'_, Self> {
+                #krate::model::UpdateBuilder::new(self)
+            }
+
+            /// Adds `amount` to `column` atomically, here and in the database.
+            #vis async fn increment<T>(&mut self, column: #krate::db::Column<Self, T>, amount: T) -> #krate::Result<()>
+            where
+                T: ::core::ops::Add<Output = T> + #krate::db::IntoExpr<#db> + ::core::clone::Clone + 'static,
+            {
+                self.update().increment(column, amount).await
+            }
+
+            /// Subtracts `amount` from `column` atomically, here and in the database.
+            #vis async fn decrement<T>(&mut self, column: #krate::db::Column<Self, T>, amount: T) -> #krate::Result<()>
+            where
+                T: ::core::ops::Sub<Output = T> + #krate::db::IntoExpr<#db> + ::core::clone::Clone + 'static,
+            {
+                self.update().decrement(column, amount).await
+            }
+
+            /// Deletes this model, running its `deleting` hook and reporting `Deleted`.
+            #vis async fn delete(self) -> #krate::Result<()> {
+                #krate::model::__private::delete(self, false).await
+            }
+
+            /// Deletes this model without reporting `Deleted`.
+            #vis async fn delete_quietly(self) -> #krate::Result<()> {
+                #krate::model::__private::delete(self, true).await
+            }
+
+            /// This model's row as it is now, if it still exists.
+            #vis async fn fresh(&self) -> #krate::Result<::core::option::Option<Self>> {
+                #krate::model::__private::fresh(self).await
+            }
+
+            /// Reloads this model from its row.
+            #vis async fn refresh(&mut self) -> #krate::Result<()> {
+                #krate::model::__private::refresh(self).await
+            }
+
+            /// The key.
+            #vis fn key(&self) -> #key_ty {
+                ::core::clone::Clone::clone(&self.#key_ident)
+            }
+
+            #[doc(hidden)]
+            #vis const fn __samavaya_require(given: &[&str]) {
+                #(#required_checks)*
+            }
+        }
+
+        impl #krate::model::Model for #name {
+            type Db = #db;
+            type Key = #key_ty;
+            type Columns = #columns_struct;
+
+            const NAME: &'static str = #name_str;
+            const TABLE: &'static str = #table;
+            const KEY: &'static str = #key_column;
+            const CONNECTION: ::core::option::Option<&'static str> = #connection;
+
+            fn key(&self) -> #key_ty {
+                ::core::clone::Clone::clone(&self.#key_ident)
+            }
+
+            fn __columns() -> &'static #columns_struct {
+                static COLUMNS: #columns_struct = #columns_struct { #(#column_values,)* };
+                &COLUMNS
+            }
+
+            fn __from_row(
+                row: &<#db as #krate::driver::Database>::Row,
+            ) -> ::core::result::Result<Self, #krate::driver::Error> {
+                <Self as #krate::driver::FromRow<'_, _>>::from_row(row)
+            }
+
+            fn __required() -> &'static [(&'static str, &'static str)] {
+                &[#(#required_pairs),*]
+            }
+
+            fn __field(&self, column: &str) -> ::core::option::Option<&dyn ::core::any::Any> {
+                match column {
+                    #(#field_arms,)*
+                    _ => ::core::option::Option::None,
+                }
+            }
+
+            fn __field_mut(&mut self, column: &str) -> ::core::option::Option<&mut dyn ::core::any::Any> {
+                match column {
+                    #(#field_mut_arms,)*
+                    _ => ::core::option::Option::None,
+                }
+            }
+
+            fn __expr(&self, column: &str) -> ::core::option::Option<#krate::db::Expr<#db>> {
+                match column {
+                    #(#expr_arms,)*
+                    _ => ::core::option::Option::None,
+                }
+            }
+
+            fn __changed(&self, before: &Self) -> ::std::vec::Vec<&'static str> {
+                let mut changed = ::std::vec::Vec::new();
+                #(#changed)*
+                changed
+            }
+
+            fn __prepare(draft: &mut #krate::model::Draft<Self>) {
+                #stamp_created
+                #stamp_updated
+                #generated_key
+            }
+
+            fn __touch(&mut self) {
+                #touch
+            }
+
+            fn __touch_value() -> ::core::option::Option<(&'static str, #krate::db::Expr<#db>)> {
+                #touch_value
+            }
+        }
+
+        #hooks
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plural;
+
+    #[test]
+    fn tables_are_snake_case_plurals() {
+        for (singular, table) in [
+            ("post", "posts"),
+            ("blog_post", "blog_posts"),
+            ("category", "categories"),
+            ("day", "days"),
+            ("status", "statuses"),
+            ("box", "boxes"),
+            ("match", "matches"),
+            ("person", "people"),
+            ("user_child", "user_children"),
+            ("news", "news"),
+        ] {
+            assert_eq!(plural(singular), table);
+        }
+    }
+}

@@ -15,11 +15,13 @@ mod tests;
 
 pub use builder::{Builder, union, union_all};
 pub use execute::Number;
+pub(crate) use execute::{compile_for, execute};
 pub use expr::{
     Condition, Expr, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoOrder, IntoSelection, IntoSelections,
     IntoSource, Order, Selection, Source, all, any, coalesce, col, exists, not_exists, now, raw, sub, val,
 };
 pub use raw::{RawBuilder, RawQuery};
+pub(crate) use target::On;
 pub use target::{Target, TargetRef};
 pub use typed::{Column, ColumnOf, Operand, OperandList, Record, Table, TextColumn};
 pub use values::{IntoRows, Values};

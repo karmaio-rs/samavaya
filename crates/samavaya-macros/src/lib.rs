@@ -8,8 +8,10 @@ use quote::quote;
 use syn::{DeriveInput, Ident, parse_macro_input};
 
 mod from_row;
+mod model;
 mod table;
 mod template;
+mod writes;
 
 /// Raw SQL with captured values, run like a [`db::table`] query.
 ///
@@ -137,6 +139,42 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
 pub fn derive_table(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     table::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Makes a struct a model. See `samavaya::model`.
+#[proc_macro_attribute]
+pub fn model(args: TokenStream, input: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(args as model::Args);
+    let input = parse_macro_input!(input as DeriveInput);
+    model::expand(args, input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Inserts a model: `create!(Post { title, user_id: 1 }).await?`. See `samavaya::model`.
+#[proc_macro]
+pub fn create(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as writes::Create);
+    writes::create(input, &quote!(::samavaya)).into()
+}
+
+/// Updates a model or a model query: `update!(post { title, views += 1 }).await?`. See
+/// `samavaya::model`.
+#[proc_macro]
+pub fn update(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as writes::Update);
+    writes::update(input, &quote!(::samavaya))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Derives `Fill`: a struct whose fields a create or update writes. See `samavaya::model::Fill`.
+#[proc_macro_derive(Fill, attributes(samavaya))]
+pub fn derive_fill(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    writes::fill(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

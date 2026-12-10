@@ -50,6 +50,24 @@ pub enum Error {
     #[error("invalid query: {0}")]
     InvalidQuery(&'static str),
 
+    /// No model has the key, or matches the query.
+    #[error("no `{model}` found{}", key.as_ref().map(|key| format!(" with the key `{key}`")).unwrap_or_default())]
+    ModelNotFound {
+        /// The model's struct name.
+        model: &'static str,
+        /// The key looked up, if the lookup was by key.
+        key: Option<String>,
+    },
+
+    /// A create left out columns the model requires.
+    #[error("can't create a `{model}` without {}", fields.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", "))]
+    MissingColumns {
+        /// The model's struct name.
+        model: &'static str,
+        /// The fields left out.
+        fields: Vec<&'static str>,
+    },
+
     /// A query expected one row and found several.
     #[error("the query returned more than one row")]
     MultipleRows,

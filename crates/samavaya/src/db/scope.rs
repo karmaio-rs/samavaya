@@ -19,6 +19,8 @@ pub(crate) enum Kind {
     Default(Arc<str>),
     /// Queries on the transaction's connection join it, at this level.
     Transaction { shared: Rc<Shared>, depth: usize },
+    /// Model writes report no events (`model::without_events`).
+    Quiet,
 }
 
 /// One link of a scope.
@@ -85,7 +87,7 @@ pub(crate) fn transaction_for(name: &str) -> Option<Rc<Shared>> {
 pub(crate) fn innermost_transaction() -> Option<(Rc<Shared>, usize)> {
     find(|kind| match kind {
         Kind::Transaction { shared, depth } => Some((shared.clone(), *depth)),
-        Kind::Default(_) => None,
+        Kind::Default(_) | Kind::Quiet => None,
     })
 }
 
@@ -93,7 +95,7 @@ pub(crate) fn innermost_transaction() -> Option<(Rc<Shared>, usize)> {
 pub(crate) fn default_name() -> Option<Arc<str>> {
     find(|kind| match kind {
         Kind::Default(name) => Some(name.clone()),
-        Kind::Transaction { .. } => None,
+        Kind::Transaction { .. } | Kind::Quiet => None,
     })
 }
 
@@ -106,4 +108,9 @@ pub(crate) fn without_transactions() -> Option<Rc<Frame>> {
             parent: None,
         })
     })
+}
+
+/// Whether model events are muted in the current scope.
+pub(crate) fn is_quiet() -> bool {
+    find(|kind| matches!(kind, Kind::Quiet).then_some(())).is_some()
 }

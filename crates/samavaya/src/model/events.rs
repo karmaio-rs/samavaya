@@ -1,0 +1,157 @@
+//! Model events, delivered to a sink the application installs (decision 0011).
+
+use std::any::Any;
+use std::fmt;
+use std::rc::Rc;
+use std::sync::{Arc, PoisonError, RwLock};
+
+use super::{Changes, Model};
+use crate::db::scope::{self, Kind};
+
+/// A model was inserted.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Created<M> {
+    /// The model as stored.
+    pub model: M,
+}
+
+/// A model was updated.
+#[non_exhaustive]
+pub struct Updated<M: Model> {
+    /// The model after the update.
+    pub model: M,
+    /// What changed.
+    pub changes: Changes<M>,
+}
+
+/// A model was deleted.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Deleted<M> {
+    /// The model as it was.
+    pub model: M,
+}
+
+impl<M: Model> Clone for Updated<M> {
+    fn clone(&self) -> Self {
+        Self {
+            model: self.model.clone(),
+            changes: self.changes.clone(),
+        }
+    }
+}
+
+impl<M: Model + fmt::Debug> fmt::Debug for Updated<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Updated")
+            .field("model", &self.model)
+            .field("changes", &self.changes)
+            .finish()
+    }
+}
+
+/// What happened to a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    /// [`Created`].
+    Created,
+    /// [`Updated`].
+    Updated,
+    /// [`Deleted`].
+    Deleted,
+}
+
+/// A model event, for an [`EventSink`]: a [`Created`], [`Updated`] or [`Deleted`] of some model,
+/// read with [`downcast_ref`](Self::downcast_ref).
+#[derive(Clone)]
+pub struct Event {
+    kind: EventKind,
+    model: &'static str,
+    payload: Rc<dyn Any>,
+}
+
+impl Event {
+    /// What happened.
+    pub fn kind(&self) -> EventKind {
+        self.kind
+    }
+
+    /// The model's struct name.
+    pub fn model(&self) -> &'static str {
+        self.model
+    }
+
+    /// The event as `E`, such as `Created<User>`, if it is one.
+    pub fn downcast_ref<E: 'static>(&self) -> Option<&E> {
+        self.payload.downcast_ref()
+    }
+}
+
+impl fmt::Debug for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Event")
+            .field("kind", &self.kind)
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where model events go: an application's event bus, such as kavi's. samavaya calls it for each
+/// single-model write that isn't quiet.
+pub trait EventSink: Send + Sync + 'static {
+    /// Every event, as soon as its write is done, inside the write's transaction if there is one.
+    /// For listeners whose own writes must join that transaction.
+    fn dispatched(&self, event: &Event) {
+        let _ = event;
+    }
+
+    /// Every event once the transaction around its write commits, or right away when there is
+    /// none. Events of a write whose transaction rolls back never arrive here.
+    fn committed(&self, event: &Event) {
+        let _ = event;
+    }
+}
+
+static SINK: RwLock<Option<Arc<dyn EventSink>>> = RwLock::new(None);
+
+/// Installs `sink` for the whole process, replacing any before it.
+pub fn set_event_sink(sink: impl EventSink) {
+    *SINK.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(sink));
+}
+
+/// Runs `future` without reporting model events. Hooks still run.
+pub async fn without_events<F: Future>(future: F) -> F::Output {
+    scope::run(Some(scope::push(Kind::Quiet)), future).await
+}
+
+fn dispatch(kind: EventKind, model: &'static str, payload: Rc<dyn Any>) {
+    if scope::is_quiet() {
+        return;
+    }
+    let Some(sink) = SINK.read().unwrap_or_else(PoisonError::into_inner).clone() else {
+        return;
+    };
+
+    let event = Event { kind, model, payload };
+    sink.dispatched(&event);
+    match scope::innermost_transaction() {
+        Some((shared, depth)) => shared.defer(depth, async move {
+            sink.committed(&event);
+            Ok(())
+        }),
+        None => sink.committed(&event),
+    }
+}
+
+pub(crate) fn created<M: Model>(model: M) {
+    dispatch(EventKind::Created, M::NAME, Rc::new(Created { model }));
+}
+
+pub(crate) fn updated<M: Model>(model: M, changes: Changes<M>) {
+    dispatch(EventKind::Updated, M::NAME, Rc::new(Updated { model, changes }));
+}
+
+pub(crate) fn deleted<M: Model>(model: M) {
+    dispatch(EventKind::Deleted, M::NAME, Rc::new(Deleted { model }));
+}
