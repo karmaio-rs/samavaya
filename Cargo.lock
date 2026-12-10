@@ -1322,6 +1322,7 @@ dependencies = [
  "karmaio",
  "samavaya-db",
  "serde_json",
+ "thiserror",
 ]
 
 [[package]]

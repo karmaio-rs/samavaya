@@ -22,7 +22,7 @@ samavaya/
 ├── Cargo.toml                 # workspace root
 ├── crates/
 │   ├── samavaya-db/           # driver layer: one crate, one feature per backend
-│   ├── samavaya/              # the ORM and query builder; re-exports samavaya-db as `samavaya::db`
+│   ├── samavaya/              # the ORM and query builder; re-exports samavaya-db as `samavaya::driver`
 │   └── samavaya-macros/       # (later) proc macros; re-exported by samavaya
 └── docs/decisions/            # locked design decisions
 ```
@@ -54,6 +54,8 @@ The same variables test MariaDB, which the tests detect from the server version.
 SQLite tests need no server: they use in-memory databases and files in the system's temporary directory. `sqlite-unbundled` links the system's SQLite and needs `libclang` for its build-time bindings.
 
 `samavaya`'s SQL compiler has snapshot tests per dialect (`src/sql/tests.rs`, no server needed) and live tests that run its SQL against each configured server through `Any` (`src/sql/live_tests.rs`, using the same variables).
+
+`samavaya`'s connection and transaction tests (`tests/db.rs`) run each scenario on SQLite and on each configured server. They share the process-wide connection registry, so each test registers connections under names of its own and selects them with `db::using_connection`, never through the registry's default; `tests/registry.rs`, a binary with a single test, covers the default.
 
 `tests/backends` runs one suite against every backend: each file in `tests/backends/suite/` is compiled once per backend, as a module whose parent defines `DB`. Put behaviour that must match across backends there, and backend-specific behaviour in that backend's own tests. Each test gets a schema (Postgres), database (MySQL) or file (SQLite) of its own, dropped afterwards, so tests may use plain table names. The MySQL user therefore needs to create and drop databases.
 

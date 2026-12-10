@@ -1,0 +1,476 @@
+//! Named connections, ambient queries and scoped transactions.
+//!
+//! Each scenario runs against SQLite, and against Postgres and MySQL (or MariaDB) when
+//! `SAMAVAYA_POSTGRES_URL` and `SAMAVAYA_MYSQL_URL` are set. Tests share the process-wide registry,
+//! so each registers its connections under names of its own and picks them with
+//! `db::using_connection` instead of the registry's default.
+
+#![cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+
+use std::cell::RefCell;
+use std::future::{pending, poll_fn};
+use std::pin::pin;
+use std::rc::Rc;
+use std::task::Poll;
+use std::time::Duration;
+
+use karmaio::stream::Stream;
+use samavaya::db::{self, Connection};
+use samavaya::driver::any::AnyPool;
+use samavaya::driver::{AssertSqlSafe, Executor, Row, query, raw_sql};
+use samavaya::{Error, Result};
+
+fn run<F: Future>(future: F) -> F::Output {
+    karmaio::Runtime::new().expect("runtime").block_on(future)
+}
+
+/// The databases to run against: `(kind, url)`.
+fn targets(test: &str) -> Vec<(&'static str, String)> {
+    let mut targets = Vec::new();
+
+    #[cfg(feature = "_sqlite")]
+    {
+        let path = std::env::temp_dir().join(format!("samavaya-db-{test}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        targets.push(("sqlite", format!("sqlite://{}?mode=rwc", path.display())));
+    }
+
+    #[cfg(feature = "postgres")]
+    if let Ok(url) = std::env::var("SAMAVAYA_POSTGRES_URL") {
+        targets.push(("postgres", url));
+    }
+
+    #[cfg(feature = "mysql")]
+    if let Ok(url) = std::env::var("SAMAVAYA_MYSQL_URL") {
+        targets.push(("mysql", url));
+    }
+
+    let _ = test;
+    targets
+}
+
+/// Runs `scenario` once per target, with a connection of its own as the default and an empty
+/// table named after the test.
+fn each_target(test: &str, scenario: impl AsyncFn(Table) -> Result<()>) {
+    for (kind, url) in targets(test) {
+        let name = format!("{test}-{kind}");
+        let table = Table(format!("t_{test}"));
+
+        run(async {
+            db::register(&name, AnyPool::connect(&url).await.expect("connect"));
+            let conn = db::connection(&name).unwrap();
+            raw_sql(AssertSqlSafe(format!(
+                "DROP TABLE IF EXISTS {0}; CREATE TABLE {0} (id BIGINT NOT NULL)",
+                table.0
+            )))
+            .execute(&conn)
+            .await
+            .expect("create table");
+
+            let result = db::using_connection(&name, scenario(table.clone())).await;
+
+            raw_sql(AssertSqlSafe(format!("DROP TABLE {}", table.0)))
+                .execute(&conn)
+                .await
+                .expect("drop table");
+            db::unregister(&name).expect("registered").close();
+
+            if let Err(error) = result {
+                panic!("{kind}: {error}");
+            }
+        });
+    }
+}
+
+#[derive(Clone)]
+struct Table(String);
+
+impl Table {
+    async fn insert<'c>(
+        &self,
+        executor: impl Executor<'c, Database = samavaya::driver::any::Any>,
+        id: i64,
+    ) -> Result<()> {
+        query(AssertSqlSafe(format!("INSERT INTO {} (id) VALUES ({id})", self.0)))
+            .execute(executor)
+            .await?;
+        Ok(())
+    }
+
+    async fn ids<'c>(&self, executor: impl Executor<'c, Database = samavaya::driver::any::Any>) -> Result<Vec<i64>> {
+        let rows = query(AssertSqlSafe(format!("SELECT id FROM {} ORDER BY id", self.0)))
+            .fetch_all(executor)
+            .await?;
+        Ok(rows.iter().map(|row| row.get::<i64, _>(0)).collect())
+    }
+}
+
+/// The default connection: inside a scenario, the test's own.
+fn conn() -> Connection {
+    db::default_connection().expect("default connection")
+}
+
+/// Polls both futures until both finish.
+async fn join<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
+    let (mut a, mut b) = (pin!(a), pin!(b));
+    let (mut a_out, mut b_out) = (None, None);
+
+    poll_fn(|cx| {
+        if a_out.is_none()
+            && let Poll::Ready(out) = a.as_mut().poll(cx)
+        {
+            a_out = Some(out);
+        }
+        if b_out.is_none()
+            && let Poll::Ready(out) = b.as_mut().poll(cx)
+        {
+            b_out = Some(out);
+        }
+        if a_out.is_some() && b_out.is_some() {
+            Poll::Ready((a_out.take().unwrap(), b_out.take().unwrap()))
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+#[test]
+fn ambient_queries_join_the_transaction() {
+    each_target("ambient_join", async |t| {
+        db::transaction(async |tx| {
+            t.insert(&mut *tx, 1).await?;
+
+            // On the transaction's connection: joins it, so it sees the uncommitted row.
+            assert_eq!(t.ids(&conn()).await?, [1]);
+            t.insert(&conn(), 2).await?;
+
+            // On another connection from the pool: sees nothing yet.
+            assert_eq!(t.ids(conn().pool()).await?, [] as [i64; 0]);
+            Ok(())
+        })
+        .await?;
+
+        assert_eq!(t.ids(&conn()).await?, [1, 2]);
+        Ok(())
+    });
+}
+
+#[test]
+fn an_error_rolls_the_transaction_back() {
+    each_target("error_rollback", async |t| {
+        let result: Result<()> = db::transaction(async |tx| {
+            t.insert(&mut *tx, 1).await?;
+            t.insert(&conn(), 2).await?;
+            Err(Error::other("stop"))
+        })
+        .await;
+
+        assert!(matches!(result, Err(Error::Other(e)) if e.to_string() == "stop"));
+        assert_eq!(t.ids(&conn()).await?, [] as [i64; 0]);
+        Ok(())
+    });
+}
+
+#[test]
+fn nested_transactions_use_savepoints() {
+    each_target("savepoints", async |t| {
+        db::transaction(async |tx| {
+            assert_eq!(tx.depth(), 1);
+            t.insert(&conn(), 1).await?;
+
+            // Ambient: a savepoint inside the open transaction.
+            let result: Result<()> = db::transaction(async |sp| {
+                assert_eq!(sp.depth(), 2);
+                t.insert(&conn(), 2).await?;
+                Err(Error::other("undo 2"))
+            })
+            .await;
+            assert!(result.is_err());
+
+            // Explicit, on the handle.
+            tx.transaction(async |sp| {
+                assert_eq!(sp.depth(), 2);
+                t.insert(&mut *sp, 3).await
+            })
+            .await?;
+
+            assert_eq!(t.ids(&conn()).await?, [1, 3]);
+            Ok(())
+        })
+        .await?;
+
+        assert_eq!(t.ids(&conn()).await?, [1, 3]);
+        Ok(())
+    });
+}
+
+#[test]
+fn dropping_a_transaction_rolls_it_back() {
+    each_target("drop_rollback", async |t| {
+        // Dropped by hand.
+        let mut tx = db::begin().await?;
+        t.insert(&mut tx, 1).await?;
+        drop(tx);
+
+        // Cancelled while its closure runs.
+        let cancelled = karmaio::time::timeout(
+            Duration::from_millis(50),
+            db::transaction(async |tx| {
+                t.insert(&mut *tx, 2).await?;
+                pending::<()>().await;
+                Ok(())
+            }),
+        )
+        .await;
+        assert!(cancelled.is_err());
+
+        // A savepoint dropped while its transaction goes on.
+        db::transaction(async |tx| {
+            t.insert(&mut *tx, 3).await?;
+            let mut sp = tx.begin().await?;
+            t.insert(&mut sp, 4).await?;
+            drop(sp);
+            t.insert(&mut *tx, 5).await
+        })
+        .await?;
+
+        assert_eq!(t.ids(&conn()).await?, [3, 5]);
+        Ok(())
+    });
+}
+
+#[test]
+fn manual_transactions_are_joined_only_inside_their_scope() {
+    each_target("manual", async |t| {
+        let mut tx = db::begin().await?;
+        tx.scope(t.insert(&conn(), 1)).await?;
+
+        // Outside the scope, ambient queries use the pool.
+        assert_eq!(t.ids(&conn()).await?, [] as [i64; 0]);
+        assert_eq!(tx.scope(t.ids(&conn())).await?, [1]);
+
+        tx.commit().await?;
+        assert_eq!(t.ids(&conn()).await?, [1]);
+
+        let mut tx = db::begin().await?;
+        t.insert(&mut tx, 2).await?;
+        tx.rollback().await?;
+        assert_eq!(t.ids(&conn()).await?, [1]);
+        Ok(())
+    });
+}
+
+#[test]
+fn committing_with_a_savepoint_open_fails() {
+    each_target("savepoint_open", async |t| {
+        let mut tx = db::begin().await?;
+        t.insert(&mut tx, 1).await?;
+
+        // An ambient begin inside the scope is a savepoint that outlives it.
+        let savepoint = tx.scope(db::begin()).await?;
+        assert_eq!(savepoint.depth(), 2);
+
+        assert!(matches!(tx.commit().await, Err(Error::SavepointOpen)));
+        drop(savepoint);
+        assert_eq!(t.ids(&conn()).await?, [] as [i64; 0]);
+
+        // A savepoint whose transaction was dropped went with it.
+        let mut tx = db::begin().await?;
+        let savepoint = tx.scope(db::begin()).await?;
+        t.insert(&mut tx, 2).await?;
+        drop(tx);
+        assert!(matches!(savepoint.commit().await, Err(Error::RolledBack)));
+
+        let mut tx = db::begin().await?;
+        let savepoint = tx.scope(db::begin()).await?;
+        drop(tx);
+        savepoint.rollback().await?;
+
+        assert_eq!(t.ids(&conn()).await?, [] as [i64; 0]);
+        Ok(())
+    });
+}
+
+#[test]
+fn an_open_stream_makes_the_transaction_busy() {
+    each_target("busy", async |t| {
+        db::transaction(async |tx| {
+            t.insert(&mut *tx, 1).await?;
+
+            let handle = conn();
+            let mut rows = handle.fetch(AssertSqlSafe(format!("SELECT id FROM {}", t.0)));
+            assert!(rows.next().await.is_some());
+
+            let error = t.ids(&mut *tx).await.unwrap_err();
+            assert!(error.to_string().contains("busy"), "{error}");
+
+            drop(rows);
+            assert_eq!(t.ids(&mut *tx).await?, [1]);
+            Ok(())
+        })
+        .await
+    });
+}
+
+#[test]
+fn concurrent_queries_in_a_transaction_take_turns() {
+    each_target("take_turns", async |t| {
+        db::transaction(async |_| {
+            let (a, b) = join(t.insert(&conn(), 1), t.insert(&conn(), 2)).await;
+            a?;
+            b?;
+            let (a, b) = join(t.ids(&conn()), t.ids(&conn())).await;
+            assert_eq!(a?, [1, 2]);
+            assert_eq!(b?, [1, 2]);
+            Ok(())
+        })
+        .await?;
+
+        assert_eq!(t.ids(&conn()).await?, [1, 2]);
+        Ok(())
+    });
+}
+
+/// Returns after-commit work that appends `entry` to `log`.
+fn record(log: &Rc<RefCell<Vec<&'static str>>>, entry: &'static str) -> impl Future<Output = Result<()>> + 'static {
+    let log = log.clone();
+    async move {
+        log.borrow_mut().push(entry);
+        Ok(())
+    }
+}
+
+#[test]
+fn after_commit_work_waits_for_the_outermost_commit() {
+    each_target("after_commit", async |t| {
+        let log = Rc::new(RefCell::new(Vec::new()));
+
+        db::after_commit(record(&log, "now")).await?;
+        assert_eq!(*log.borrow(), ["now"]);
+
+        db::transaction(async |tx| {
+            db::after_commit(record(&log, "outer")).await?;
+            tx.after_commit(record(&log, "handle"));
+
+            db::transaction(async |_| db::after_commit(record(&log, "released")).await).await?;
+
+            let discarded: Result<()> = db::transaction(async |_| {
+                db::after_commit(record(&log, "rolled back")).await?;
+                Err(Error::other("undo"))
+            })
+            .await;
+            assert!(discarded.is_err());
+
+            t.insert(&mut *tx, 1).await?;
+            assert_eq!(*log.borrow(), ["now"]);
+            Ok(())
+        })
+        .await?;
+        assert_eq!(*log.borrow(), ["now", "outer", "handle", "released"]);
+
+        let failed: Result<()> = db::transaction(async |_| {
+            db::after_commit(record(&log, "rolled back")).await?;
+            Err(Error::other("undo"))
+        })
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(log.borrow().len(), 4);
+        Ok(())
+    });
+}
+
+#[test]
+fn failed_after_commit_work_keeps_the_commit() {
+    each_target("after_commit_error", async |t| {
+        let log = Rc::new(RefCell::new(Vec::new()));
+
+        let result = db::transaction(async |tx| {
+            t.insert(&mut *tx, 1).await?;
+            db::after_commit(async { Err(Error::other("mail failed")) }).await?;
+            db::after_commit(record(&log, "skipped")).await
+        })
+        .await;
+
+        assert!(matches!(result, Err(Error::AfterCommit(e)) if e.to_string() == "mail failed"));
+        assert!(log.borrow().is_empty());
+        assert_eq!(t.ids(&conn()).await?, [1]);
+        Ok(())
+    });
+}
+
+#[test]
+fn after_commit_work_runs_outside_the_transaction() {
+    each_target("after_commit_scope", async |t| {
+        let name = conn().name().to_owned();
+        let seen = Rc::new(RefCell::new(None));
+
+        db::transaction(async |tx| {
+            t.insert(&mut *tx, 1).await?;
+            let seen = seen.clone();
+            let t = t.clone();
+            db::after_commit(async move {
+                // The default connection carries over; the transaction is over.
+                let handle = conn();
+                *seen.borrow_mut() = Some((handle.name().to_owned(), t.ids(&handle).await?));
+                Ok(())
+            })
+            .await
+        })
+        .await?;
+
+        assert_eq!(*seen.borrow(), Some((name, vec![1])));
+        Ok(())
+    });
+}
+
+#[test]
+fn spawned_tasks_do_not_inherit_the_scope() {
+    each_target("spawned", async |_| {
+        let log = Rc::new(RefCell::new(Vec::new()));
+
+        db::transaction(async |_| {
+            db::after_commit(record(&log, "in scope")).await?;
+
+            // No transaction in the spawned task's scope: the work runs at once.
+            let spawned = record(&log, "spawned");
+            karmaio::runtime::spawn_local(async move { db::after_commit(spawned).await })
+                .await
+                .expect("task")?;
+
+            assert_eq!(*log.borrow(), ["spawned"]);
+            Ok(())
+        })
+        .await?;
+
+        assert_eq!(*log.borrow(), ["spawned", "in scope"]);
+        Ok(())
+    });
+}
+
+#[cfg(feature = "_sqlite")]
+#[test]
+fn using_connection_sets_the_default_for_a_future() {
+    run(async {
+        db::register("using-a", AnyPool::connect_lazy("sqlite::memory:").unwrap());
+        db::register("using-b", AnyPool::connect_lazy("sqlite::memory:").unwrap());
+
+        let names = db::using_connection("using-a", async {
+            let outer = conn().name().to_owned();
+            let inner = db::using_connection("using-b", async { conn().name().to_owned() }).await;
+            (outer, inner, conn().name().to_owned())
+        })
+        .await;
+        assert_eq!(names, ("using-a".into(), "using-b".into(), "using-a".into()));
+
+        let unknown = db::using_connection("using-missing", async { db::default_connection() }).await;
+        assert!(matches!(unknown, Err(Error::UnknownConnection(name)) if name == "using-missing"));
+        assert!(matches!(
+            db::connection("using-missing"),
+            Err(Error::UnknownConnection(_))
+        ));
+
+        db::unregister("using-a");
+        db::unregister("using-b");
+    });
+}

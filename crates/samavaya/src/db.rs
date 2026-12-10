@@ -1,0 +1,141 @@
+//! Connections and transactions.
+//!
+//! Connections are registered by name in one process-wide registry, and one of them is the
+//! default:
+//!
+//! ```rust,no_run
+//! # async fn example() -> samavaya::Result<()> {
+//! use samavaya::db;
+//! use samavaya::driver::any::AnyPool;
+//!
+//! db::register("main", AnyPool::connect_lazy("postgres://localhost/app")?);
+//! db::register("reporting", AnyPool::connect_lazy("mysql://localhost/reports")?);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Queries run on the default connection unless they name another, and inside
+//! [`db::transaction`](transaction) they join the transaction open on their connection:
+//!
+//! ```rust,no_run
+//! # async fn example() -> samavaya::Result<()> {
+//! use samavaya::db;
+//! use samavaya::driver::{Executor, query};
+//!
+//! db::transaction(async |tx| {
+//!     query("UPDATE accounts SET balance = balance - 10 WHERE id = 1").execute(&mut *tx).await?;
+//!
+//!     // Ambient: joins the transaction, since it runs on the same connection.
+//!     let main = db::default_connection()?;
+//!     query("UPDATE accounts SET balance = balance + 10 WHERE id = 2").execute(&main).await?;
+//!     Ok(())
+//! })
+//! .await
+//! # }
+//! ```
+//!
+//! # Scopes and tasks
+//!
+//! A transaction's closure (or [`Transaction::scope`]) and [`using_connection`] set a scope for
+//! the future they run. The scope is set for each poll of that future, so a task spawned inside
+//! it does not inherit it: pass the transaction to the task explicitly instead.
+
+mod connection;
+mod registry;
+mod scope;
+mod stream;
+mod transaction;
+
+pub use connection::Connection;
+pub use registry::{register, set_default, unregister};
+pub use transaction::Transaction;
+
+use crate::error::Result;
+
+/// Returns a handle to the connection registered as `name`.
+///
+/// # Errors
+///
+/// Returns [`Error::UnknownConnection`](crate::Error::UnknownConnection) if no connection named
+/// `name` is registered.
+pub fn connection(name: &str) -> Result<Connection> {
+    registry::lookup(name).map(Connection::new)
+}
+
+/// Returns a handle to the default connection: the one set by the enclosing
+/// [`using_connection`], or else the registry's default.
+///
+/// # Errors
+///
+/// Returns [`Error::NoDefaultConnection`](crate::Error::NoDefaultConnection) if no default is
+/// registered, or [`Error::UnknownConnection`](crate::Error::UnknownConnection) if
+/// [`using_connection`] named a connection that isn't registered.
+pub fn default_connection() -> Result<Connection> {
+    match scope::default_name() {
+        Some(name) => registry::lookup(&name),
+        None => registry::default_entry(),
+    }
+    .map(Connection::new)
+}
+
+/// Runs `f` in a transaction on the default connection, which commits when `f` returns `Ok` and
+/// rolls back otherwise.
+///
+/// Ambient queries on the default connection inside `f` join the transaction, and a nested
+/// `db::transaction` runs in a savepoint. See [`Connection::transaction`].
+///
+/// # Errors
+///
+/// Returns `f`'s error after rolling back. Also returns an error if there is no default
+/// connection, the transaction can't begin or commit, and
+/// [`Error::AfterCommit`](crate::Error::AfterCommit) if it committed but after-commit work failed.
+pub async fn transaction<T>(f: impl AsyncFnOnce(&mut Transaction<'_>) -> Result<T>) -> Result<T> {
+    default_connection()?.transaction(f).await
+}
+
+/// Begins a transaction on the default connection, to commit or roll back by hand.
+///
+/// See [`Connection::begin`].
+///
+/// # Errors
+///
+/// Returns an error if there is no default connection, or the transaction can't begin.
+pub async fn begin() -> Result<Transaction<'static>> {
+    default_connection()?.begin().await
+}
+
+/// Runs `future` with the connection `name` as its default connection.
+///
+/// The name is looked up when a query needs it, so an unknown name fails the queries rather
+/// than this call.
+pub fn using_connection<F: Future>(name: &str, future: F) -> impl Future<Output = F::Output> {
+    let name = name.into();
+
+    async move {
+        let frame = scope::push(scope::Kind::Default(name));
+        scope::run(Some(frame), future).await
+    }
+}
+
+/// Runs `work` once the current transaction commits, or now if no transaction is open.
+///
+/// The current transaction is the innermost one whose closure or [`scope`](Transaction::scope)
+/// is running, on any connection. Inside a savepoint, the work waits for the outermost
+/// transaction to commit, and a rollback of the savepoint or the transaction discards it. The
+/// work runs with the scope's default connection and outside any transaction.
+///
+/// The work lives in memory: it is lost if the process exits before the commit.
+///
+/// # Errors
+///
+/// Returns `work`'s error when it runs now. Errors from deferred work are returned by the commit,
+/// as [`Error::AfterCommit`](crate::Error::AfterCommit).
+pub async fn after_commit(work: impl Future<Output = Result<()>> + 'static) -> Result<()> {
+    match scope::innermost_transaction() {
+        Some((shared, depth)) => {
+            shared.defer(depth, work);
+            Ok(())
+        }
+        None => work.await,
+    }
+}

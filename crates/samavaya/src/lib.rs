@@ -2,9 +2,14 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 /// The driver layer, [`samavaya_db`]: connections, pools, transactions and raw SQL.
-pub use samavaya_db as db;
+pub use samavaya_db as driver;
 
 mod backend;
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))))]
+pub mod db;
+mod error;
 mod sql;
 
 pub use backend::{Backend, Dialect};
+pub use error::{Error, Result};
