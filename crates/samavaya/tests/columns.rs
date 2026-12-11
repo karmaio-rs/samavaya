@@ -95,6 +95,17 @@ pub struct User {
     pub tags: db::Json<Vec<String>>,
 }
 
+/// Secrets: a password hash and encrypted values.
+#[cfg(all(feature = "crypt", feature = "hash"))]
+#[model(table = "col_accounts")]
+pub struct Account {
+    pub id: i64,
+    pub email: String,
+    pub password: samavaya::hash::PasswordHash,
+    pub token: Option<samavaya::crypt::Encrypted<String>>,
+    pub backup_codes: samavaya::crypt::Encrypted<Vec<String>>,
+}
+
 #[test]
 fn embedded_fields_are_columns() {
     use samavaya::model::Model;
@@ -152,8 +163,7 @@ fn targets() -> Vec<(&'static str, String)> {
     targets
 }
 
-const DROP: &str =
-    "DROP TABLE IF EXISTS col_customers; DROP TABLE IF EXISTS col_users; DROP TABLE IF EXISTS col_orders";
+const DROP: &str = "DROP TABLE IF EXISTS col_customers; DROP TABLE IF EXISTS col_users; DROP TABLE IF EXISTS col_orders; DROP TABLE IF EXISTS col_accounts";
 
 async fn create_tables() -> Result<()> {
     let (id, text, json) = match db::default_connection()?.kind() {
@@ -168,7 +178,9 @@ async fn create_tables() -> Result<()> {
          tags {json} NOT NULL); \
          CREATE TABLE col_orders (id {id}, customer_id BIGINT NOT NULL, total_amount BIGINT NOT NULL, \
          total_currency {text} NOT NULL, refunded_amount BIGINT NOT NULL, refunded_currency {text} NOT NULL, \
-         city {text} NOT NULL, postcode {text})"
+         city {text} NOT NULL, postcode {text}); \
+         CREATE TABLE col_accounts (id {id}, email {text} NOT NULL, password {text} NOT NULL, token TEXT, \
+         backup_codes TEXT NOT NULL)"
     );
     samavaya::driver::raw_sql(samavaya::driver::AssertSqlSafe(sql))
         .execute(&db::default_connection()?)
@@ -186,7 +198,10 @@ fn field_types_read_write_and_filter() {
                 create_tables().await?;
                 enums().await?;
                 json().await?;
-                embedded().await
+                embedded().await?;
+                #[cfg(all(feature = "crypt", feature = "hash"))]
+                secrets().await?;
+                Ok::<_, samavaya::Error>(())
             })
             .await;
             if let Ok(conn) = db::connection(&name) {
@@ -423,5 +438,64 @@ async fn embedded() -> Result<()> {
     assert_eq!(ada.orders.len(), 2);
     assert_eq!(ada.latest_order.as_ref().map(|o| o.total.clone()), Some(usd(250)));
     assert_eq!(ada.latest_order.as_ref().map(|o| o.address.city.as_str()), Some("Lyon"));
+    Ok(())
+}
+
+#[cfg(all(feature = "crypt", feature = "hash"))]
+async fn secrets() -> Result<()> {
+    use samavaya::crypt::{self, Key};
+    use samavaya::hash;
+
+    hash::set_rounds(4);
+    let old = Key::generate();
+    crypt::set_key(old.clone(), []);
+
+    let account = create!(Account {
+        email: "ada@example.com",
+        password: hash::make("correct horse").await?,
+        token: "t0k3n",
+        backup_codes: vec!["1111".to_owned(), "2222".to_owned()]
+    })
+    .await?;
+
+    // Stored encrypted, read decrypted.
+    let stored: Vec<String> = db::table("col_accounts").pluck("token").await?;
+    assert!(!stored[0].contains("t0k3n"));
+    let mut found = Account::find(account.id).await?.expect("account");
+    assert_eq!(found.token.as_deref().map(String::as_str), Some("t0k3n"));
+    assert_eq!(*found.backup_codes, ["1111", "2222"]);
+    assert_eq!(Account::query().filter(Account::token.is_null()).count().await?, 0);
+
+    // Hidden from `Debug`.
+    let debug = format!("{found:?}");
+    assert!(!debug.contains("t0k3n") && !debug.contains("$2"), "{debug}");
+
+    // Passwords check against the hash, and the hash knows its cost.
+    assert!(hash::check("correct horse", &found.password).await);
+    assert!(!hash::check("wrong horse", &found.password).await);
+    assert!(!hash::needs_rehash(&found.password));
+    hash::set_rounds(5);
+    assert!(hash::needs_rehash(&found.password));
+    hash::set_rounds(4);
+
+    // Under a new key, old values still read and are flagged; writing them again re-encrypts.
+    crypt::set_key(Key::generate(), [old]);
+    let mut rotated = Account::find(account.id).await?.expect("account");
+    assert!(rotated.token.as_ref().is_some_and(|t| t.uses_previous_key()));
+    let token = rotated.token.as_deref().cloned().expect("token");
+    update!(rotated { token: token }).await?;
+    let current = Account::find(account.id).await?.expect("account");
+    assert!(current.token.as_ref().is_some_and(|t| !t.uses_previous_key()));
+    assert!(current.backup_codes.uses_previous_key());
+
+    // A plain value replaces an encrypted one.
+    update!(found { token: "n3w" }).await?;
+    assert_eq!(
+        Account::find(account.id)
+            .await?
+            .and_then(|a| a.token)
+            .map(|t| t.into_inner()),
+        Some("n3w".to_owned())
+    );
     Ok(())
 }

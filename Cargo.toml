@@ -12,7 +12,10 @@ repository = "https://github.com/karmaio-rs/samavaya"
 
 [workspace.dependencies]
 atoi = "2"
+# AES-256-GCM for encrypted columns (decision 0016).
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
+bcrypt = "0.19.3"
 bigdecimal = "0.4"
 bit-vec = "0.8"
 bitflags = { version = "2.4", default-features = false }

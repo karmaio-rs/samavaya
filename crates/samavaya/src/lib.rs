@@ -5,10 +5,16 @@
 pub use samavaya_db as driver;
 
 mod backend;
+#[cfg(feature = "crypt")]
+#[cfg_attr(docsrs, doc(cfg(feature = "crypt")))]
+pub mod crypt;
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))))]
 pub mod db;
 mod error;
+#[cfg(feature = "hash")]
+#[cfg_attr(docsrs, doc(cfg(feature = "hash")))]
+pub mod hash;
 #[cfg(all(
     feature = "migrate",
     any(feature = "postgres", feature = "mysql", feature = "_sqlite")

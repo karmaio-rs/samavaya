@@ -51,6 +51,11 @@ rust_decimal = ["samavaya-db/rust_decimal"]
 time = ["samavaya-db/time"]
 uuid = ["samavaya-db/uuid", "dep:uuid"]
 
+# Encrypted columns, `samavaya::crypt` (decision 0016).
+crypt = ["dep:aes-gcm", "dep:rand", "dep:serde", "dep:serde_json", "dep:sha2"]
+# Password hashes, `samavaya::hash` (decision 0016).
+hash = ["dep:bcrypt"]
+
 [dependencies]
 # Released in lockstep: always the exact same version (decision 0005).
 samavaya-db = { path = "../samavaya-db", version = "=0.1.0" }
@@ -62,6 +67,12 @@ thiserror = { workspace = true }
 base64 = { workspace = true }
 # Version 7 keys for models with a `Uuid` key.
 uuid = { workspace = true, features = ["v7"], optional = true }
+aes-gcm = { workspace = true, optional = true }
+bcrypt = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 karmaio = { workspace = true, features = ["stream"] }
