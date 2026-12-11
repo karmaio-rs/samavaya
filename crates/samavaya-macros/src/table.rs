@@ -1,11 +1,27 @@
 //! `#[derive(Table)]`: typed columns, a query, and row decoding for a table without a model.
 
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, parse_quote};
 
 use crate::from_row::{self, ContainerAttrs, FieldAttrs, column_name};
+
+/// The enum of a `MorphKey<E>` field's type.
+fn morph_key(ty: &syn::Type) -> Option<&syn::Type> {
+    let syn::Type::Path(path) = ty else { return None };
+    let segment = path.path.segments.last()?;
+    if segment.ident != "MorphKey" {
+        return None;
+    }
+    match &segment.arguments {
+        syn::PathArguments::AngleBracketed(args) => args.args.iter().find_map(|arg| match arg {
+            syn::GenericArgument::Type(ty) => Some(ty),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
 
 /// `RoleUser` is `role_user`: snake_case and singular, as for pivot tables.
 pub(crate) fn snake_case(name: &str) -> String {
@@ -51,6 +67,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut required = Vec::new();
     let mut created_at = None;
     let mut updated_at = None;
+    // The input with `MorphKey` fields embedded, for decoding.
+    let mut decoded = input.clone();
     for field in &fields.named {
         let attrs = FieldAttrs::parse(&field.attrs).map_err(|e| syn::Error::new(field.span(), e.to_string()))?;
         if attrs.skip || attrs.flatten {
@@ -58,6 +76,30 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
         let ident = field.ident.as_ref().expect("named fields have names");
         let column = column_name(ident, &attrs, &container);
+        // A `MorphKey` spans `{field}_type` and `{field}_id`.
+        if let Some(morph) = morph_key(&field.ty) {
+            names.push(format!("{column}_type"));
+            names.push(format!("{column}_id"));
+            required.push(format!("{column}_type"));
+            required.push(format!("{column}_id"));
+            let name = ident.to_string();
+            let check = format_ident!("__samavaya_morph_{}", name.strip_prefix("r#").unwrap_or(&name));
+            columns.push(quote! {
+                /// Checks that `T` is one of this field's models.
+                #[doc(hidden)]
+                #vis const fn #check<T: #krate::model::MorphOf<#morph>>() {}
+            });
+            if let Data::Struct(data) = &mut decoded.data {
+                let field = data
+                    .fields
+                    .iter_mut()
+                    .find(|f| f.ident.as_ref() == Some(ident))
+                    .expect("the same field");
+                let prefix = column.clone();
+                field.attrs.push(parse_quote!(#[samavaya(embed = #prefix)]));
+            }
+            continue;
+        }
         // A `try_from` column holds the type the field converts from.
         let ty = attrs.try_from.as_ref().unwrap_or(&field.ty);
         let doc = format!("The `{column}` column.");
@@ -78,7 +120,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     }
 
     let from_row = from_row::expand_with(
-        input,
+        &decoded,
         &from_row::Options {
             prefixed: true,
             ..Default::default()

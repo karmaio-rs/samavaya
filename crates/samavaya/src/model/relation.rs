@@ -618,6 +618,8 @@ many!(HasMany<T>, T);
 many!(HasManyThrough<T>, T);
 many!(MorphMany<T>, T);
 many!(BelongsToMany<T, J>, J::Item);
+many!(MorphToMany<T, J>, J::Item);
+many!(MorphedByMany<T, J>, J::Item);
 
 macro_rules! many_slot {
     ($wrapper:ident) => {
@@ -651,29 +653,54 @@ many_slot!(HasMany);
 many_slot!(HasManyThrough);
 many_slot!(MorphMany);
 
-impl<N: Model, J: JoinItem<N>> Slot<N> for BelongsToMany<N, J> {
-    fn is_loaded(&self) -> bool {
-        self.0.value.is_some()
-    }
+/// The models related to this one through a polymorphic join table: a post's `tags`, through
+/// `taggables`, whose rows name the post with `taggable_type` and `taggable_id`.
+///
+/// `J` is the join row, a `#[derive(Table)]` struct with a [`MorphKey`](super::MorphKey)
+/// field; `#[samavaya(morph = Tagging::taggable)]` names it. The related model's join column is
+/// its snake_case name with `_id` (`related_join_key = ".."` names another). Every query and
+/// write adds the type condition, so syncing a video's tags never touches a post's.
+pub struct MorphToMany<T: Model, J: JoinItem<T>>(State<Vec<J::Item>>);
 
-    fn store(&mut self, name: &'static str, related: Vec<Related<N>>) -> bool {
-        self.0.name = name;
-        self.0.value = Some(related.into_iter().map(J::item).collect());
-        true
-    }
+/// The inverse of [`MorphToMany`]: the models of one type a model is related to through a
+/// polymorphic join table, such as a tag's `posts`.
+///
+/// `#[samavaya(morph = Tagging::taggable)]` names the join row's [`MorphKey`](super::MorphKey)
+/// field. This model's join column is its snake_case name with `_id` (`foreign_join_key = ".."`
+/// names another).
+pub struct MorphedByMany<T: Model, J: JoinItem<T>>(State<Vec<J::Item>>);
 
-    fn take(&mut self) -> Option<Vec<Related<N>>> {
-        self.0
-            .value
-            .take()
-            .map(|items| items.into_iter().map(J::split).collect())
-    }
+macro_rules! joined_slot {
+    ($wrapper:ident) => {
+        impl<N: Model, J: JoinItem<N>> Slot<N> for $wrapper<N, J> {
+            fn is_loaded(&self) -> bool {
+                self.0.value.is_some()
+            }
 
-    fn set_aggregate(&mut self, name: &'static str, key: Rc<str>, value: Rc<dyn Any>) {
-        self.0.name = name;
-        self.0.set_aggregate(key, value);
-    }
+            fn store(&mut self, name: &'static str, related: Vec<Related<N>>) -> bool {
+                self.0.name = name;
+                self.0.value = Some(related.into_iter().map(J::item).collect());
+                true
+            }
+
+            fn take(&mut self) -> Option<Vec<Related<N>>> {
+                self.0
+                    .value
+                    .take()
+                    .map(|items| items.into_iter().map(J::split).collect())
+            }
+
+            fn set_aggregate(&mut self, name: &'static str, key: Rc<str>, value: Rc<dyn Any>) {
+                self.0.name = name;
+                self.0.set_aggregate(key, value);
+            }
+        }
+    };
 }
+
+joined_slot!(BelongsToMany);
+joined_slot!(MorphToMany);
+joined_slot!(MorphedByMany);
 
 /// A related model with its join row, if it was read through a join table. Not public API.
 #[doc(hidden)]

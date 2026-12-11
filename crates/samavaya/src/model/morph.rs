@@ -994,3 +994,76 @@ impl<M: Model, E: Morph> Clone for MorphParent<M, E> {
 }
 
 impl<M: Model, E: Morph> Copy for MorphParent<M, E> {}
+
+// Polymorphic join rows.
+
+/// The type and key columns of a polymorphic join row, which a `MorphToMany` relation's join
+/// row holds: a `taggable` field reads `taggable_type` and `taggable_id`.
+///
+/// ```rust,ignore
+/// #[derive(Table, Clone, Debug, PartialEq)]
+/// #[samavaya(table = "taggables")]
+/// pub struct Tagging {
+///     pub tag_id: i64,
+///     pub taggable: MorphKey<Taggable>,
+/// }
+/// ```
+pub struct MorphKey<E: Morph> {
+    /// The type column's value.
+    pub morph_type: MorphType<E>,
+    /// The key column's value.
+    pub id: E::Key,
+}
+
+impl<E: Morph> MorphKey<E> {
+    /// The type and key of `model`.
+    pub fn of<T: MorphOf<E>>(model: &T) -> Self {
+        Self {
+            morph_type: MorphType::of::<T>(),
+            id: model.key(),
+        }
+    }
+
+    /// Whether this names a model of type `T`.
+    pub fn is<T: MorphOf<E>>(&self) -> bool {
+        self.morph_type.is::<T>()
+    }
+}
+
+impl<E: Morph> Clone for MorphKey<E> {
+    fn clone(&self) -> Self {
+        Self {
+            morph_type: self.morph_type,
+            id: self.id.clone(),
+        }
+    }
+}
+
+impl<E: Morph> fmt::Debug for MorphKey<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MorphKey")
+            .field("morph_type", &self.morph_type.name())
+            .field("id", &self.id)
+            .finish()
+    }
+}
+
+impl<E: Morph> PartialEq for MorphKey<E> {
+    fn eq(&self, other: &Self) -> bool {
+        self.morph_type == other.morph_type && self.id == other.id
+    }
+}
+
+impl<'r, R: samavaya_db::Row, E: Morph> crate::query::Prefixed<'r, R> for MorphKey<E>
+where
+    MorphType<E>: Decode<'r, R::Database> + Type<R::Database>,
+    E::Key: Decode<'r, R::Database> + Type<R::Database>,
+    for<'a> &'a str: samavaya_db::ColumnIndex<R>,
+{
+    fn __from_prefixed(row: &'r R, prefix: &str) -> std::result::Result<Self, samavaya_db::Error> {
+        Ok(Self {
+            morph_type: row.try_get(format!("{prefix}type").as_str())?,
+            id: row.try_get(format!("{prefix}id").as_str())?,
+        })
+    }
+}

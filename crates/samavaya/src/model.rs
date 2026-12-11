@@ -250,11 +250,13 @@ pub use events::{
     Created, Deleted, Event, EventKind, EventSink, ForceDeleted, Restored, Updated, set_event_sink, without_events,
 };
 pub use many_to_many::{AttachItem, AttachItems, JoinRowValues, JoinValues, ManyToMany, SyncChanges};
-pub use morph::{Morph, MorphEager, MorphOf, MorphOfType, MorphQuery, MorphRelation, MorphTo, MorphType, MorphValue};
+pub use morph::{
+    Morph, MorphEager, MorphKey, MorphOf, MorphOfType, MorphQuery, MorphRelation, MorphTo, MorphType, MorphValue,
+};
 pub use relation::{
     BelongsTo, BelongsToMany, Eager, Extreme, HasMany, HasManyThrough, HasOne, HasOneThrough, IntoCount, IntoEager,
-    IntoExists, IntoRelation, JoinItem, Joined, Load, MorphMany, MorphOne, ParentValue, Relation, RelationCount,
-    RelationQuery, Scalar,
+    IntoExists, IntoRelation, JoinItem, Joined, Load, MorphMany, MorphOne, MorphToMany, MorphedByMany, ParentValue,
+    Relation, RelationCount, RelationQuery, Scalar,
 };
 pub use samavaya_macros::{Enum, Fill, Morph, create, model, update};
 pub use write::{Changes, CreateBuilder, Draft, FieldValue, Fill, Setter, UpdateBuilder, Updater};

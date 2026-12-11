@@ -20,6 +20,15 @@ pub(crate) enum Kind {
     MorphTo,
     MorphOne,
     MorphMany,
+    MorphToMany,
+    MorphedByMany,
+}
+
+impl Kind {
+    /// Whether the relation goes through a join table.
+    fn many_to_many(self) -> bool {
+        matches!(self, Kind::BelongsToMany | Kind::MorphToMany | Kind::MorphedByMany)
+    }
 }
 
 impl Kind {
@@ -29,7 +38,7 @@ impl Kind {
                 Kind::BelongsTo => "BelongsTo",
                 Kind::HasOne => "HasOne",
                 Kind::HasMany => "HasMany",
-                Kind::BelongsToMany => "BelongsToMany",
+                Kind::BelongsToMany | Kind::MorphToMany | Kind::MorphedByMany => "BelongsToMany",
                 Kind::HasOneThrough => "HasOneThrough",
                 Kind::HasManyThrough => "HasManyThrough",
                 // Polymorphic one- and many-relations are `has_*` with a type condition.
@@ -101,6 +110,8 @@ impl Attrs {
                         "with_trashed",
                     ],
                     Kind::MorphMany => &["morph", "local_key", "filter", "with_trashed"],
+                    Kind::MorphToMany => &["morph", "related_join_key", "local_key", "filter", "with_trashed"],
+                    Kind::MorphedByMany => &["morph", "foreign_join_key", "local_key", "filter", "with_trashed"],
                 };
                 let Some(name) = meta.path.get_ident().map(ToString::to_string) else {
                     return Err(meta.error("expected a relation option"));
@@ -163,7 +174,11 @@ impl Attrs {
                  `#[samavaya(through(Project::environments, Environment::deployments))]`",
             ));
         }
-        if matches!(kind, Kind::MorphOne | Kind::MorphMany) && parsed.morph.is_none() {
+        if matches!(
+            kind,
+            Kind::MorphOne | Kind::MorphMany | Kind::MorphToMany | Kind::MorphedByMany
+        ) && parsed.morph.is_none()
+        {
             return Err(syn::Error::new(
                 span,
                 "a polymorphic relation names the `MorphTo` that points back: \
@@ -201,6 +216,8 @@ impl Relation {
             "MorphTo" => Kind::MorphTo,
             "MorphOne" => Kind::MorphOne,
             "MorphMany" => Kind::MorphMany,
+            "MorphToMany" => Kind::MorphToMany,
+            "MorphedByMany" => Kind::MorphedByMany,
             _ => return Ok(None),
         };
         let PathArguments::AngleBracketed(args) = &segment.arguments else {
@@ -220,10 +237,17 @@ impl Relation {
             ));
         };
         let join = types.next();
-        if join.is_some() && kind != Kind::BelongsToMany {
+        if join.is_some() && !kind.many_to_many() {
             return Err(syn::Error::new(
                 field.ty.span(),
-                "only `BelongsToMany` takes a join row",
+                "only `BelongsToMany`, `MorphToMany` and `MorphedByMany` take a join row",
+            ));
+        }
+        if join.is_none() && matches!(kind, Kind::MorphToMany | Kind::MorphedByMany) {
+            return Err(syn::Error::new(
+                field.ty.span(),
+                "a polymorphic many-to-many relation names its join row, which holds the `MorphKey`: \
+                 `MorphToMany<Tag, Tagging>`",
             ));
         }
 
@@ -231,7 +255,15 @@ impl Relation {
             (Kind::BelongsTo | Kind::HasOne | Kind::HasOneThrough | Kind::MorphTo | Kind::MorphOne, Some(inner)) => {
                 inner.clone()
             }
-            (Kind::HasMany | Kind::BelongsToMany | Kind::HasManyThrough | Kind::MorphMany, Some(_)) => {
+            (
+                Kind::HasMany
+                | Kind::BelongsToMany
+                | Kind::HasManyThrough
+                | Kind::MorphMany
+                | Kind::MorphToMany
+                | Kind::MorphedByMany,
+                Some(_),
+            ) => {
                 return Err(syn::Error::new(
                     first.span(),
                     "a to-many relation holds models, not `Option`s",
@@ -297,7 +329,7 @@ impl Relation {
 
 /// The type and key columns of the `MorphTo` a path names (`Comment::commentable`), and the
 /// statement that checks a model is among its models.
-fn morph_columns(path: &syn::Path, model: &Ident) -> syn::Result<(String, String, TokenStream)> {
+fn morph_columns(path: &syn::Path, model: &Type) -> syn::Result<(String, String, TokenStream)> {
     let Some(last) = path.segments.last() else {
         return Err(syn::Error::new(
             path.span(),
@@ -573,8 +605,14 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
 
         // A polymorphic relation's type condition, and the check that this model is among the
         // `MorphTo`'s models.
+        // The model the type column names: this one, or the related one of a `MorphedByMany`.
+        let morph_model: Type = if relation.kind == Kind::MorphedByMany {
+            related.clone()
+        } else {
+            syn::parse_quote!(#name)
+        };
         let morph = match &relation.attrs.morph {
-            Some(path) => Some(morph_columns(path, name)?),
+            Some(path) => Some(morph_columns(path, &morph_model)?),
             None => None,
         };
         let (morph_condition, morph_check_call) = match &morph {
@@ -582,7 +620,7 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
                 quote! {
                     ::core::option::Option::Some(#private::MorphCondition {
                         column: #type_column,
-                        name: <#name as #krate::model::Model>::MORPH,
+                        name: <#morph_model as #krate::model::Model>::MORPH,
                     })
                 },
                 check.clone(),
@@ -689,7 +727,7 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
                     quote!(::core::option::Option::None),
                 )
             }
-            Kind::BelongsToMany => {
+            Kind::BelongsToMany | Kind::MorphToMany | Kind::MorphedByMany => {
                 let local = local(&relation.attrs.local_key)?;
                 let local_ident = local.ident;
                 let local_column = local.column;
@@ -706,16 +744,22 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
                         quote!(#table)
                     }
                 };
-                let parent_join = relation
+                let mut parent_join = relation
                     .attrs
                     .foreign_join_key
                     .clone()
                     .unwrap_or_else(|| format!("{snake}_id"));
-                let related_join = relation
+                let mut related_join = relation
                     .attrs
                     .related_join_key
                     .clone()
                     .unwrap_or_else(|| format!("{related_name}_id"));
+                // The `MorphKey`'s key column holds the side the type column names.
+                match (relation.kind, &morph) {
+                    (Kind::MorphToMany, Some((_, id_column, _))) => parent_join = id_column.clone(),
+                    (Kind::MorphedByMany, Some((_, id_column, _))) => related_join = id_column.clone(),
+                    _ => {}
+                }
                 (
                     quote!(#local_column),
                     quote!(<#related as #krate::model::Model>::KEY),
@@ -819,7 +863,7 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
             Kind::BelongsTo | Kind::HasOne | Kind::HasMany | Kind::MorphOne | Kind::MorphMany => {
                 format!("The query of this model's `{}`.", relation.field_name())
             }
-            Kind::BelongsToMany => format!(
+            Kind::BelongsToMany | Kind::MorphToMany | Kind::MorphedByMany => format!(
                 "This model's `{}`: their query, and writes to the join table.",
                 relation.field_name()
             ),
@@ -828,7 +872,7 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
             }
         };
         methods.extend(match relation.kind {
-            Kind::BelongsToMany => {
+            Kind::BelongsToMany | Kind::MorphToMany | Kind::MorphedByMany => {
                 let join = relation.join.clone().unwrap_or_else(|| syn::parse_quote!(()));
                 quote! {
                     #[doc = #doc]

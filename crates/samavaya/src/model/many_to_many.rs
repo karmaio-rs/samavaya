@@ -8,10 +8,11 @@ use samavaya_db::{Decode, Type};
 
 use samavaya_db::any::Any;
 
-use super::relation::{AnyRelation, Joined, RelationQuery, Stamps};
+use super::relation::{AnyRelation, Joined, MorphCondition, RelationQuery, Stamps};
 use super::write::{CreateBuilder, FieldValue};
 use super::{Hooks, Model, connection_of, models, target};
 use crate::backend::Backend;
+use crate::backend::sealed::Sealed;
 use crate::db::{Builder, Column, Table as TableRow, Values};
 use crate::error::{Error, Result};
 use crate::model::relation::keys_in;
@@ -328,6 +329,8 @@ struct JoinRows<N: Model> {
     /// The join row's columns an insert must set.
     required: &'static [&'static str],
     stamps: Stamps<N::Db>,
+    /// A polymorphic relation's type condition, which every write keeps to.
+    morph: Option<MorphCondition>,
 }
 
 impl<N: Model> JoinRows<N> {
@@ -347,6 +350,7 @@ impl<N: Model> JoinRows<N> {
             defaults: relation.pivot_defaults(),
             required: pivot.required,
             stamps: pivot.stamps,
+            morph: relation.morph(),
         })
     }
 
@@ -363,6 +367,13 @@ impl<N: Model> JoinRows<N> {
         )];
         if let Some(keys) = keys {
             filter.push(keys_in(self.column(self.related_column), &keys));
+        }
+        if let Some(morph) = self.morph {
+            filter.push(ast::Condition::Compare(
+                self.column(morph.column),
+                Compare::Eq,
+                ast::Expr::Value(N::Db::text(morph.name.to_owned())),
+            ));
         }
         filter
     }

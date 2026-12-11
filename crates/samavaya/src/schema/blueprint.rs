@@ -338,10 +338,43 @@ impl Blueprint {
         self.morph_columns(name, true);
     }
 
+    /// Adds the columns of a polymorphic relation to models with UUID keys: `{name}_type`, and
+    /// `{name}_id` as a UUID, with an index on them.
+    pub fn uuid_morphs(&mut self, name: &str) {
+        self.morph_columns_with(name, false, Self::uuid);
+    }
+
+    /// Adds nullable columns of a polymorphic relation to models with UUID keys, and an index on
+    /// them.
+    pub fn nullable_uuid_morphs(&mut self, name: &str) {
+        self.morph_columns_with(name, true, Self::uuid);
+    }
+
+    /// Adds the columns of a polymorphic relation to models with ULID keys: `{name}_type`, and
+    /// `{name}_id` as a ULID, with an index on them.
+    pub fn ulid_morphs(&mut self, name: &str) {
+        self.morph_columns_with(name, false, Self::ulid);
+    }
+
+    /// Adds nullable columns of a polymorphic relation to models with ULID keys, and an index on
+    /// them.
+    pub fn nullable_ulid_morphs(&mut self, name: &str) {
+        self.morph_columns_with(name, true, Self::ulid);
+    }
+
     fn morph_columns(&mut self, name: &str, nullable: bool) {
+        self.morph_columns_with(name, nullable, Self::big_integer);
+    }
+
+    fn morph_columns_with(
+        &mut self,
+        name: &str,
+        nullable: bool,
+        key: for<'a> fn(&'a mut Self, &str) -> &'a mut ColumnDefinition,
+    ) {
         let (ty, id) = (format!("{name}_type"), format!("{name}_id"));
         self.string(&ty).def.nullable = nullable;
-        self.big_integer(&id).def.nullable = nullable;
+        key(self, &id).def.nullable = nullable;
         self.index([ty, id]);
     }
 

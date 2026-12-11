@@ -6,11 +6,11 @@
 
 #![cfg(all(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 
-use samavaya::db;
+use samavaya::db::{self, Table};
 use samavaya::driver::any::{AnyKind, AnyPool};
 use samavaya::model::{
-    BelongsTo, HasMany, HasManyThrough, Load, Morph, MorphMany, MorphOne, MorphRelation, MorphTo, MorphType, create,
-    model, update,
+    BelongsTo, HasMany, HasManyThrough, Load, Morph, MorphKey, MorphMany, MorphOne, MorphRelation, MorphTo,
+    MorphToMany, MorphType, MorphedByMany, create, model, update,
 };
 use samavaya::{Error, Result};
 
@@ -24,6 +24,31 @@ pub enum Commentable {
 pub enum Imageable {
     Post(Post),
     Video(Video),
+}
+
+#[derive(Morph)]
+pub enum Taggable {
+    Post(Post),
+    Video(Video),
+}
+
+/// A row of the polymorphic join table.
+#[derive(Table, Clone, Debug, PartialEq)]
+#[samavaya(table = "mo_taggables")]
+pub struct Tagging {
+    pub tag_id: i64,
+    pub taggable: MorphKey<Taggable>,
+}
+
+#[model(table = "mo_tags")]
+pub struct Tag {
+    pub id: i64,
+    pub name: String,
+
+    #[samavaya(morph = Tagging::taggable)]
+    pub posts: MorphedByMany<Post, Tagging>,
+    #[samavaya(morph = Tagging::taggable)]
+    pub videos: MorphedByMany<Video, Tagging>,
 }
 
 #[model(table = "mo_authors")]
@@ -49,6 +74,8 @@ pub struct Post {
     pub latest_comment: MorphOne<Option<Comment>>,
     #[samavaya(morph = Image::imageable)]
     pub image: MorphOne<Option<Image>>,
+    #[samavaya(morph = Tagging::taggable)]
+    pub tags: MorphToMany<Tag, Tagging>,
 }
 
 #[model(table = "mo_videos", morph = "clip")]
@@ -58,6 +85,8 @@ pub struct Video {
 
     #[samavaya(morph = Comment::commentable)]
     pub comments: MorphMany<Comment>,
+    #[samavaya(morph = Tagging::taggable)]
+    pub tags: MorphToMany<Tag, Tagging>,
 }
 
 #[model(table = "mo_comments")]
@@ -98,7 +127,7 @@ fn targets() -> Vec<(&'static str, String)> {
 }
 
 const DROP: &str = "DROP TABLE IF EXISTS mo_authors; DROP TABLE IF EXISTS mo_posts; DROP TABLE IF EXISTS mo_videos; \
-                    DROP TABLE IF EXISTS mo_comments; DROP TABLE IF EXISTS mo_images";
+                    DROP TABLE IF EXISTS mo_comments; DROP TABLE IF EXISTS mo_images; DROP TABLE IF EXISTS mo_tags; DROP TABLE IF EXISTS mo_taggables";
 
 async fn execute(sql: String) -> Result<()> {
     samavaya::driver::raw_sql(samavaya::driver::AssertSqlSafe(sql))
@@ -140,7 +169,10 @@ async fn scenario() -> Result<()> {
          CREATE TABLE mo_videos (id {id}, title VARCHAR(50) NOT NULL); \
          CREATE TABLE mo_comments (id {id}, body VARCHAR(50) NOT NULL, commentable_type VARCHAR(20) NOT NULL, \
          commentable_id BIGINT NOT NULL); \
-         CREATE TABLE mo_images (id {id}, url VARCHAR(50) NOT NULL, imageable_type VARCHAR(20), imageable_id BIGINT)"
+         CREATE TABLE mo_images (id {id}, url VARCHAR(50) NOT NULL, imageable_type VARCHAR(20), imageable_id BIGINT); \
+         CREATE TABLE mo_tags (id {id}, name VARCHAR(50) NOT NULL); \
+         CREATE TABLE mo_taggables (tag_id BIGINT NOT NULL, taggable_type VARCHAR(20) NOT NULL, \
+         taggable_id BIGINT NOT NULL)"
     ))
     .await?;
 
@@ -262,6 +294,57 @@ async fn scenario() -> Result<()> {
     assert!(constrained.imageable.is_none());
     assert_eq!(post.image().first().await?.map(|i| i.id), Some(image.id));
     let _ = orphan;
+
+    // A polymorphic join table: the type keeps the post's and the video's join rows apart.
+    let red = create!(Tag { name: "red" }).await?;
+    let blue = create!(Tag { name: "blue" }).await?;
+    post.tags().attach([&red, &blue]).await?;
+    video.tags().attach(&red).await?;
+    let names = |tags: &[Tag]| tags.iter().map(|tag| tag.name.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        names(&post.tags().query().order_by(Tag::id).get().await?),
+        ["red", "blue"]
+    );
+    assert_eq!(names(&video.tags().get().await?), ["red"]);
+    assert_eq!((red.posts().count().await?, red.videos().count().await?), (1, 1));
+    assert_eq!(blue.videos().count().await?, 0);
+    let stored: Vec<(String,)> = db::table("mo_taggables")
+        .select("taggable_type")
+        .order_by("taggable_type")
+        .get()
+        .await?;
+    assert_eq!(
+        stored.into_iter().map(|(name,)| name).collect::<Vec<_>>(),
+        ["clip", "post", "post"]
+    );
+
+    let posts = Post::query().with(Post::tags).get().await?;
+    assert!(posts[0].tags.iter().all(|tag| tag.join.taggable == MorphKey::of(&post)));
+    let tags = Tag::query()
+        .order_by(Tag::id)
+        .with((Tag::posts, Tag::videos))
+        .with_count(Tag::videos)
+        .get()
+        .await?;
+    assert_eq!((tags[0].posts.len(), tags[0].videos.count()), (1, 1));
+    assert!(tags[0].videos[0].join.taggable.is::<Video>());
+    assert_eq!(Tag::query().has(Tag::videos).count().await?, 1);
+    assert_eq!(Video::query().has(Video::tags).count().await?, 1);
+
+    // Writes keep to the type: syncing the video's tags leaves the post's alone.
+    let changes = video.tags().sync([&blue]).await?;
+    assert_eq!((changes.attached, changes.detached), (vec![blue.id], vec![red.id]));
+    assert_eq!(
+        names(&post.tags().query().order_by(Tag::id).get().await?),
+        ["red", "blue"]
+    );
+    let green = create!(post.tags() { name: "green" }).await?;
+    assert_eq!(green.posts().count().await?, 1);
+    assert_eq!(green.videos().count().await?, 0);
+    assert_eq!(post.tags().detach_all().await?, 3);
+    assert_eq!(names(&video.tags().get().await?), ["blue"]);
+    blue.videos().detach(&video).await?;
+    assert_eq!(Tagging::query().count().await?, 0);
 
     // Updating the relation changes both columns.
     let mut moved = first.clone();

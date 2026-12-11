@@ -252,6 +252,39 @@ fn writes_defaults_enums_and_comments() {
 }
 
 #[test]
+fn morphs_take_uuid_and_ulid_keys() {
+    let operation = create("images", |t| {
+        t.uuid_morphs("imageable");
+        t.nullable_ulid_morphs("owner");
+    });
+    let indexes = [
+        "CREATE INDEX \"images_imageable_type_imageable_id_index\" ON \"images\" (\"imageable_type\", \"imageable_id\")",
+        "CREATE INDEX \"images_owner_type_owner_id_index\" ON \"images\" (\"owner_type\", \"owner_id\")",
+    ];
+    check(
+        operation,
+        &[
+            "CREATE TABLE \"images\" (\"imageable_type\" VARCHAR(255) NOT NULL, \"imageable_id\" UUID NOT NULL, \
+             \"owner_type\" VARCHAR(255), \"owner_id\" CHAR(26))",
+            indexes[0],
+            indexes[1],
+        ],
+        &[
+            "CREATE TABLE `images` (`imageable_type` VARCHAR(255) NOT NULL, `imageable_id` BINARY(16) NOT NULL, \
+           `owner_type` VARCHAR(255) NULL, `owner_id` CHAR(26) NULL, \
+           INDEX `images_imageable_type_imageable_id_index` (`imageable_type`, `imageable_id`), \
+           INDEX `images_owner_type_owner_id_index` (`owner_type`, `owner_id`))",
+        ],
+        &[
+            "CREATE TABLE \"images\" (\"imageable_type\" VARCHAR(255) NOT NULL, \"imageable_id\" BLOB NOT NULL, \
+             \"owner_type\" VARCHAR(255), \"owner_id\" CHAR(26))",
+            indexes[0],
+            indexes[1],
+        ],
+    );
+}
+
+#[test]
 fn creates_composite_keys_and_morphs() {
     check(
         create("taggables", |t| {
