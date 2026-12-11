@@ -424,6 +424,8 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
                             parent: #parent_join,
                             related: #related_join,
                             columns: <#join as #krate::model::JoinItem<#related>>::COLUMNS,
+                            required: <#join as #krate::model::JoinItem<#related>>::REQUIRED,
+                            stamps: <#join as #krate::model::JoinItem<#related>>::stamps,
                             decode: <#join as #krate::model::JoinItem<#related>>::decode,
                         })
                     },

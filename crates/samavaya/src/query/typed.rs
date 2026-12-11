@@ -630,6 +630,11 @@ pub trait Table: Record + Sized {
     #[doc(hidden)]
     const __COLUMNS: &'static [&'static str] = &[];
 
+    /// The columns an insert must set, as a join row: those that aren't `Option`s, timestamps or
+    /// marked `#[samavaya(db_default)]`.
+    #[doc(hidden)]
+    const __REQUIRED: &'static [&'static str] = &[];
+
     /// A query on the table, selecting its columns, which returns `Self`s.
     fn query() -> Builder<Self, Any> {
         let mut query = Builder::from_source(ast::Source::Table(ast::Table::new(Self::NAME)), On::Default);
@@ -639,6 +644,14 @@ pub trait Table: Record + Sized {
         }];
         query
     }
+}
+
+/// The `created_at` and `updated_at` values a join-table write sets, which `#[derive(Table)]`
+/// implements for the backends its timestamp types encode for. Not public API.
+#[doc(hidden)]
+pub trait JoinStamps<DB: Backend> {
+    /// `created_at` and `updated_at` for an insert, or `updated_at` alone, with one instant.
+    fn __stamps(insert: bool) -> Vec<(&'static str, Expr<DB>)>;
 }
 
 impl<DB: Backend> Builder<(), DB> {

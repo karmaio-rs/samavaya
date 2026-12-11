@@ -243,10 +243,12 @@ use std::sync::Arc;
 
 use samavaya_db::Database;
 
+#[doc(inline)]
+pub use crate::joined;
 pub use events::{
     Created, Deleted, Event, EventKind, EventSink, ForceDeleted, Restored, Updated, set_event_sink, without_events,
 };
-pub use many_to_many::{AttachItem, AttachItems, ManyToMany, SyncChanges};
+pub use many_to_many::{AttachItem, AttachItems, JoinRowValues, JoinValues, ManyToMany, SyncChanges};
 pub use relation::{
     BelongsTo, BelongsToMany, Eager, Extreme, HasMany, HasOne, IntoCount, IntoEager, IntoRelation, JoinItem, Joined,
     Load, ParentValue, Relation, RelationCount, RelationQuery, Scalar,
@@ -698,6 +700,13 @@ async fn write_deleted_at<M: Model>(model: &M) -> Result<()> {
 /// What the generated model methods call. Not public API.
 #[doc(hidden)]
 pub mod __private {
+    /// A timestamp type a join row's `created_at` or `updated_at` field can have on `DB`. Named
+    /// in `#[derive(Table)]`'s bounds, which mention the backend so a table whose fields aren't
+    /// timestamps still compiles.
+    pub trait StampValue<DB: crate::Backend>: super::Timestamp + crate::db::IntoExpr<DB> + Clone {}
+
+    impl<DB: crate::Backend, T: super::Timestamp + crate::db::IntoExpr<DB> + Clone> StampValue<DB> for T {}
+
     pub use super::relation::{
         AnyRelation, Definition, ForeignKey, Kind, OfMany, Parent, Pivot, Present, Related, Slot, key_of, reader,
         relation_for, type_id_of,

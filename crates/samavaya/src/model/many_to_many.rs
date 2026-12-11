@@ -6,10 +6,13 @@ use std::marker::PhantomData;
 
 use samavaya_db::{Decode, Type};
 
-use super::relation::{AnyRelation, Joined, RelationQuery};
-use super::write::CreateBuilder;
+use samavaya_db::any::Any;
+
+use super::relation::{AnyRelation, Joined, RelationQuery, Stamps};
+use super::write::{CreateBuilder, FieldValue};
 use super::{Hooks, Model, connection_of, models, target};
-use crate::db::{Builder, Column, Values};
+use crate::backend::Backend;
+use crate::db::{Builder, Column, Table as TableRow, Values};
 use crate::error::{Error, Result};
 use crate::model::relation::keys_in;
 use crate::query::{IntoExpr, execute};
@@ -60,14 +63,16 @@ impl<K> Default for SyncChanges<K> {
 }
 
 /// A related model to link: a model (`&tag`), its key (`5`), or either paired with values for
-/// the join row's other columns (`(&tag, db::values! { pinned: true })`).
-pub trait AttachItem<N: Model> {
+/// the join row's other columns, typed (`(&role, joined!(Membership { level: "admin" }))`) or
+/// not (`(&tag, db::values! { pinned: true })`). A [`joined!`](crate::model::joined) value must
+/// be of the relation's join-row struct `J`.
+pub trait AttachItem<N: Model, J = ()> {
     #[doc(hidden)]
     fn __item(self) -> (N::Key, Values<N::Db>);
 }
 
 /// Related models to link: one [`AttachItem`], or an array, `Vec` or slice of them.
-pub trait AttachItems<N: Model> {
+pub trait AttachItems<N: Model, J = ()> {
     #[doc(hidden)]
     fn __items(self) -> Vec<(N::Key, Values<N::Db>)>;
 }
@@ -75,45 +80,57 @@ pub trait AttachItems<N: Model> {
 /// Implements both traits for a single item.
 macro_rules! item {
     (impl<$($g:ident),*> for $ty:ty where $($bounds:tt)*) => {
-        impl<$($g),*> AttachItems<N> for $ty where $($bounds)* {
+        impl<$($g,)* J> AttachItems<N, J> for $ty where $($bounds)* {
             fn __items(self) -> Vec<(N::Key, Values<N::Db>)> {
-                vec![<Self as AttachItem<N>>::__item(self)]
+                vec![<Self as AttachItem<N, J>>::__item(self)]
             }
         }
     };
 }
 
-impl<N: Model> AttachItem<N> for &N {
+impl<N: Model, J> AttachItem<N, J> for &N {
     fn __item(self) -> (N::Key, Values<N::Db>) {
         (self.key(), Values::new())
     }
 }
 item!(impl<N> for &N where N: Model);
 
-impl<N: Model, J> AttachItem<N> for &Joined<N, J> {
+impl<N: Model, J, I> AttachItem<N, J> for &Joined<N, I> {
     fn __item(self) -> (N::Key, Values<N::Db>) {
         (self.key(), Values::new())
     }
 }
-item!(impl<N, J> for &Joined<N, J> where N: Model);
+item!(impl<N, I> for &Joined<N, I> where N: Model);
 
-impl<N: Model, T: AttachItem<N>> AttachItem<N> for (T, Values<N::Db>) {
+impl<N: Model, J, T: AttachItem<N, J>> AttachItem<N, J> for (T, Values<N::Db>) {
     fn __item(self) -> (N::Key, Values<N::Db>) {
         (self.0.__item().0, self.1)
     }
 }
-item!(impl<N, T> for (T, Values<N::Db>) where N: Model, T: AttachItem<N>);
+item!(impl<N, T> for (T, Values<N::Db>) where N: Model, T: AttachItem<N, J>);
+
+impl<N: Model, J, T: AttachItem<N, J>> AttachItem<N, J> for (T, JoinValues<J, N::Db>) {
+    fn __item(self) -> (N::Key, Values<N::Db>) {
+        (self.0.__item().0, self.1.values)
+    }
+}
+
+impl<N: Model, J, T: AttachItem<N, J>> AttachItems<N, J> for (T, JoinValues<J, N::Db>) {
+    fn __items(self) -> Vec<(N::Key, Values<N::Db>)> {
+        vec![self.__item()]
+    }
+}
 
 macro_rules! key_items {
     ($($ty:ty),*) => {$(
-        impl<N: Model<Key = $ty>> AttachItem<N> for $ty {
+        impl<N: Model<Key = $ty>, J> AttachItem<N, J> for $ty {
             fn __item(self) -> (N::Key, Values<N::Db>) {
                 (self, Values::new())
             }
         }
         item!(impl<N> for $ty where N: Model<Key = $ty>);
 
-        impl<N: Model<Key = $ty>> AttachItem<N> for &$ty {
+        impl<N: Model<Key = $ty>, J> AttachItem<N, J> for &$ty {
             fn __item(self) -> (N::Key, Values<N::Db>) {
                 (*self, Values::new())
             }
@@ -124,21 +141,21 @@ macro_rules! key_items {
 
 key_items!(i16, i32, i64, u16, u32, u64);
 
-impl<N: Model<Key = String>> AttachItem<N> for String {
+impl<N: Model<Key = String>, J> AttachItem<N, J> for String {
     fn __item(self) -> (N::Key, Values<N::Db>) {
         (self, Values::new())
     }
 }
 item!(impl<N> for String where N: Model<Key = String>);
 
-impl<N: Model<Key = String>> AttachItem<N> for &String {
+impl<N: Model<Key = String>, J> AttachItem<N, J> for &String {
     fn __item(self) -> (N::Key, Values<N::Db>) {
         (self.clone(), Values::new())
     }
 }
 item!(impl<N> for &String where N: Model<Key = String>);
 
-impl<N: Model<Key = String>> AttachItem<N> for &str {
+impl<N: Model<Key = String>, J> AttachItem<N, J> for &str {
     fn __item(self) -> (N::Key, Values<N::Db>) {
         (self.to_owned(), Values::new())
     }
@@ -150,14 +167,14 @@ mod uuid_items {
     use super::{AttachItem, AttachItems, Model, Values};
     use samavaya_db::types::Uuid;
 
-    impl<N: Model<Key = Uuid>> AttachItem<N> for Uuid {
+    impl<N: Model<Key = Uuid>, J> AttachItem<N, J> for Uuid {
         fn __item(self) -> (N::Key, Values<N::Db>) {
             (self, Values::new())
         }
     }
     item!(impl<N> for Uuid where N: Model<Key = Uuid>);
 
-    impl<N: Model<Key = Uuid>> AttachItem<N> for &Uuid {
+    impl<N: Model<Key = Uuid>, J> AttachItem<N, J> for &Uuid {
         fn __item(self) -> (N::Key, Values<N::Db>) {
             (*self, Values::new())
         }
@@ -165,33 +182,136 @@ mod uuid_items {
     item!(impl<N> for &Uuid where N: Model<Key = Uuid>);
 }
 
-impl<N: Model, T: AttachItem<N>, const L: usize> AttachItems<N> for [T; L] {
+impl<N: Model, J, T: AttachItem<N, J>, const L: usize> AttachItems<N, J> for [T; L] {
     fn __items(self) -> Vec<(N::Key, Values<N::Db>)> {
         self.into_iter().map(AttachItem::__item).collect()
     }
 }
 
-impl<N: Model, T: AttachItem<N>> AttachItems<N> for Vec<T> {
+impl<N: Model, J, T: AttachItem<N, J>> AttachItems<N, J> for Vec<T> {
     fn __items(self) -> Vec<(N::Key, Values<N::Db>)> {
         self.into_iter().map(AttachItem::__item).collect()
     }
 }
 
-impl<'a, N: Model, T> AttachItems<N> for &'a [T]
+impl<'a, N: Model, J, T> AttachItems<N, J> for &'a [T]
 where
-    &'a T: AttachItem<N>,
+    &'a T: AttachItem<N, J>,
 {
     fn __items(self) -> Vec<(N::Key, Values<N::Db>)> {
         self.iter().map(AttachItem::__item).collect()
     }
 }
 
-impl<'a, N: Model, T> AttachItems<N> for &'a Vec<T>
+impl<'a, N: Model, J, T> AttachItems<N, J> for &'a Vec<T>
 where
-    &'a T: AttachItem<N>,
+    &'a T: AttachItem<N, J>,
 {
     fn __items(self) -> Vec<(N::Key, Values<N::Db>)> {
         self.iter().map(AttachItem::__item).collect()
+    }
+}
+
+/// Typed values for columns of a join row `J`, from [`joined!`](crate::model::joined): each
+/// field names a column of `J` and takes a value of its type.
+///
+/// ```
+/// # use samavaya::model::{BelongsToMany, JoinValues, joined, model};
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # pub struct Membership { pub user_id: i64, pub role_id: i64, pub level: String }
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # pub struct Grant { pub user_id: i64, pub role_id: i64, pub note: String }
+/// # #[model] pub struct Role { pub id: i64 }
+/// # #[model] pub struct User { pub id: i64, pub roles: BelongsToMany<Role, Membership> }
+/// async fn example(user: User, role: Role) -> samavaya::Result<()> {
+///     user.roles().attach((&role, joined!(Membership { level: "owner" }))).await
+/// }
+/// ```
+///
+/// A column the join row doesn't have, a value of another type, and another struct's values
+/// fail to compile:
+///
+/// ```compile_fail
+/// # use samavaya::model::{BelongsToMany, JoinValues, joined, model};
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # pub struct Membership { pub user_id: i64, pub role_id: i64, pub level: String }
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # pub struct Grant { pub user_id: i64, pub role_id: i64, pub note: String }
+/// # #[model] pub struct Role { pub id: i64 }
+/// # #[model] pub struct User { pub id: i64, pub roles: BelongsToMany<Role, Membership> }
+/// let values: JoinValues<Membership> = joined!(Membership { rank: "owner" });
+/// ```
+///
+/// ```compile_fail
+/// # use samavaya::model::{BelongsToMany, JoinValues, joined, model};
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # pub struct Membership { pub user_id: i64, pub role_id: i64, pub level: String }
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # pub struct Grant { pub user_id: i64, pub role_id: i64, pub note: String }
+/// # #[model] pub struct Role { pub id: i64 }
+/// # #[model] pub struct User { pub id: i64, pub roles: BelongsToMany<Role, Membership> }
+/// let values: JoinValues<Membership> = joined!(Membership { level: 5 });
+/// ```
+///
+/// ```compile_fail
+/// # use samavaya::model::{BelongsToMany, JoinValues, joined, model};
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # pub struct Membership { pub user_id: i64, pub role_id: i64, pub level: String }
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # pub struct Grant { pub user_id: i64, pub role_id: i64, pub note: String }
+/// # #[model] pub struct Role { pub id: i64 }
+/// # #[model] pub struct User { pub id: i64, pub roles: BelongsToMany<Role, Membership> }
+/// async fn example(user: User, role: Role) -> samavaya::Result<()> {
+///     user.roles().attach((&role, joined!(Grant { note: "x" }))).await
+/// }
+/// ```
+pub struct JoinValues<J, DB: Backend = Any> {
+    values: Values<DB>,
+    marker: PhantomData<fn() -> J>,
+}
+
+impl<J: TableRow, DB: Backend> JoinValues<J, DB> {
+    #[doc(hidden)]
+    pub fn __new() -> Self {
+        Self {
+            values: Values::new(),
+            marker: PhantomData,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn __set<T, V>(mut self, column: Column<J, T>, value: V) -> Self
+    where
+        T: IntoExpr<DB> + Clone + 'static,
+        V: FieldValue<T>,
+    {
+        self.values = self.values.set(column.name(), value.into_field());
+        self
+    }
+}
+
+impl<J, DB: Backend> fmt::Debug for JoinValues<J, DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.values.columns()).finish()
+    }
+}
+
+/// The values [`update_join_row`](ManyToMany::update_join_row) sets: [`Values`], or a
+/// [`joined!`](crate::model::joined) value of the relation's join row `J`.
+pub trait JoinRowValues<DB: Backend, J> {
+    #[doc(hidden)]
+    fn __values(self) -> Values<DB>;
+}
+
+impl<DB: Backend, J> JoinRowValues<DB, J> for Values<DB> {
+    fn __values(self) -> Values<DB> {
+        self
+    }
+}
+
+impl<DB: Backend, J> JoinRowValues<DB, J> for JoinValues<J, DB> {
+    fn __values(self) -> Values<DB> {
+        self.values
     }
 }
 
@@ -205,6 +325,9 @@ struct JoinRows<N: Model> {
     related_column: &'static str,
     parent: ast::Expr<Value<N::Db>>,
     defaults: Vec<(&'static str, ast::Expr<Value<N::Db>>)>,
+    /// The join row's columns an insert must set.
+    required: &'static [&'static str],
+    stamps: Stamps<N::Db>,
 }
 
 impl<N: Model> JoinRows<N> {
@@ -222,6 +345,8 @@ impl<N: Model> JoinRows<N> {
             related_column: pivot.related,
             parent,
             defaults: relation.pivot_defaults(),
+            required: pivot.required,
+            stamps: pivot.stamps,
         })
     }
 
@@ -243,6 +368,8 @@ impl<N: Model> JoinRows<N> {
     }
 
     async fn insert(&self, items: Vec<(N::Key, Values<N::Db>)>) -> Result<()> {
+        // One instant for every row's timestamps.
+        let stamps = (self.stamps)(true);
         // One insert per run of rows with the same columns.
         let mut batches: Vec<Batch<N::Db>> = Vec::new();
         for (key, values) in items {
@@ -252,11 +379,23 @@ impl<N: Model> JoinRows<N> {
                 columns.push(column);
                 row.push(value);
             }
-            for (column, value) in &self.defaults {
+            for (column, value) in self.defaults.iter().chain(&stamps) {
                 if !columns.iter().any(|c| c == column) {
                     columns.push(Name::Borrowed(column));
                     row.push(value.clone());
                 }
+            }
+            let missing: Vec<&'static str> = self
+                .required
+                .iter()
+                .copied()
+                .filter(|required| !columns.iter().any(|c| c == required))
+                .collect();
+            if !missing.is_empty() {
+                return Err(Error::MissingColumns {
+                    model: self.table,
+                    fields: missing,
+                });
             }
             match batches.last_mut() {
                 Some((batch, rows)) if *batch == columns => rows.push(row),
@@ -289,9 +428,14 @@ impl<N: Model> JoinRows<N> {
         execute(&target::<N>(), &Statement::Delete(delete)).await
     }
 
-    async fn update(&self, key: N::Key, values: Values<N::Db>) -> Result<u64> {
+    async fn update(&self, key: N::Key, mut values: Values<N::Db>) -> Result<u64> {
         if values.is_empty() {
             return Ok(0);
+        }
+        for (column, value) in (self.stamps)(false) {
+            if !values.columns().any(|c| c == column) {
+                values.entries.push((Name::Borrowed(column), Vec::new(), value));
+            }
         }
         let update = Update {
             table: Table::new(self.table),
@@ -337,6 +481,34 @@ impl<P: Model, N: Model, J> ManyToMany<P, N, J> {
     /// The query of the related models, to add clauses to.
     pub fn query(&self) -> Builder<N, N::Db> {
         self.query.clone()
+    }
+
+    /// The query of the related models with their join rows, which reads
+    /// [`Joined<N, J>`](super::Joined)s rather than loading them onto the parent. It takes the
+    /// clauses of any query, including the join row's typed columns, and pages:
+    ///
+    /// ```rust,ignore
+    /// let roles = user.roles().joined()
+    ///     .order_by(Membership::created_at.desc())
+    ///     .paginate(15).page(2).await?;
+    /// let role = user.roles().joined().filter(Role::id.eq(2)).first().await?;
+    /// let expires_at = role.and_then(|role| role.join.expires_at);
+    /// ```
+    ///
+    /// The related models' own relations load with `load` on the models afterwards.
+    pub fn joined(&self) -> Builder<Joined<N, J>, N::Db>
+    where
+        J: TableRow,
+    {
+        let pivot = self.relation.pivot().expect("a many-to-many relation has a join table");
+        let mut query = self.query.clone();
+        for &column in pivot.columns {
+            query.select.columns.push(ast::Selection {
+                expr: ast::Expr::Column(ast::ColumnRef::new(Some(Name::Borrowed(pivot.table)), column)),
+                alias: Some(format!("__pivot_{column}").into()),
+            });
+        }
+        query.retype()
     }
 
     /// The related models.
@@ -395,7 +567,7 @@ impl<P: Model, N: Model, J> ManyToMany<P, N, J> {
     ///
     /// Returns an error if an insert fails, for example on a unique index of the join table
     /// when a model is linked already.
-    pub async fn attach(&self, items: impl AttachItems<N>) -> Result<()> {
+    pub async fn attach(&self, items: impl AttachItems<N, J>) -> Result<()> {
         let items = items.__items();
         if items.is_empty() {
             return Ok(());
@@ -409,7 +581,7 @@ impl<P: Model, N: Model, J> ManyToMany<P, N, J> {
     /// # Errors
     ///
     /// Returns an error if a query fails.
-    pub async fn detach(&self, items: impl AttachItems<N>) -> Result<u64>
+    pub async fn detach(&self, items: impl AttachItems<N, J>) -> Result<u64>
     where
         N::Key: for<'r> Decode<'r, N::Db> + Type<N::Db>,
     {
@@ -457,7 +629,7 @@ impl<P: Model, N: Model, J> ManyToMany<P, N, J> {
     /// # Errors
     ///
     /// Returns an error if a query fails; nothing changes then.
-    pub async fn sync(&self, items: impl AttachItems<N>) -> Result<SyncChanges<N::Key>>
+    pub async fn sync(&self, items: impl AttachItems<N, J>) -> Result<SyncChanges<N::Key>>
     where
         N::Key: for<'r> Decode<'r, N::Db> + Type<N::Db>,
     {
@@ -498,7 +670,7 @@ impl<P: Model, N: Model, J> ManyToMany<P, N, J> {
     /// # Errors
     ///
     /// Returns an error if a query fails; nothing changes then.
-    pub async fn toggle(&self, items: impl AttachItems<N>) -> Result<SyncChanges<N::Key>>
+    pub async fn toggle(&self, items: impl AttachItems<N, J>) -> Result<SyncChanges<N::Key>>
     where
         N::Key: for<'r> Decode<'r, N::Db> + Type<N::Db>,
     {
@@ -526,14 +698,20 @@ impl<P: Model, N: Model, J> ManyToMany<P, N, J> {
             .await
     }
 
-    /// Sets columns of a related model's join row, and returns how many rows were updated.
+    /// Sets columns of a related model's join row, from [`Values`] or a
+    /// [`joined!`](crate::model::joined) value, and returns how many rows were updated. A join
+    /// row with `updated_at` gets the current time there, unless the values set it.
     ///
     /// # Errors
     ///
     /// Returns an error if the update fails.
-    pub async fn update_join_row(&self, item: impl AttachItem<N>, values: Values<N::Db>) -> Result<u64> {
+    pub async fn update_join_row(
+        &self,
+        item: impl AttachItem<N, J>,
+        values: impl JoinRowValues<N::Db, J>,
+    ) -> Result<u64> {
         let (key, _) = item.__item();
-        self.rows()?.update(key, values).await
+        self.rows()?.update(key, values.__values()).await
     }
 }
 
@@ -550,7 +728,7 @@ impl<P: Model, N: Model + Hooks, J> ManyToMany<P, N, J> {
                 let mut created = Vec::with_capacity(creates.len());
                 for create in creates {
                     let model = create.await?;
-                    self.attach(&model).await?;
+                    self.rows()?.insert(vec![(model.key(), Values::new())]).await?;
                     created.push(model);
                 }
                 Ok(created)
@@ -577,4 +755,40 @@ impl<P: Model, N: Model, J> fmt::Debug for ManyToMany<P, N, J> {
             .field("query", &self.query)
             .finish()
     }
+}
+
+/// Typed values for a join row's columns, for [`attach`](ManyToMany::attach),
+/// [`sync`](ManyToMany::sync), [`toggle`](ManyToMany::toggle) and
+/// [`update_join_row`](ManyToMany::update_join_row): `joined!(Membership { level: "owner" })`.
+///
+/// Each field names a column of the join-row struct, a `#[derive(Table)]`, and takes a value of
+/// its type, as in `create!`; `joined!(Membership { level })` is short for `level: level`. A
+/// wrong field or value fails to compile, and so does a join row other than the relation's.
+///
+/// ```rust,ignore
+/// user.roles().attach((&role, joined!(Membership { level: "admin", expires_at: None }))).await?;
+/// user.roles().sync([(1, joined!(Membership { level: "owner" }))]).await?;
+/// user.roles().update_join_row(&role, joined!(Membership { level })).await?;
+/// ```
+///
+/// Inserting a join row checks its required columns first: every column that isn't an `Option`,
+/// a timestamp or marked `#[samavaya(db_default)]` (and isn't a key the relation sets), returning
+/// [`Error::MissingColumns`](crate::Error::MissingColumns) before any query runs.
+#[macro_export]
+macro_rules! joined {
+    ($join:path { $($field:ident $(: $value:expr)?),* $(,)? }) => {
+        $crate::model::JoinValues::<$join, _>::__new()
+            $(.__set(<$join>::$field, $crate::__joined_value!($field $(: $value)?)))*
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __joined_value {
+    ($field:ident) => {
+        $field
+    };
+    ($field:ident : $value:expr) => {
+        $value
+    };
 }

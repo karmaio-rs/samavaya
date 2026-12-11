@@ -90,6 +90,7 @@ pub struct Role {
 pub struct RoleUser {
     pub user_id: i64,
     pub role_id: i64,
+    #[samavaya(db_default)]
     pub level: String,
 }
 

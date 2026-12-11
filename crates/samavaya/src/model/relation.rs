@@ -16,7 +16,9 @@ use crate::backend::Backend;
 use crate::backend::sealed::Sealed;
 use crate::db::{Builder, Column, Table};
 use crate::error::{Error, Result};
-use crate::query::{Boxed, Condition, Expr, IntoCondition, IntoExpr, IntoOrder, Number, Order, Prefixed, number_cast};
+use crate::query::{
+    Boxed, Condition, Expr, IntoCondition, IntoExpr, IntoOrder, JoinStamps, Number, Order, Prefixed, number_cast,
+};
 use crate::sql::Value;
 use crate::sql::ast::{self, Aggregate, Cast, Compare, Distinct, InList, JoinKind, Name, Select};
 
@@ -643,6 +645,25 @@ impl<N, J> Joined<N, J> {
     }
 }
 
+/// A related model and its join row read from one row: from
+/// [`ManyToMany::joined`](super::ManyToMany::joined), whose query selects the join row's
+/// columns under `__pivot_`.
+impl<'r, R, N, J> samavaya_db::FromRow<'r, R> for Joined<N, J>
+where
+    R: samavaya_db::Row,
+    N: samavaya_db::FromRow<'r, R>,
+    J: Prefixed<'r, R>,
+{
+    fn from_row(row: &'r R) -> std::result::Result<Self, samavaya_db::Error> {
+        Ok(Self {
+            model: N::from_row(row)?,
+            join: J::__from_prefixed(row, "__pivot_")?,
+        })
+    }
+}
+
+impl<N, J> crate::db::Record for Joined<N, J> {}
+
 impl<N, J> Deref for Joined<N, J> {
     type Target = N;
 
@@ -661,6 +682,13 @@ pub trait JoinItem<N: Model>: 'static {
     const COLUMNS: &'static [&'static str];
 
     #[doc(hidden)]
+    const REQUIRED: &'static [&'static str];
+
+    /// The timestamps a write sets: both for an insert, `updated_at` for an update.
+    #[doc(hidden)]
+    fn stamps(insert: bool) -> Vec<(&'static str, ast::Expr<Value<N::Db>>)>;
+
+    #[doc(hidden)]
     fn decode(row: &Row<N::Db>, prefix: &str) -> std::result::Result<Option<Rc<dyn Any>>, samavaya_db::Error>;
 
     #[doc(hidden)]
@@ -674,6 +702,12 @@ impl<N: Model> JoinItem<N> for () {
     type Item = N;
 
     const COLUMNS: &'static [&'static str] = &[];
+
+    const REQUIRED: &'static [&'static str] = &[];
+
+    fn stamps(_: bool) -> Vec<(&'static str, ast::Expr<Value<N::Db>>)> {
+        Vec::new()
+    }
 
     fn decode(_: &Row<N::Db>, _: &str) -> std::result::Result<Option<Rc<dyn Any>>, samavaya_db::Error> {
         Ok(None)
@@ -691,11 +725,20 @@ impl<N: Model> JoinItem<N> for () {
 impl<N, J> JoinItem<N> for J
 where
     N: Model,
-    J: Table + Clone + fmt::Debug + PartialEq + for<'r> Prefixed<'r, Row<N::Db>> + 'static,
+    J: Table + JoinStamps<N::Db> + Clone + fmt::Debug + PartialEq + for<'r> Prefixed<'r, Row<N::Db>> + 'static,
 {
     type Item = Joined<N, J>;
 
     const COLUMNS: &'static [&'static str] = J::__COLUMNS;
+
+    const REQUIRED: &'static [&'static str] = J::__REQUIRED;
+
+    fn stamps(insert: bool) -> Vec<(&'static str, ast::Expr<Value<N::Db>>)> {
+        J::__stamps(insert)
+            .into_iter()
+            .map(|(column, value)| (column, value.0))
+            .collect()
+    }
 
     fn decode(row: &Row<N::Db>, prefix: &str) -> std::result::Result<Option<Rc<dyn Any>>, samavaya_db::Error> {
         Ok(Some(Rc::new(J::__from_prefixed(row, prefix)?)))
@@ -852,6 +895,10 @@ pub struct OfMany {
     pub descending: bool,
 }
 
+/// The timestamps a join-table write sets: `created_at` and `updated_at` for an insert, or
+/// `updated_at` alone.
+pub(crate) type Stamps<DB> = fn(bool) -> Vec<(&'static str, ast::Expr<Value<DB>>)>;
+
 /// A many-to-many relation's join table. Not public API.
 #[doc(hidden)]
 pub struct Pivot<N: Model> {
@@ -862,6 +909,9 @@ pub struct Pivot<N: Model> {
     pub related: &'static str,
     /// The join row's columns.
     pub columns: &'static [&'static str],
+    /// The join row's columns an insert must set.
+    pub required: &'static [&'static str],
+    pub stamps: Stamps<N::Db>,
     pub decode: DecodeJoin<N::Db>,
 }
 

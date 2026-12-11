@@ -81,7 +81,7 @@ pub use samavaya_macros::Table;
 /// What the macros expand to. Not public API.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::query::{Prefixed, RawBuilder, Reader, TargetRef};
+    pub use crate::query::{JoinStamps, Prefixed, RawBuilder, Reader, TargetRef};
 }
 
 use crate::error::Result;

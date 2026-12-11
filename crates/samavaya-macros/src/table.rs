@@ -48,6 +48,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     let mut columns = Vec::new();
     let mut names = Vec::new();
+    let mut required = Vec::new();
+    let mut created_at = None;
+    let mut updated_at = None;
     for field in &fields.named {
         let attrs = FieldAttrs::parse(&field.attrs).map_err(|e| syn::Error::new(field.span(), e.to_string()))?;
         if attrs.skip || attrs.flatten {
@@ -58,6 +61,15 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         // A `try_from` column holds the type the field converts from.
         let ty = attrs.try_from.as_ref().unwrap_or(&field.ty);
         let doc = format!("The `{column}` column.");
+        let stamp = ident == "created_at" || ident == "updated_at";
+        if ident == "created_at" {
+            created_at = Some((ty.clone(), column.clone()));
+        } else if ident == "updated_at" {
+            updated_at = Some((ty.clone(), column.clone()));
+        }
+        if !stamp && !attrs.db_default && from_row::option_inner(ty).is_none() {
+            required.push(column.clone());
+        }
         names.push(column.clone());
         columns.push(quote! {
             #[doc = #doc]
@@ -74,6 +86,40 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     )?;
     let query_doc = format!("A query on `{table}`, which returns `{name}`s.");
 
+    // Join-table writes set the timestamps, with one instant when both have the same type.
+    let mut stamp_generics = input.generics.clone();
+    stamp_generics.params.push(parse_quote!(__DB: #krate::Backend));
+    let (stamp_impl_generics, _, _) = stamp_generics.split_for_impl();
+    let mut stamp_where = where_clause.cloned().unwrap_or_else(|| parse_quote!(where));
+    for (ty, _) in created_at.iter().chain(&updated_at) {
+        stamp_where
+            .predicates
+            .push(parse_quote!(#ty: #krate::model::__private::StampValue<__DB>));
+    }
+    let same_type = matches!((&created_at, &updated_at), (Some((a, _)), Some((b, _))) if quote!(#a).to_string() == quote!(#b).to_string());
+    let push = |stamp: &Option<(syn::Type, String)>, insert_only: bool, shared: bool| match stamp {
+        Some((ty, column)) => {
+            let now = if shared {
+                quote!(::core::clone::Clone::clone(&now))
+            } else {
+                quote!(<#ty as #krate::model::Timestamp>::now())
+            };
+            let push = quote! {
+                stamps.push((#column, #krate::db::IntoExpr::<__DB>::into_expr(#now)));
+            };
+            if insert_only { quote!(if insert { #push }) } else { push }
+        }
+        None => quote!(),
+    };
+    let shared_now = if same_type {
+        let (ty, _) = created_at.as_ref().expect("checked above");
+        quote!(let now = <#ty as #krate::model::Timestamp>::now();)
+    } else {
+        quote!()
+    };
+    let push_created = push(&created_at, true, same_type);
+    let push_updated = push(&updated_at, false, same_type);
+
     Ok(quote! {
         #from_row
 
@@ -84,6 +130,19 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         impl #impl_generics #krate::db::Table for #name #ty_generics #where_clause {
             const NAME: &'static str = #table;
             const __COLUMNS: &'static [&'static str] = &[#(#names),*];
+            const __REQUIRED: &'static [&'static str] = &[#(#required),*];
+        }
+
+        #[automatically_derived]
+        impl #stamp_impl_generics #krate::db::__private::JoinStamps<__DB> for #name #ty_generics #stamp_where {
+            #[allow(unused_variables, unused_mut, reason = "a table without timestamps sets none")]
+            fn __stamps(insert: bool) -> ::std::vec::Vec<(&'static str, #krate::db::Expr<__DB>)> {
+                let mut stamps = ::std::vec::Vec::new();
+                #shared_now
+                #push_created
+                #push_updated
+                stamps
+            }
         }
 
         #[automatically_derived]
