@@ -43,6 +43,7 @@ struct Attrs {
     filter: Option<Expr>,
     /// The column to order by (the key when `None`), and whether descending.
     of_many: Option<(Option<Expr>, bool)>,
+    with_trashed: bool,
 }
 
 impl Attrs {
@@ -54,7 +55,7 @@ impl Attrs {
                     Ok(meta.value()?.parse::<LitStr>()?.value())
                 };
                 let allowed: &[&str] = match kind {
-                    Kind::BelongsTo => &["foreign_key", "owner_key", "filter"],
+                    Kind::BelongsTo => &["foreign_key", "owner_key", "filter", "with_trashed"],
                     Kind::HasOne => &[
                         "foreign_key",
                         "local_key",
@@ -62,9 +63,17 @@ impl Attrs {
                         "latest_of_many",
                         "oldest_of_many",
                         "of_many",
+                        "with_trashed",
                     ],
-                    Kind::HasMany => &["foreign_key", "local_key", "filter"],
-                    Kind::BelongsToMany => &["table", "foreign_join_key", "related_join_key", "local_key", "filter"],
+                    Kind::HasMany => &["foreign_key", "local_key", "filter", "with_trashed"],
+                    Kind::BelongsToMany => &[
+                        "table",
+                        "foreign_join_key",
+                        "related_join_key",
+                        "local_key",
+                        "filter",
+                        "with_trashed",
+                    ],
                 };
                 let Some(name) = meta.path.get_ident().map(ToString::to_string) else {
                     return Err(meta.error("expected a relation option"));
@@ -83,6 +92,7 @@ impl Attrs {
                     "foreign_join_key" => parsed.foreign_join_key = Some(text(&meta)?),
                     "related_join_key" => parsed.related_join_key = Some(text(&meta)?),
                     "filter" => parsed.filter = Some(meta.value()?.parse()?),
+                    "with_trashed" => parsed.with_trashed = true,
                     "latest_of_many" | "oldest_of_many" => {
                         let column = if meta.input.peek(Token![=]) {
                             Some(meta.value()?.parse()?)
@@ -445,8 +455,19 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
             None => quote!(::core::option::Option::None),
         };
 
+        let with_trashed = relation.attrs.with_trashed;
+        // `with_trashed` needs a soft-deleting related model.
+        let trashed_check = if with_trashed {
+            quote! {
+                fn soft_deletes<N: #krate::model::SoftDeletes>() {}
+                let _ = soft_deletes::<#related>;
+            }
+        } else {
+            quote!()
+        };
         methods.extend(quote! {
             fn #static_fn() -> &'static &'static dyn #private::AnyRelation<#name, #related> {
+                #trashed_check
                 fn parent_key(parent: &#name) -> ::core::option::Option<#key_ty> {
                     #parent_key
                 }
@@ -469,6 +490,7 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
                     pivot: #pivot,
                     filter: #filter,
                     of_many: #of_many,
+                    with_trashed: #with_trashed,
                     slot,
                     slot_ref,
                     assign: #assign,

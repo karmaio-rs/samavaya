@@ -11,7 +11,7 @@ use std::rc::Rc;
 use samavaya_db::{Database, Decode, Type};
 
 use super::write::{Apply, DraftValue};
-use super::{Model, key_column, query as model_query};
+use super::{Model, key_column, query as model_query, remove_trashed_filter, trashed_filter, with_trashed};
 use crate::backend::Backend;
 use crate::backend::sealed::Sealed;
 use crate::db::{Builder, Column, Table};
@@ -867,6 +867,8 @@ pub struct Definition<P: Model, N: Model, K> {
     pub pivot: Option<Pivot<N>>,
     pub filter: Option<fn() -> Condition<N::Db>>,
     pub of_many: Option<OfMany>,
+    /// Whether the relation includes soft-deleted related models.
+    pub with_trashed: bool,
     pub slot: for<'a> fn(&'a mut P) -> &'a mut dyn Slot<N>,
     pub slot_ref: for<'a> fn(&'a P) -> &'a dyn Slot<N>,
     /// Sets the foreign key field of a `belongs_to`; false if it can't be `None`.
@@ -950,6 +952,9 @@ where
 
     /// `query` with the join table, the relation's filter and its one-of-many restriction.
     fn related(&self, mut query: Builder<N, N::Db>) -> Builder<N, N::Db> {
+        if self.with_trashed {
+            remove_trashed_filter::<N, _>(&mut query.select.filter, false);
+        }
         if let Some(pivot) = &self.pivot {
             query.select.joins.insert(
                 0,
@@ -977,6 +982,11 @@ where
         inner.columns = vec![selection(column(N::TABLE, N::KEY), None)];
         if let Some(filter) = self.filter {
             inner.filter.push(filter().0);
+        }
+        if let Some(deleted_at) = N::__DELETED_AT
+            && !self.with_trashed
+        {
+            inner.filter.push(trashed_filter(N::TABLE, deleted_at, false));
         }
         if of_many.column != N::KEY {
             inner.filter.push(ast::Condition::Null {
@@ -1204,6 +1214,12 @@ where
             if let Some(filter) = self.filter {
                 on.push(filter().0);
             }
+            if let Some(constraint) = constraint {
+                on.extend(constraint.select.filter.iter().cloned());
+            }
+            if self.with_trashed {
+                remove_trashed_filter::<N, _>(&mut on, false);
+            }
             select.joins.push(ast::Join {
                 kind,
                 source: ast::Source::Table(ast::Table::new(N::TABLE)),
@@ -1221,6 +1237,9 @@ where
         }
         if let Some(constraint) = constraint {
             on.extend(constraint.select.filter.iter().cloned());
+        }
+        if self.with_trashed {
+            remove_trashed_filter::<N, _>(&mut on, false);
         }
         let mut on = ast::Condition::All(on);
         let mut source = ast::Table::new(N::TABLE);
@@ -2010,7 +2029,7 @@ impl<M: Model, N: Model> Loader<M> for Aggregated<M, N> {
 
             let mut values = HashMap::new();
             for chunk in keys.chunks(CHUNK) {
-                let mut query = model_query::<M>().filter(key_column::<M>().is_in(chunk.to_vec()));
+                let mut query = with_trashed::<M>().filter(key_column::<M>().is_in(chunk.to_vec()));
                 query
                     .select
                     .columns
@@ -2381,7 +2400,7 @@ pub trait Load<M: Model> {
         R::Related: Model<Db = M::Db>,
         T: Number + for<'r> Decode<'r, M::Db> + Type<M::Db> + 'static,
     {
-        let query = model_query::<M>().with_sum(relation, column);
+        let query = with_trashed::<M>().with_sum(relation, column);
         run(self.__models(), &loaders(&query), false).await
     }
 
@@ -2396,7 +2415,7 @@ pub trait Load<M: Model> {
         R::Related: Model<Db = M::Db>,
         Option<f64>: for<'r> Decode<'r, M::Db> + Type<M::Db>,
     {
-        let query = model_query::<M>().with_avg(relation, column);
+        let query = with_trashed::<M>().with_avg(relation, column);
         run(self.__models(), &loaders(&query), false).await
     }
 
@@ -2413,7 +2432,7 @@ pub trait Load<M: Model> {
         T: Extreme,
         Option<T::Value>: for<'r> Decode<'r, M::Db> + Type<M::Db>,
     {
-        let query = model_query::<M>().with_max(relation, column);
+        let query = with_trashed::<M>().with_max(relation, column);
         run(self.__models(), &loaders(&query), false).await
     }
 
@@ -2430,7 +2449,7 @@ pub trait Load<M: Model> {
         T: Extreme,
         Option<T::Value>: for<'r> Decode<'r, M::Db> + Type<M::Db>,
     {
-        let query = model_query::<M>().with_min(relation, column);
+        let query = with_trashed::<M>().with_min(relation, column);
         run(self.__models(), &loaders(&query), false).await
     }
 }

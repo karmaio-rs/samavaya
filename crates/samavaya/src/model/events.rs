@@ -25,11 +25,27 @@ pub struct Updated<M: Model> {
     pub changes: Changes<M>,
 }
 
-/// A model was deleted.
+/// A model was deleted, or soft-deleted.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Deleted<M> {
+    /// The model as it was, or as soft-deleted, with `deleted_at` set.
+    pub model: M,
+}
+
+/// A soft-deleting model was deleted for good, with `force_delete`. Follows its [`Deleted`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ForceDeleted<M> {
     /// The model as it was.
+    pub model: M,
+}
+
+/// A soft-deleted model was restored.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Restored<M> {
+    /// The model as restored.
     pub model: M,
 }
 
@@ -60,9 +76,14 @@ pub enum EventKind {
     Updated,
     /// [`Deleted`].
     Deleted,
+    /// [`ForceDeleted`].
+    ForceDeleted,
+    /// [`Restored`].
+    Restored,
 }
 
-/// A model event, for an [`EventSink`]: a [`Created`], [`Updated`] or [`Deleted`] of some model,
+/// A model event, for an [`EventSink`]: a [`Created`], [`Updated`], [`Deleted`], [`ForceDeleted`] or
+/// [`Restored`] of some model,
 /// read with [`downcast_ref`](Self::downcast_ref).
 #[derive(Clone)]
 pub struct Event {
@@ -154,4 +175,12 @@ pub(crate) fn updated<M: Model>(model: M, changes: Changes<M>) {
 
 pub(crate) fn deleted<M: Model>(model: M) {
     dispatch(EventKind::Deleted, M::NAME, Rc::new(Deleted { model }));
+}
+
+pub(crate) fn force_deleted<M: Model>(model: M) {
+    dispatch(EventKind::ForceDeleted, M::NAME, Rc::new(ForceDeleted { model }));
+}
+
+pub(crate) fn restored<M: Model>(model: M) {
+    dispatch(EventKind::Restored, M::NAME, Rc::new(Restored { model }));
 }

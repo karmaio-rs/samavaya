@@ -10,6 +10,7 @@ use samavaya_db::any::Any;
 
 use super::expr::{IntoColumn, IntoCondition, IntoOrder, IntoSelections, IntoSource};
 use super::target::{On, Target};
+use super::values::Values;
 use crate::backend::Backend;
 use crate::sql::Value;
 use crate::sql::ast::{self, Distinct, Function, Join, JoinKind, Lock, LockMode, LockWait, Select, Union};
@@ -31,6 +32,8 @@ pub struct Builder<M = (), DB: Backend = Any> {
     /// The columns a create through this relation query sets: the parent's key, and the columns
     /// the relation's filter compares with a value.
     pub(crate) defaults: Vec<(&'static str, ast::Expr<Value<DB>>)>,
+    /// For a soft-deleting model's table: the columns its deletes set instead of removing rows.
+    pub(crate) soft_delete: Option<Rc<dyn Fn() -> Values<DB>>>,
     model: PhantomData<fn() -> M>,
 }
 
@@ -44,6 +47,7 @@ impl<M, DB: Backend> Builder<M, DB> {
             on,
             eager: Vec::new(),
             defaults: Vec::new(),
+            soft_delete: None,
             model: PhantomData,
         }
     }
@@ -55,6 +59,7 @@ impl<M, DB: Backend> Builder<M, DB> {
             on: self.on,
             eager: Vec::new(),
             defaults: Vec::new(),
+            soft_delete: self.soft_delete,
             model: PhantomData,
         }
     }
@@ -66,6 +71,7 @@ impl<M, DB: Backend> Builder<M, DB> {
             on: self.on.clone(),
             eager: Vec::new(),
             defaults: Vec::new(),
+            soft_delete: self.soft_delete.clone(),
             model: PhantomData,
         }
     }
@@ -94,6 +100,7 @@ impl<M, DB: Backend> Builder<M, DB> {
             on: self.on,
             eager: Vec::new(),
             defaults: Vec::new(),
+            soft_delete: self.soft_delete,
             model: PhantomData,
         }
     }
@@ -109,6 +116,7 @@ impl<M, DB: Backend> Builder<M, DB> {
             on: self.on,
             eager: Vec::new(),
             defaults: Vec::new(),
+            soft_delete: self.soft_delete,
             model: PhantomData,
         }
     }
@@ -298,6 +306,25 @@ impl<M, DB: Backend> Builder<M, DB> {
         self.union_with(other, true)
     }
 
+    /// Applies a local scope: a function that adds clauses to a query, such as ordering, a limit
+    /// or eager loads. A scope that only filters is better written as a function returning a
+    /// [`Condition`](crate::db::Condition), passed to `filter`.
+    ///
+    /// ```rust,ignore
+    /// impl Post {
+    ///     pub fn popular() -> Condition { Post::votes.gt(100) }
+    ///
+    ///     pub fn trending(query: Builder<Post>) -> Builder<Post> {
+    ///         query.filter(Post::votes.gt(10)).order_by(Post::votes.desc()).limit(10)
+    ///     }
+    /// }
+    ///
+    /// let posts = Post::query().filter(Post::popular()).scope(Post::trending).get().await?;
+    /// ```
+    pub fn scope(self, scope: impl FnOnce(Self) -> Self) -> Self {
+        scope(self)
+    }
+
     /// Applies `clauses` when `condition` is true: `when(only_active, |q| q.filter(..))`.
     pub fn when(self, condition: bool, clauses: impl FnOnce(Self) -> Self) -> Self {
         if condition { clauses(self) } else { self }
@@ -344,6 +371,9 @@ impl<M> Builder<M, Any> {
                 .into_iter()
                 .map(|(column, value)| (column, value.map(&mut DB::narrow)))
                 .collect(),
+            soft_delete: self
+                .soft_delete
+                .map(|values| Rc::new(move || values().narrow::<DB>()) as Rc<dyn Fn() -> Values<DB>>),
             model: PhantomData,
         }
     }
@@ -356,6 +386,7 @@ impl<M, DB: Backend> Clone for Builder<M, DB> {
             on: self.on.clone(),
             eager: self.eager.clone(),
             defaults: self.defaults.clone(),
+            soft_delete: self.soft_delete.clone(),
             model: PhantomData,
         }
     }

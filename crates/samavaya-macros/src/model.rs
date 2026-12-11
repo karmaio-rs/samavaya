@@ -10,13 +10,14 @@ use crate::from_row::{self, ContainerAttrs, FieldAttrs, column_name, option_inne
 use crate::relation::{self, Relation};
 use crate::table::snake_case;
 
-/// `#[model(table = "..", connection = "..", db = Postgres, hooks, crate = "..")]`.
+/// `#[model(table = "..", connection = "..", db = Postgres, hooks, soft_deletes, crate = "..")]`.
 #[derive(Default)]
 pub(crate) struct Args {
     table: Option<String>,
     connection: Option<String>,
     db: Option<Path>,
     hooks: bool,
+    soft_deletes: bool,
     krate: Option<Path>,
 }
 
@@ -27,6 +28,7 @@ impl Parse for Args {
             let name: Ident = input.parse()?;
             match name.to_string().as_str() {
                 "hooks" => args.hooks = true,
+                "soft_deletes" => args.soft_deletes = true,
                 "table" => {
                     input.parse::<Token![=]>()?;
                     args.table = Some(input.parse::<LitStr>()?.value());
@@ -46,7 +48,8 @@ impl Parse for Args {
                 _ => {
                     return Err(syn::Error::new(
                         name.span(),
-                        "expected `table = \"..\"`, `connection = \"..\"`, `db = Backend`, `hooks` or `crate = \"..\"`",
+                        "expected `table = \"..\"`, `connection = \"..\"`, `db = Backend`, `hooks`, `soft_deletes` or \
+                         `crate = \"..\"`",
                     ));
                 }
             }
@@ -130,6 +133,15 @@ const RESERVED: &[&str] = &[
     "key",
 ];
 
+/// Names `#[model(soft_deletes)]` also generates.
+const SOFT_DELETE_RESERVED: &[&str] = &[
+    "trashed",
+    "restore",
+    "restore_quietly",
+    "force_delete",
+    "force_delete_quietly",
+];
+
 fn is_integer(ty: &Type) -> bool {
     matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|s| {
         matches!(
@@ -194,6 +206,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
     let mut key: Option<(Ident, Type, String)> = None;
     let mut created_at = None;
     let mut updated_at = None;
+    let mut deleted_at = None;
     let mut generated_key = quote!();
 
     for field in &fields.named {
@@ -201,7 +214,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         if let Some(relation) = Relation::parse(field)? {
             let field_name = ident.to_string();
             let field_name = field_name.strip_prefix("r#").unwrap_or(&field_name);
-            if RESERVED.contains(&field_name) {
+            if RESERVED.contains(&field_name) || (args.soft_deletes && SOFT_DELETE_RESERVED.contains(&field_name)) {
                 return Err(syn::Error::new(
                     ident.span(),
                     format!(
@@ -222,7 +235,9 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         }
         let field_name = ident.to_string();
         let field_name = field_name.strip_prefix("r#").unwrap_or(&field_name).to_owned();
-        if RESERVED.contains(&field_name.as_str()) {
+        if RESERVED.contains(&field_name.as_str())
+            || (args.soft_deletes && SOFT_DELETE_RESERVED.contains(&field_name.as_str()))
+        {
             return Err(syn::Error::new(
                 ident.span(),
                 format!(
@@ -259,6 +274,15 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         }
         if field_name == "updated_at" {
             updated_at = Some((ty.clone(), column.clone()));
+        }
+        if field_name == "deleted_at" && args.soft_deletes {
+            if option_inner(&ty).is_none() {
+                return Err(syn::Error::new(
+                    ty.span(),
+                    "`deleted_at` must be an `Option` of a timestamp type, such as `Option<DateTime<Utc>>`",
+                ));
+            }
+            deleted_at = Some((ty.clone(), column.clone()));
         }
         let required = option_inner(&ty).is_none() && !attrs.db_default && !generated && !managed;
         columns.push(Column {
@@ -446,6 +470,78 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         None => (quote!(), quote!(::core::option::Option::None)),
     };
 
+    let soft_deletes = match &deleted_at {
+        Some((ty, column)) => {
+            let ident = Ident::new("deleted_at", Span::call_site());
+            let trait_items = quote! {
+                const __DELETED_AT: ::core::option::Option<&'static str> = ::core::option::Option::Some(#column);
+
+                fn __deleted_value() -> ::core::option::Option<#krate::db::Expr<#db>> {
+                    ::core::option::Option::Some(#krate::db::IntoExpr::<#db>::into_expr(
+                        <#ty as #krate::model::Timestamp>::now(),
+                    ))
+                }
+
+                fn __set_deleted(&mut self, deleted: bool) {
+                    self.#ident = if deleted {
+                        <#ty as #krate::model::Timestamp>::now()
+                    } else {
+                        ::core::option::Option::None
+                    };
+                }
+            };
+            let methods = quote! {
+                /// Whether this model is soft-deleted.
+                #vis fn trashed(&self) -> bool {
+                    ::core::option::Option::is_some(&self.#ident)
+                }
+
+                /// Clears `deleted_at`, here and in the database, running the `restoring` hook and
+                /// reporting `Restored`.
+                #vis async fn restore(&mut self) -> #krate::Result<()> {
+                    #krate::model::__private::restore(self, false).await
+                }
+
+                /// Restores this model without reporting `Restored`.
+                #vis async fn restore_quietly(&mut self) -> #krate::Result<()> {
+                    #krate::model::__private::restore(self, true).await
+                }
+
+                /// Deletes this model's row for good, running its `deleting` hook and reporting
+                /// `Deleted` and `ForceDeleted`.
+                #vis async fn force_delete(self) -> #krate::Result<()> {
+                    #krate::model::__private::force_delete(self, false).await
+                }
+
+                /// Deletes this model's row for good without reporting events.
+                #vis async fn force_delete_quietly(self) -> #krate::Result<()> {
+                    #krate::model::__private::force_delete(self, true).await
+                }
+            };
+            let impl_trait = quote! {
+                impl #krate::model::SoftDeletes for #name {
+                    fn trashed(&self) -> bool {
+                        ::core::option::Option::is_some(&self.#ident)
+                    }
+                }
+            };
+            (trait_items, methods, impl_trait)
+        }
+        None if args.soft_deletes => {
+            return Err(syn::Error::new(
+                input.ident.span(),
+                "`#[model(soft_deletes)]` needs a `deleted_at: Option<..>` field of a timestamp type",
+            ));
+        }
+        None => (quote!(), quote!(), quote!()),
+    };
+    let (soft_delete_items, soft_delete_methods, soft_delete_impl) = soft_deletes;
+    let delete_doc = if args.soft_deletes {
+        "Soft-deletes this model, setting `deleted_at`, running its `deleting` hook and reporting `Deleted`."
+    } else {
+        "Deletes this model, running its `deleting` hook and reporting `Deleted`."
+    };
+
     let hooks = if args.hooks {
         quote!()
     } else {
@@ -540,17 +636,17 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
                 self.update().decrement(column, amount).await
             }
 
-            /// Deletes this model, running its `deleting` hook and reporting `Deleted`.
+            #[doc = #delete_doc]
             #vis async fn delete(self) -> #krate::Result<()> {
                 #krate::model::__private::delete(self, false).await
             }
 
-            /// Deletes this model without reporting `Deleted`.
+            /// Deletes (or soft-deletes) this model without reporting `Deleted`.
             #vis async fn delete_quietly(self) -> #krate::Result<()> {
                 #krate::model::__private::delete(self, true).await
             }
 
-            /// This model's row as it is now, if it still exists.
+            /// This model's row as it is now, if it still exists, even if soft-deleted.
             #vis async fn fresh(&self) -> #krate::Result<::core::option::Option<Self>> {
                 #krate::model::__private::fresh(self).await
             }
@@ -569,6 +665,8 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             #vis const fn __samavaya_require(given: &[&str]) {
                 #(#required_checks)*
             }
+
+            #soft_delete_methods
 
             #relation_methods
         }
@@ -655,7 +753,11 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             fn __touch_value() -> ::core::option::Option<(&'static str, #krate::db::Expr<#db>)> {
                 #touch_value
             }
+
+            #soft_delete_items
         }
+
+        #soft_delete_impl
 
         #hooks
     })

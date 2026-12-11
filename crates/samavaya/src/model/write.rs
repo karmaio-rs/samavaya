@@ -9,7 +9,7 @@ use std::pin::Pin;
 use samavaya_db::query_result::QueryResult;
 
 use super::relation::{AnyRelation, Parent, ParentValue, RelationQuery};
-use super::{Hooks, Model, connection_of, events, key_of, query, target};
+use super::{Hooks, Model, connection_of, events, key_of, target, with_trashed};
 use crate::backend::Dialect;
 use crate::backend::sealed::Sealed;
 use crate::db::{Builder, Column, Values};
@@ -511,7 +511,7 @@ impl<M: Model> CreateBuilder<M> {
                         Expr(ast::Expr::Value(M::Db::int(id)))
                     }
                 };
-                let select = query::<M>().filter(Column::<M, M::Key>::new(M::TABLE, M::KEY).expr().eq(key));
+                let select = with_trashed::<M>().filter(Column::<M, M::Key>::new(M::TABLE, M::KEY).expr().eq(key));
                 let (sql, arguments) =
                     compile_for::<M::Db>(conn, &Statement::Query(ast::Query::Select(Box::new(select.select))))?;
                 M::Db::fetch_optional(conn, sql, arguments)

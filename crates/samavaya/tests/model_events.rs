@@ -6,8 +6,10 @@ use std::sync::Mutex;
 
 use samavaya::db;
 use samavaya::driver::any::AnyPool;
+use samavaya::driver::types::chrono::{DateTime, Utc};
 use samavaya::model::{
-    Created, Deleted, Event, EventSink, Updated, create, model, set_event_sink, update, without_events,
+    Created, Deleted, Event, EventSink, ForceDeleted, Restored, Updated, create, model, set_event_sink, update,
+    without_events,
 };
 use samavaya::{Error, Result};
 
@@ -17,6 +19,13 @@ pub struct Note {
     pub body: String,
     #[samavaya(db_default)]
     pub stars: i64,
+}
+
+#[model(table = "events_drafts", soft_deletes)]
+pub struct Draft {
+    pub id: i64,
+    pub body: String,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 /// What the sink saw: `dispatched` and `committed` calls, described.
@@ -39,6 +48,15 @@ fn describe(event: &Event) -> String {
     }
     if let Some(Deleted { model, .. }) = event.downcast_ref::<Deleted<Note>>() {
         return format!("deleted {}", model.body);
+    }
+    if let Some(Deleted { model, .. }) = event.downcast_ref::<Deleted<Draft>>() {
+        return format!("deleted draft {}, trashed {}", model.body, model.trashed());
+    }
+    if let Some(ForceDeleted { model, .. }) = event.downcast_ref::<ForceDeleted<Draft>>() {
+        return format!("force deleted draft {}", model.body);
+    }
+    if let Some(Restored { model, .. }) = event.downcast_ref::<Restored<Draft>>() {
+        return format!("restored draft {}, trashed {}", model.body, model.trashed());
     }
     format!("{:?} {}", event.kind(), event.model())
 }
@@ -64,6 +82,10 @@ fn writes_report_events_to_the_sink() {
         let _ = std::fs::remove_file(&path);
         db::register("events", AnyPool::connect(&format!("sqlite://{}?mode=rwc", path.display())).await.unwrap());
         db::query!("CREATE TABLE events_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL, stars BIGINT NOT NULL DEFAULT 0)")
+            .execute()
+            .await
+            .unwrap();
+        db::query!("CREATE TABLE events_drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL, deleted_at TEXT)")
             .execute()
             .await
             .unwrap();
@@ -115,6 +137,43 @@ async fn scenario() -> Result<()> {
     assert_eq!(take(), ["dispatched: deleted muted", "committed: deleted muted"]);
     let quiet = Note::first_where(Note::body.eq("quiet")).await?.expect("quiet");
     quiet.delete_quietly().await?;
+    assert_eq!(take(), [] as [String; 0]);
+    soft_deletes().await
+}
+
+async fn soft_deletes() -> Result<()> {
+    let draft = create!(Draft { body: "plan" }).await?;
+    take();
+
+    // A soft delete reports `Deleted` with `deleted_at` set; a restore reports `Restored`.
+    draft.delete().await?;
+    let mut draft = Draft::query().with_trashed().first_or_fail().await?;
+    draft.restore().await?;
+    assert_eq!(
+        take(),
+        [
+            "dispatched: deleted draft plan, trashed true",
+            "committed: deleted draft plan, trashed true",
+            "dispatched: restored draft plan, trashed false",
+            "committed: restored draft plan, trashed false",
+        ]
+    );
+
+    // A force delete reports `Deleted`, then `ForceDeleted`; the quiet variants report nothing.
+    draft.clone().force_delete().await?;
+    assert_eq!(
+        take(),
+        [
+            "dispatched: deleted draft plan, trashed false",
+            "committed: deleted draft plan, trashed false",
+            "dispatched: force deleted draft plan",
+            "committed: force deleted draft plan",
+        ]
+    );
+    let mut quiet = create!(Draft { body: "quiet" }).quietly().await?;
+    quiet.clone().delete_quietly().await?;
+    quiet.restore_quietly().await?;
+    quiet.force_delete_quietly().await?;
     assert_eq!(take(), [] as [String; 0]);
     Ok(())
 }

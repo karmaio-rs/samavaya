@@ -55,6 +55,9 @@ impl<M, DB: Returning> Builder<M, DB> {
     }
 
     async fn delete_returning_rows(&self) -> Result<Vec<DB::Row>> {
+        if let Some(values) = &self.soft_delete {
+            return self.update_returning_rows(values()).await;
+        }
         let table = self.write_table("a delete needs a query on one table, with filters only")?;
         let returning = self.returning(&table.name);
         let delete = Delete {
@@ -159,8 +162,9 @@ impl<M: Record, DB: Returning> Builder<M, DB> {
         self.returned(rows).await
     }
 
-    /// Deletes the matching rows and returns them; no model hooks or events run. MySQL fails
-    /// at run time.
+    /// Deletes the matching rows and returns them; no model hooks or events run. A
+    /// soft-deleting model's rows are soft-deleted and returned as updated. MySQL fails at run
+    /// time.
     ///
     /// # Errors
     ///

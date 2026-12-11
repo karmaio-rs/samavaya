@@ -709,12 +709,16 @@ impl<M, DB: Backend> Builder<M, DB> {
         self.update(Values::new().set(column, col::<DB>(column) - amount)).await
     }
 
-    /// Deletes the matching rows, returning how many were deleted.
+    /// Deletes the matching rows, returning how many were deleted. On a soft-deleting model's
+    /// query it sets their `deleted_at` instead; `force_delete` removes them.
     ///
     /// # Errors
     ///
     /// Returns an error if the query isn't on one table, or the delete fails.
     pub async fn delete(&self) -> Result<u64> {
+        if let Some(values) = &self.soft_delete {
+            return self.update(values()).await;
+        }
         let table = self.write_table("a delete needs a query on one table, with filters only")?;
         self.execute(Statement::Delete(Delete {
             table,

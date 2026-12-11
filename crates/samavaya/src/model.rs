@@ -154,11 +154,81 @@
 //! pub struct User { pub id: i64 }
 //! ```
 //!
+//! # Local scopes
+//!
+//! A scope is a plain function on the model: one that filters returns a
+//! [`Condition`](crate::db::Condition) for `filter`, and one that orders, limits or eager-loads
+//! takes and returns the query, for [`scope`](crate::db::Builder::scope):
+//!
+//! ```rust,ignore
+//! impl Post {
+//!     pub fn popular() -> Condition { Post::views.gt(100) }
+//!     pub fn newest(query: Builder<Post>) -> Builder<Post> {
+//!         query.order_by(Post::created_at.desc()).limit(10)
+//!     }
+//! }
+//!
+//! let posts = Post::query().filter(Post::popular()).scope(Post::newest).get().await?;
+//! ```
+//!
+//! # Soft deletes
+//!
+//! `#[model(soft_deletes)]`, with a `deleted_at: Option<..>` timestamp field, makes deletes set
+//! `deleted_at` instead of removing the row: `delete()`, `destroy(keys)` and a query's
+//! `delete()`. The model's queries, its relations' queries, eager loads, aggregates and `has`
+//! conditions then leave out the soft-deleted ("trashed") rows. [`SoftDeletes`] models also get:
+//!
+//! - on queries: `with_trashed()`, `only_trashed()`, `restore()` and `force_delete()`;
+//! - on a model: `trashed()`, `restore()` and `force_delete()`, with `_quietly` variants;
+//! - `#[samavaya(with_trashed)]` on a relation to them, which includes their trashed rows.
+//!
+//! Writes and reloads of a model already fetched (`update!`, `fresh`, `refresh`) find it even
+//! when it is trashed. `deleting` runs before soft and force deletes, and `restoring` before a
+//! restore; a force delete reports [`Deleted`] and then [`ForceDeleted`], and a restore reports
+//! [`Restored`]. Soft deletes don't cascade to related models.
+//!
+//! ```rust,ignore
+//! #[model(soft_deletes)]
+//! pub struct Post {
+//!     pub id: i64,
+//!     pub title: String,
+//!     pub deleted_at: Option<DateTime<Utc>>,
+//! }
+//!
+//! post.delete().await?;
+//! let trashed = Post::query().only_trashed().get().await?;
+//! ```
+//!
+//! Only soft-deleting models have trashed rows to ask for:
+//!
+//! ```compile_fail
+//! # use samavaya::model::model;
+//! # #[model] pub struct Post { pub id: i64 }
+//! let query = Post::query().with_trashed();
+//! ```
+//!
+//! ```compile_fail
+//! # use samavaya::model::{HasMany, model};
+//! #[model]
+//! pub struct User { pub id: i64, #[samavaya(with_trashed)] pub posts: HasMany<Post> }
+//! #[model]
+//! pub struct Post { pub id: i64, pub user_id: i64 }
+//! ```
+//!
+//! and `soft_deletes` needs the `deleted_at` field:
+//!
+//! ```compile_fail
+//! # use samavaya::model::model;
+//! #[model(soft_deletes)]
+//! pub struct Post { pub id: i64 }
+//! ```
+//!
 //! # Hooks and events
 //!
 //! `#[model(hooks)]` lets a model implement [`Hooks`], which run inside each single-model write
-//! and may change or reject it. Each write then reports a [`Created`], [`Updated`] or
-//! [`Deleted`] event to the [`EventSink`] the application installs, such as kavi's event bus.
+//! and may change or reject it. Each write then reports a [`Created`], [`Updated`],
+//! [`Deleted`], [`ForceDeleted`] or [`Restored`] event to the [`EventSink`] the application
+//! installs, such as kavi's event bus.
 
 mod events;
 mod many_to_many;
@@ -168,11 +238,14 @@ mod write;
 use std::any::{Any, TypeId};
 use std::fmt;
 use std::hash::Hash;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use samavaya_db::Database;
 
-pub use events::{Created, Deleted, Event, EventKind, EventSink, Updated, set_event_sink, without_events};
+pub use events::{
+    Created, Deleted, Event, EventKind, EventSink, ForceDeleted, Restored, Updated, set_event_sink, without_events,
+};
 pub use many_to_many::{AttachItem, AttachItems, ManyToMany, SyncChanges};
 pub use relation::{
     BelongsTo, BelongsToMany, Eager, Extreme, HasMany, HasOne, IntoCount, IntoEager, IntoRelation, JoinItem, Joined,
@@ -185,7 +258,7 @@ use crate::backend::Backend;
 use crate::db::{Builder, Column, Record};
 use crate::error::{Error, Result};
 use crate::query::On;
-use crate::query::{Expr, IntoExpr, Operand, OperandList};
+use crate::query::{Expr, IntoExpr, Operand, OperandList, Values};
 use crate::sql::ast;
 
 /// A model: what `#[model]` implements. Use the generated associated functions rather than this
@@ -271,6 +344,30 @@ pub trait Model: Record + Clone + PartialEq + fmt::Debug + Sized + 'static {
     /// `updated_at` and the current time, for bulk updates.
     #[doc(hidden)]
     fn __touch_value() -> Option<(&'static str, Expr<Self::Db>)>;
+
+    /// The `deleted_at` column of a model declared with `#[model(soft_deletes)]`.
+    #[doc(hidden)]
+    const __DELETED_AT: Option<&'static str> = None;
+
+    /// The current time as a `deleted_at` value, for bulk soft deletes.
+    #[doc(hidden)]
+    fn __deleted_value() -> Option<Expr<Self::Db>> {
+        None
+    }
+
+    /// Sets `deleted_at` to now, or clears it.
+    #[doc(hidden)]
+    fn __set_deleted(&mut self, deleted: bool) {
+        let _ = deleted;
+    }
+}
+
+/// A model declared with `#[model(soft_deletes)]`: deleting it sets its `deleted_at`, and its
+/// queries leave out soft-deleted ("trashed") rows unless they ask for them with
+/// [`with_trashed`](Builder::with_trashed) or [`only_trashed`](Builder::only_trashed).
+pub trait SoftDeletes: Model {
+    /// Whether the model is soft-deleted.
+    fn trashed(&self) -> bool;
 }
 
 /// Model hooks, which run inside single-model writes and may change or reject them. Each is a
@@ -291,8 +388,13 @@ pub trait Hooks: Model {
         Ok(())
     }
 
-    /// Before a delete.
+    /// Before a delete, soft or forced.
     async fn deleting(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Before a soft-deleted model is restored.
+    async fn restoring(&self) -> Result<()> {
         Ok(())
     }
 }
@@ -379,14 +481,62 @@ pub(crate) fn connection_of<M: Model>() -> Result<crate::db::Connection> {
     }
 }
 
-/// A query on `M`'s table, selecting its columns.
+/// A query on `M`'s table, selecting its columns. A soft-deleting model's query leaves out
+/// trashed rows.
 pub fn query<M: Model>() -> Builder<M, M::Db> {
+    let mut query = with_trashed::<M>();
+    if let Some(column) = M::__DELETED_AT {
+        query.select.filter.push(trashed_filter(M::TABLE, column, false));
+    }
+    query
+}
+
+/// A query on `M`'s table that includes trashed rows, for writes and reloads of models already
+/// fetched. Its deletes are still soft.
+pub(crate) fn with_trashed<M: Model>() -> Builder<M, M::Db> {
     let mut query = Builder::from_source(ast::Source::Table(ast::Table::new(M::TABLE)), target::<M>());
     query.select.columns = vec![ast::Selection {
         expr: ast::Expr::All(Some(M::TABLE.into())),
         alias: None,
     }];
+    if let Some(column) = M::__DELETED_AT {
+        query.soft_delete = Some(Rc::new(move || {
+            let mut values = Values::new();
+            if let Some(now) = M::__deleted_value() {
+                values = values.set(column, now);
+            }
+            if let Some((updated_at, now)) = M::__touch_value() {
+                values = values.set(updated_at, now);
+            }
+            values
+        }));
+    }
     query
+}
+
+/// `table.column IS NULL`, or `IS NOT NULL` when `trashed`.
+pub(crate) fn trashed_filter<V>(table: &'static str, column: &'static str, trashed: bool) -> ast::Condition<V> {
+    ast::Condition::Null {
+        expr: ast::Expr::Column(ast::ColumnRef::new(Some(table.into()), column)),
+        negated: trashed,
+    }
+}
+
+/// Removes `M`'s trashed filters from `filter`: the one that leaves out trashed rows, and also
+/// the one that keeps only them when `only` is set.
+pub(crate) fn remove_trashed_filter<M: Model, V>(filter: &mut Vec<ast::Condition<V>>, only: bool) {
+    let Some(deleted_at) = M::__DELETED_AT else {
+        return;
+    };
+    filter.retain(|condition| {
+        !matches!(
+            condition,
+            ast::Condition::Null { expr: ast::Expr::Column(column), negated }
+                if column.table.as_deref() == Some(M::TABLE)
+                    && &*column.name == deleted_at
+                    && (only || !*negated)
+        )
+    });
 }
 
 /// The models a query returns, with the relations it loads.
@@ -474,14 +624,35 @@ fn key_of<M: Model>(model: &M) -> crate::db::Condition<M::Db> {
     key_column::<M>().eq(model.key())
 }
 
-/// Deletes `model`, running its `deleting` hook, and reports `Deleted` unless `quiet`.
-async fn delete<M: Model + Hooks>(model: M, quiet: bool) -> Result<()> {
+/// Deletes `model`, or soft-deletes it, running its `deleting` hook, and reports `Deleted`
+/// unless `quiet`.
+async fn delete<M: Model + Hooks>(mut model: M, quiet: bool) -> Result<()> {
     model.deleting().await?;
-    query::<M>().filter(key_of(&model)).delete().await?;
+    if M::__DELETED_AT.is_some() {
+        model.__set_deleted(true);
+        model.__touch();
+        write_deleted_at(&model).await?;
+    } else {
+        with_trashed::<M>().filter(key_of(&model)).delete().await?;
+    }
     if !quiet {
         events::deleted(model);
     }
     Ok(())
+}
+
+/// Writes `model`'s `deleted_at` and `updated_at` to its row.
+async fn write_deleted_at<M: Model>(model: &M) -> Result<()> {
+    let mut values = Values::new();
+    for column in M::__DELETED_AT
+        .into_iter()
+        .chain(M::__touch_value().map(|(column, _)| column))
+    {
+        if let Some(value) = model.__expr(column) {
+            values = values.set(column, value);
+        }
+    }
+    with_trashed::<M>().filter(key_of(model)).update(values).await.map(drop)
 }
 
 /// What the generated model methods call. Not public API.
@@ -500,9 +671,40 @@ pub mod __private {
         super::delete(model, quiet).await
     }
 
-    /// Reloads `model` from the database.
+    /// Reloads `model` from the database, even if it is soft-deleted.
     pub async fn fresh<M: Model>(model: &M) -> Result<Option<M>> {
-        find::<M>(model.key()).await
+        first_model(super::with_trashed::<M>().filter(super::key_of(model))).await
+    }
+
+    /// Deletes a soft-deleting `model` for good, running its `deleting` hook and reporting
+    /// `Deleted` and `ForceDeleted` unless `quiet`.
+    pub async fn force_delete<M: SoftDeletes + Hooks>(model: M, quiet: bool) -> Result<()> {
+        model.deleting().await?;
+        let mut query = super::with_trashed::<M>().filter(super::key_of(&model));
+        query.soft_delete = None;
+        query.delete().await?;
+        if !quiet {
+            events::deleted(model.clone());
+            events::force_deleted(model);
+        }
+        Ok(())
+    }
+
+    /// Restores a soft-deleted `model`, running its `restoring` hook and reporting `Restored`
+    /// unless `quiet`.
+    pub async fn restore<M: SoftDeletes + Hooks>(model: &mut M, quiet: bool) -> Result<()> {
+        model.restoring().await?;
+        let before = model.clone();
+        model.__set_deleted(false);
+        model.__touch();
+        if let Err(error) = write_deleted_at(model).await {
+            *model = before;
+            return Err(error);
+        }
+        if !quiet {
+            events::restored(model.clone());
+        }
+        Ok(())
     }
 
     /// Replaces `model` with its row from the database.
@@ -557,6 +759,50 @@ pub mod __private {
 }
 
 // Model queries.
+
+impl<M: SoftDeletes> Builder<M, M::Db> {
+    /// Includes soft-deleted rows.
+    pub fn with_trashed(mut self) -> Self {
+        remove_trashed_filter::<M, _>(&mut self.select.filter, true);
+        self
+    }
+
+    /// Keeps only soft-deleted rows.
+    pub fn only_trashed(mut self) -> Self {
+        let deleted_at = M::__DELETED_AT.expect("soft-deleting models have `deleted_at`");
+        remove_trashed_filter::<M, _>(&mut self.select.filter, true);
+        self.select.filter.push(trashed_filter(M::TABLE, deleted_at, true));
+        self
+    }
+
+    /// Restores the matching soft-deleted rows, returning how many were restored. Runs no hooks
+    /// or events.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query isn't on one table, or the update fails.
+    pub async fn restore(&self) -> Result<u64> {
+        let deleted_at = M::__DELETED_AT.expect("soft-deleting models have `deleted_at`");
+        let mut values = Values::new().set(deleted_at, Expr::<M::Db>(ast::Expr::Null));
+        if let Some((column, now)) = M::__touch_value() {
+            values = values.set(column, now);
+        }
+        self.clone().only_trashed().update(values).await
+    }
+
+    /// Deletes the matching rows for good, trashed or not, returning how many were deleted. Runs
+    /// no hooks or events.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query isn't on one table, or the delete fails.
+    pub async fn force_delete(&self) -> Result<u64> {
+        let mut query = self.clone();
+        remove_trashed_filter::<M, _>(&mut query.select.filter, false);
+        query.soft_delete = None;
+        query.delete().await
+    }
+}
 
 impl<M: Model> Builder<M, M::Db> {
     /// The first matching model.
