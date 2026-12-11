@@ -7,6 +7,7 @@ use proc_macro2::Span;
 use quote::quote;
 use syn::{DeriveInput, Ident, parse_macro_input};
 
+mod enums;
 mod from_row;
 mod migrations;
 mod model;
@@ -178,6 +179,16 @@ pub fn create(input: TokenStream) -> TokenStream {
 pub fn update(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as writes::Update);
     writes::update(input, &quote!(::samavaya))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Derives `Enum`: a unit-only enum stored as text, under its serde names. See
+/// `samavaya::model::Enum`.
+#[proc_macro_derive(Enum, attributes(serde))]
+pub fn derive_enum(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    enums::expand(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

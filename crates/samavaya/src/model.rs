@@ -251,7 +251,7 @@ pub use relation::{
     BelongsTo, BelongsToMany, Eager, Extreme, HasMany, HasOne, IntoCount, IntoEager, IntoRelation, JoinItem, Joined,
     Load, ParentValue, Relation, RelationCount, RelationQuery, Scalar,
 };
-pub use samavaya_macros::{Fill, create, model, update};
+pub use samavaya_macros::{Enum, Fill, create, model, update};
 pub use write::{Changes, CreateBuilder, Draft, FieldValue, Fill, Setter, UpdateBuilder, Updater};
 
 use crate::backend::Backend;
@@ -360,6 +360,39 @@ pub trait Model: Record + Clone + PartialEq + fmt::Debug + Sized + 'static {
     fn __set_deleted(&mut self, deleted: bool) {
         let _ = deleted;
     }
+}
+
+/// An enum stored as text: what `#[derive(Enum)]` implements, for an enum whose variants have no
+/// fields. Each variant is stored under the name serde gives it, so a column holds what JSON
+/// does: `#[serde(rename_all = "..")]`, `#[serde(rename = "..")]` and `#[serde(alias = "..")]`
+/// are followed, without needing serde at run time.
+///
+/// ```rust,ignore
+/// #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
+/// #[serde(rename_all = "snake_case")]
+/// pub enum Plan { Free, Pro }
+///
+/// #[model]
+/// pub struct Customer { pub id: i64, pub plan: Plan }
+///
+/// let pro = Customer::query().filter(Customer::plan.eq(Plan::Pro)).get().await?;
+/// ```
+///
+/// A variant with fields fails to compile; store such enums in a JSON column:
+///
+/// ```compile_fail
+/// #[derive(samavaya::model::Enum)]
+/// pub enum Shape { Circle(f64) }
+/// ```
+pub trait Enum: Sized + 'static {
+    /// Each variant's stored name, in declaration order.
+    const NAMES: &'static [&'static str];
+
+    /// This variant's stored name.
+    fn name(&self) -> &'static str;
+
+    /// The variant stored as `name`, or one of its serde aliases.
+    fn from_name(name: &str) -> Option<Self>;
 }
 
 /// A model declared with `#[model(soft_deletes)]`: deleting it sets its `deleted_at`, and its
