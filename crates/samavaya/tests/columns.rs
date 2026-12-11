@@ -4,12 +4,13 @@
 //! One scenario runs against SQLite, and against Postgres and MySQL (or MariaDB) when
 //! `SAMAVAYA_POSTGRES_URL` and `SAMAVAYA_MYSQL_URL` are set.
 
-#![cfg(all(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#![cfg(all(feature = "postgres", feature = "mysql", feature = "_sqlite", feature = "json"))]
 
 use samavaya::Result;
 use samavaya::db;
 use samavaya::driver::any::{AnyKind, AnyPool};
 use samavaya::model::{Enum, create, model, update};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
 #[serde(rename_all = "snake_case")]
@@ -32,6 +33,29 @@ pub struct Customer {
     pub name: String,
     pub plan: Plan,
     pub priority: Option<Priority>,
+}
+
+/// A struct stored as JSON.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Json)]
+pub struct Preferences {
+    pub theme: String,
+    pub notifications: Notifications,
+    pub languages: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Notifications {
+    pub email: bool,
+    pub digest: String,
+}
+
+#[model(table = "col_users")]
+pub struct User {
+    pub id: i64,
+    pub name: String,
+    pub preferences: Preferences,
+    pub settings: Option<Preferences>,
+    pub tags: db::Json<Vec<String>>,
 }
 
 #[test]
@@ -60,17 +84,19 @@ fn targets() -> Vec<(&'static str, String)> {
     targets
 }
 
-const DROP: &str = "DROP TABLE IF EXISTS col_customers";
+const DROP: &str = "DROP TABLE IF EXISTS col_customers; DROP TABLE IF EXISTS col_users";
 
 async fn create_tables() -> Result<()> {
-    let (id, text) = match db::default_connection()?.kind() {
-        AnyKind::Postgres => ("BIGSERIAL PRIMARY KEY", "TEXT"),
-        AnyKind::MySql => ("BIGINT AUTO_INCREMENT PRIMARY KEY", "VARCHAR(100)"),
-        _ => ("INTEGER PRIMARY KEY AUTOINCREMENT", "TEXT"),
+    let (id, text, json) = match db::default_connection()?.kind() {
+        AnyKind::Postgres => ("BIGSERIAL PRIMARY KEY", "TEXT", "JSONB"),
+        AnyKind::MySql => ("BIGINT AUTO_INCREMENT PRIMARY KEY", "VARCHAR(100)", "JSON"),
+        _ => ("INTEGER PRIMARY KEY AUTOINCREMENT", "TEXT", "TEXT"),
     };
     let sql = format!(
         "{DROP}; \
-         CREATE TABLE col_customers (id {id}, name {text} NOT NULL, plan {text} NOT NULL, priority {text})"
+         CREATE TABLE col_customers (id {id}, name {text} NOT NULL, plan {text} NOT NULL, priority {text}); \
+         CREATE TABLE col_users (id {id}, name {text} NOT NULL, preferences {json} NOT NULL, settings {json}, \
+         tags {json} NOT NULL)"
     );
     samavaya::driver::raw_sql(samavaya::driver::AssertSqlSafe(sql))
         .execute(&db::default_connection()?)
@@ -86,7 +112,8 @@ fn field_types_read_write_and_filter() {
             db::register(&name, AnyPool::connect(&url).await.unwrap());
             let result = db::using_connection(&name, async {
                 create_tables().await?;
-                enums().await
+                enums().await?;
+                json().await
             })
             .await;
             if let Ok(conn) = db::connection(&name) {
@@ -159,5 +186,86 @@ async fn enums() -> Result<()> {
         .await?;
     let error = Customer::first_where(Customer::name.eq("Bob")).await.unwrap_err();
     assert!(error.to_string().contains("`gold` is not a `Plan`"), "{error}");
+    Ok(())
+}
+
+async fn names(query: db::Builder<User>) -> Result<Vec<String>> {
+    query.order_by(User::id).pluck(User::name).await
+}
+
+async fn json() -> Result<()> {
+    let preferences = |theme: &str, email: bool| Preferences {
+        theme: theme.to_owned(),
+        notifications: Notifications {
+            email,
+            digest: if email { "daily" } else { "weekly" }.to_owned(),
+        },
+        languages: vec!["en".to_owned(), "fr".to_owned()],
+    };
+    let dark = preferences("dark", true);
+    let mut ada = create!(User {
+        name: "Ada",
+        preferences: dark.clone(),
+        tags: db::Json(vec!["admin".to_owned()])
+    })
+    .await?;
+    let light = preferences("light", false);
+    create!(User {
+        name: "Bob",
+        preferences: light,
+        settings: preferences("dark", false),
+        tags: db::Json(Vec::new())
+    })
+    .await?;
+
+    // Read back as the struct.
+    let found = User::find(ada.id).await?.expect("ada");
+    assert_eq!(found.preferences, dark);
+    assert_eq!(found.settings, None);
+
+    // Filtered by path: keys, nested keys and array indexes, as text or as JSON.
+    assert_eq!(
+        names(User::query().filter(User::preferences.path("theme").eq("dark"))).await?,
+        ["Ada"]
+    );
+    assert_eq!(
+        names(User::query().filter(User::preferences.path("notifications->digest").eq("weekly"))).await?,
+        ["Bob"]
+    );
+    assert_eq!(
+        names(User::query().filter(User::preferences.path("languages[1]").eq("fr"))).await?,
+        ["Ada", "Bob"]
+    );
+    assert_eq!(
+        names(User::query().filter(User::settings.path("theme").eq("dark"))).await?,
+        ["Bob"]
+    );
+    assert_eq!(
+        names(User::query().filter(User::preferences.json_has("notifications->email"))).await?,
+        ["Ada", "Bob"]
+    );
+    // SQLite has no JSON containment.
+    if db::default_connection()?.kind() != AnyKind::Sqlite {
+        assert_eq!(
+            names(User::query().filter(User::tags.json_contains(serde_json::json!(["admin"])))).await?,
+            ["Ada"]
+        );
+    }
+    assert_eq!(
+        User::query()
+            .filter(User::tags.json_length().eq(0))
+            .pluck(User::name)
+            .await?,
+        ["Bob"]
+    );
+
+    // Written whole by `update!`.
+    let mut changed = ada.preferences.clone();
+    changed.theme = "solarized".to_owned();
+    update!(ada {
+        preferences: changed.clone()
+    })
+    .await?;
+    assert_eq!(User::find(ada.id).await?.map(|u| u.preferences), Some(changed));
     Ok(())
 }

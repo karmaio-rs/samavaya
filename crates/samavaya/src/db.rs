@@ -55,12 +55,21 @@ pub use crate::query::{
     IntoSelections, IntoSource, Number, Order, RawQuery, Selection, Source, Target, Values, all, any, coalesce, col,
     exists, not_exists, now, raw, sub, table, union, union_all, val,
 };
-pub use crate::query::{Column, ColumnOf, Operand, OperandList, Record, Table, TextColumn};
+pub use crate::query::{Column, ColumnOf, JsonColumn, Operand, OperandList, Record, Table, TextColumn};
 pub use crate::query::{MySqlSearch, PostgresSearch, Search, search};
 #[doc(inline)]
 pub use crate::values;
 #[doc(inline)]
 pub use crate::{FromRow, query, raw};
+/// The JSON wrapper type, and the derive that makes a struct a JSON field.
+#[cfg(feature = "json")]
+#[cfg_attr(docsrs, doc(cfg(feature = "json")))]
+#[doc(inline)]
+pub use samavaya_db::types::Json;
+#[cfg(feature = "json")]
+#[cfg_attr(docsrs, doc(cfg(feature = "json")))]
+#[doc(inline)]
+pub use samavaya_macros::Json;
 #[doc(inline)]
 pub use samavaya_macros::Table;
 

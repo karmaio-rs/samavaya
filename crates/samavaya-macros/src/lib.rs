@@ -9,6 +9,7 @@ use syn::{DeriveInput, Ident, parse_macro_input};
 
 mod enums;
 mod from_row;
+mod json;
 mod migrations;
 mod model;
 mod relation;
@@ -189,6 +190,27 @@ pub fn update(input: TokenStream) -> TokenStream {
 pub fn derive_enum(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     enums::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Derives `Json`: a type stored as JSON, as a `Json<T>` of it would be, so a model field can
+/// be the type itself. It needs `Serialize` and `Deserialize`; back the column with `json` or
+/// `jsonb`. Filter inside it with the column's `path`:
+///
+/// ```rust,ignore
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Json)]
+/// pub struct Preferences { pub theme: String, pub languages: Vec<String> }
+///
+/// #[model]
+/// pub struct User { pub id: i64, pub preferences: Preferences }
+///
+/// let dark = User::query().filter(User::preferences.path("theme").eq("dark")).get().await?;
+/// ```
+#[proc_macro_derive(Json)]
+pub fn derive_json(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    json::expand(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

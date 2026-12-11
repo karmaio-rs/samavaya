@@ -298,6 +298,47 @@ impl<M, T> Column<M, Option<T>> {
     }
 }
 
+/// JSON columns: [`Json<T>`](samavaya_db::types::Json), `JsonValue`, structs with
+/// `#[derive(Json)]`, and `Option`s of them.
+pub trait JsonColumn {}
+
+impl<T: JsonColumn> JsonColumn for Option<T> {}
+
+#[cfg(feature = "json")]
+impl<T> JsonColumn for samavaya_db::types::Json<T> {}
+
+#[cfg(feature = "json")]
+impl JsonColumn for samavaya_db::types::JsonValue {}
+
+impl<M, T: JsonColumn> Column<M, T> {
+    /// The value at `path` inside the JSON column, as text: `User::preferences.path("theme")`.
+    /// `->` separates keys and `[0]` indexes an array: `"notifications->email"`,
+    /// `"languages[0]"`. Compare it with text, or call [`as_json`](Expr::as_json) to compare
+    /// with JSON values.
+    pub fn path<DB: Backend>(self, path: &str) -> Expr<DB> {
+        Expr(ast::Expr::Json {
+            target: Box::new(self.expr::<DB>().0),
+            path: super::expr::parse_json_path(path),
+            as_text: true,
+        })
+    }
+
+    /// The JSON value contains `value`, given as JSON: `Post::tags.json_contains(json!(["rust"]))`.
+    pub fn json_contains<DB: Backend>(self, value: impl IntoExpr<DB>) -> Condition<DB> {
+        self.expr::<DB>().json_contains(value)
+    }
+
+    /// The JSON value has a value at `path`.
+    pub fn json_has<DB: Backend>(self, path: &str) -> Condition<DB> {
+        self.path::<DB>(path).json_has_key()
+    }
+
+    /// The number of elements of the JSON array.
+    pub fn json_length<DB: Backend>(self) -> Expr<DB> {
+        self.expr::<DB>().json_length()
+    }
+}
+
 /// Text columns: `String` and `Option<String>`.
 pub trait TextColumn {}
 
