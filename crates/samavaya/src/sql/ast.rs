@@ -96,6 +96,8 @@ pub enum Expr<V> {
     },
     /// A full-text search's relevance score.
     SearchRank(Box<TextSearch<V>>),
+    /// A row of values, `(a, b)`: an embedded value's columns, which writes spread over them.
+    Row(Vec<Expr<V>>),
     Raw(Raw<V>),
 }
 
@@ -530,6 +532,7 @@ impl<V> Expr<V> {
                 order: map_all(order, |o| o.map(f)),
             },
             Expr::SearchRank(search) => Expr::SearchRank(Box::new(search.map(f))),
+            Expr::Row(values) => Expr::Row(map_all(values, |e| e.map(f))),
             Expr::Raw(raw) => Expr::Raw(raw.map(f)),
         }
     }
@@ -730,6 +733,7 @@ impl<V> Expr<V> {
                 order.iter_mut().for_each(|o| o.expr.rename_table(from, to));
             }
             Expr::SearchRank(search) => search.rename_table(from, to),
+            Expr::Row(values) => values.iter_mut().for_each(|e| e.rename_table(from, to)),
             Expr::Raw(raw) => {
                 for part in &mut raw.parts {
                     if let RawPart::Expr(expr) = part {

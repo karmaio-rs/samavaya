@@ -234,6 +234,11 @@ impl<DB: Sealed> Compiler<'_, DB> {
                 self.sql.push(')');
             }
             Expr::SearchRank(search) => self.search(search, true)?,
+            Expr::Row(values) => {
+                self.sql.push('(');
+                self.list(values, |c, expr| c.expr(expr))?;
+                self.sql.push(')');
+            }
             Expr::Raw(raw) => self.raw(raw)?,
         }
         Ok(())

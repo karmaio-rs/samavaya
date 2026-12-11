@@ -200,6 +200,8 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         ty: Type,
         column: String,
         required: bool,
+        /// An embedded field's prefix.
+        embed: Option<String>,
     }
     let mut columns = Vec::new();
     let mut relations: Vec<Relation> = Vec::new();
@@ -229,8 +231,8 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         if attrs.skip || attrs.flatten || attrs.try_from.is_some() {
             return Err(syn::Error::new(
                 field.span(),
-                "model fields take `key`, `db_default` and `rename`: `skip`, `flatten` and `try_from` are for \
-                 `FromRow`, and a JSON column is a `Json<T>` field",
+                "model fields take `key`, `db_default`, `rename` and `embed`: `skip`, `flatten` and `try_from` are \
+                 for `FromRow`, and a JSON column is a `Json<T>` field",
             ));
         }
         let field_name = ident.to_string();
@@ -246,8 +248,25 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
                 ),
             ));
         }
-        let column = column_name(&ident, &attrs, &container);
         let ty = field.ty.clone();
+        if let Some(prefix) = &attrs.embed {
+            if attrs.key || attrs.rename.is_some() || option_inner(&ty).is_some() {
+                return Err(syn::Error::new(
+                    field.span(),
+                    "an embedded field is a non-`Option` struct with `#[derive(Embed)]`; its prefix replaces \
+                     `rename`: `#[samavaya(embed = \"..\")]`",
+                ));
+            }
+            columns.push(Column {
+                ident,
+                ty,
+                column: field_name.clone(),
+                required: !attrs.db_default,
+                embed: Some(prefix.clone().unwrap_or(field_name)),
+            });
+            continue;
+        }
+        let column = column_name(&ident, &attrs, &container);
 
         let is_key = attrs.key || (field_name == "id" && key.is_none());
         if attrs.key && key.as_ref().is_some_and(|(k, _, _)| *k != "id") {
@@ -290,6 +309,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             ty,
             column,
             required,
+            embed: None,
         });
     }
     let Some((key_ident, key_ty, key_column)) = key else {
@@ -320,6 +340,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
 
     let relation_columns: Vec<relation::Column<'_>> = columns
         .iter()
+        .filter(|c| c.embed.is_none())
         .map(|c| relation::Column {
             ident: &c.ident,
             ty: &c.ty,
@@ -344,7 +365,89 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
     )?;
     let relation_methods = &generated.methods;
     let relation_lookup = &generated.lookup;
-    let column_names = columns.iter().map(|c| &c.column);
+    let embedded: Vec<&Column> = columns.iter().filter(|c| c.embed.is_some()).collect();
+    let embed_const =
+        |c: &Column, what: &str| format_ident!("__samavaya_{}_{}", c.ident.to_string().trim_start_matches("r#"), what);
+    // The model's columns: each field's, or an embedded field's several, built at compile time.
+    let (column_list, columns_const) = if embedded.is_empty() {
+        let names = columns.iter().map(|c| &c.column);
+        (quote!(), quote!(&[#(#names),*]))
+    } else {
+        let parts = columns.iter().map(|c| match &c.embed {
+            Some(_) => {
+                let list = embed_const(c, "columns");
+                quote!(#name::#list)
+            }
+            None => {
+                let column = &c.column;
+                quote!(&[#column])
+            }
+        });
+        (
+            quote! {
+                #[doc(hidden)]
+                const __samavaya_columns: &'static (
+                    [&'static str; #krate::model::__private::MAX_COLUMNS],
+                    usize,
+                ) = &#krate::model::__private::column_list(&[#(#parts),*]);
+            },
+            quote!(#name::__samavaya_columns.0.split_at(#name::__samavaya_columns.1).0),
+        )
+    };
+    let embed_consts = embedded.iter().map(|c| {
+        let (ident, ty, column, prefix) = (&c.ident, &c.ty, &c.column, c.embed.as_ref().expect("embedded"));
+        let (names, strs, list) = (
+            embed_const(c, "names"),
+            embed_const(c, "strs"),
+            embed_const(c, "columns"),
+        );
+        let doc = format!("The columns of `{}`.", ident.to_string().trim_start_matches("r#"));
+        quote! {
+            #[doc(hidden)]
+            const #names: &'static [#krate::model::__private::EmbedName; #krate::model::__private::MAX_EMBEDDED] =
+                &#krate::model::__private::embed_names(#prefix, <#ty as #krate::db::Embed>::__FIELDS);
+            #[doc(hidden)]
+            const #strs: &'static [&'static str; #krate::model::__private::MAX_EMBEDDED] =
+                &#krate::model::__private::embed_strs(Self::#names);
+            #[doc(hidden)]
+            const #list: &'static [&'static str] =
+                Self::#strs.split_at(<#ty as #krate::db::Embed>::__FIELDS.len()).0;
+            #[doc = #doc]
+            #vis const #ident: <#ty as #krate::db::Embed>::__Columns<#name> =
+                <<#ty as #krate::db::Embed>::__Columns<#name>>::__new(#table, #column, Self::#strs);
+        }
+    });
+    let embedded_arms = embedded.iter().map(|c| {
+        let (column, list) = (&c.column, embed_const(c, "columns"));
+        quote!(#column => ::core::option::Option::Some(#name::#list))
+    });
+    let embedded_fields = embedded.iter().map(|c| {
+        let (ident, ty, list) = (&c.ident, &c.ty, embed_const(c, "columns"));
+        quote! {
+            if let ::core::option::Option::Some(index) = #krate::model::__private::column_index(#name::#list, column) {
+                return <#ty as #krate::db::Embed>::__field(&self.#ident, index);
+            }
+        }
+    });
+    let embedded_fields_mut = embedded.iter().map(|c| {
+        let (ident, ty, list) = (&c.ident, &c.ty, embed_const(c, "columns"));
+        quote! {
+            if let ::core::option::Option::Some(index) = #krate::model::__private::column_index(#name::#list, column) {
+                return <#ty as #krate::db::Embed>::__field_mut(&mut self.#ident, index);
+            }
+        }
+    });
+    let embedded_exprs = embedded.iter().map(|c| {
+        let (ident, list) = (&c.ident, embed_const(c, "columns"));
+        quote! {
+            if let ::core::option::Option::Some(index) = #krate::model::__private::column_index(#name::#list, column) {
+                return #krate::model::__private::row_item(
+                    #krate::db::IntoExpr::<#db>::into_expr(::core::clone::Clone::clone(&self.#ident)),
+                    index,
+                );
+            }
+        }
+    });
 
     let columns_struct = format_ident!("__{}Columns", name);
     let column_fields = columns
@@ -358,10 +461,14 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         .iter()
         .map(|c| {
             let ident = &c.ident;
-            quote!(#ident: #name::#ident)
+            if c.embed.is_some() {
+                quote!(#ident: #name::#ident.__whole)
+            } else {
+                quote!(#ident: #name::#ident)
+            }
         })
         .chain(generated.column_values.iter().cloned());
-    let column_consts = columns.iter().map(|c| {
+    let column_consts = columns.iter().filter(|c| c.embed.is_none()).map(|c| {
         let (ident, ty, column) = (&c.ident, &c.ty, &c.column);
         let doc = format!("The `{column}` column.");
         quote! {
@@ -417,6 +524,14 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
     });
     let changed = columns.iter().map(|c| {
         let (ident, column) = (&c.ident, &c.column);
+        if c.embed.is_some() {
+            let (ty, list) = (&c.ty, embed_const(c, "columns"));
+            return quote! {
+                for index in <#ty as #krate::db::Embed>::__changed(&self.#ident, &before.#ident) {
+                    changed.push(#name::#list[index]);
+                }
+            };
+        }
         quote! {
             if self.#ident != before.#ident {
                 changed.push(#column);
@@ -573,6 +688,8 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         #[allow(non_upper_case_globals, reason = "columns are named after their fields")]
         impl #name {
             #(#column_consts)*
+            #(#embed_consts)*
+            #column_list
 
             #[doc = #query_doc]
             #vis fn query() -> #krate::db::Builder<Self, #db> {
@@ -680,7 +797,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             const TABLE: &'static str = #table;
             const KEY: &'static str = #key_column;
             const CONNECTION: ::core::option::Option<&'static str> = #connection;
-            const __COLUMNS: &'static [&'static str] = &[#(#column_names),*];
+            const __COLUMNS: &'static [&'static str] = #columns_const;
 
             fn key(&self) -> #key_ty {
                 ::core::clone::Clone::clone(&self.#key_ident)
@@ -716,20 +833,36 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             fn __field(&self, column: &str) -> ::core::option::Option<&dyn ::core::any::Any> {
                 match column {
                     #(#field_arms,)*
-                    _ => ::core::option::Option::None,
+                    _ => {
+                        #(#embedded_fields)*
+                        ::core::option::Option::None
+                    }
                 }
             }
 
             fn __field_mut(&mut self, column: &str) -> ::core::option::Option<&mut dyn ::core::any::Any> {
                 match column {
                     #(#field_mut_arms,)*
-                    _ => ::core::option::Option::None,
+                    _ => {
+                        #(#embedded_fields_mut)*
+                        ::core::option::Option::None
+                    }
                 }
             }
 
             fn __expr(&self, column: &str) -> ::core::option::Option<#krate::db::Expr<#db>> {
                 match column {
                     #(#expr_arms,)*
+                    _ => {
+                        #(#embedded_exprs)*
+                        ::core::option::Option::None
+                    }
+                }
+            }
+
+            fn __embedded(field: &str) -> ::core::option::Option<&'static [&'static str]> {
+                match field {
+                    #(#embedded_arms,)*
                     _ => ::core::option::Option::None,
                 }
             }

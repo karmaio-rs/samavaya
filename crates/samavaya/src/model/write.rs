@@ -8,6 +8,7 @@ use std::pin::Pin;
 
 use samavaya_db::query_result::QueryResult;
 
+use super::__private::spread;
 use super::relation::{AnyRelation, Parent, ParentValue, RelationQuery};
 use super::{Hooks, Model, connection_of, events, key_of, target, with_trashed};
 use crate::backend::Dialect;
@@ -184,9 +185,10 @@ pub struct Changes<M: Model> {
 }
 
 impl<M: Model> Changes<M> {
-    /// Whether `column` changed.
+    /// Whether `column` changed: for an embedded field, any of its columns.
     pub fn has<T>(&self, column: Column<M, T>) -> bool {
         self.columns.contains(&column.name())
+            || M::__embedded(column.name()).is_some_and(|columns| columns.iter().any(|c| self.columns.contains(c)))
     }
 
     /// The columns that changed. Incremented columns are among them.
@@ -474,13 +476,19 @@ impl<M: Model> CreateBuilder<M> {
             .iter()
             .find(|(name, _)| *name == M::KEY)
             .map(|(_, value)| value.expr());
+        let (columns, values): (Vec<_>, Vec<_>) = draft
+            .entries
+            .iter()
+            .flat_map(|(name, value)| spread::<M>(name, value.expr()))
+            .map(|(column, value)| (column.into(), value.0))
+            .unzip();
         let mut insert = Insert {
             table: Table::new(M::TABLE),
-            columns: draft.entries.iter().map(|(name, _)| (*name).into()).collect(),
-            source: if draft.entries.is_empty() {
+            columns,
+            source: if values.is_empty() {
                 InsertSource::Defaults
             } else {
-                InsertSource::Values(vec![draft.entries.iter().map(|(_, value)| value.expr().0).collect()])
+                InsertSource::Values(vec![values])
             },
             conflict: None,
             returning: Vec::new(),
@@ -849,7 +857,9 @@ pub struct Updater<M: Model> {
 impl<M: Model> Updater<M> {
     /// Sets `column` to `value`: a value of the column's type, or another column.
     pub fn set<T>(mut self, column: Column<M, T>, value: impl Operand<T, M::Db>) -> Self {
-        self.values = self.values.set(column.name(), value.into_operand());
+        for (column, value) in spread::<M>(column.name(), value.into_operand()) {
+            self.values = self.values.set(column, value);
+        }
         self
     }
 

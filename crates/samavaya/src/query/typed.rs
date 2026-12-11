@@ -339,6 +339,59 @@ impl<M, T: JsonColumn> Column<M, T> {
     }
 }
 
+/// A struct stored across several columns of a model's table: what `#[derive(Embed)]`
+/// implements. A model field marked `#[samavaya(embed)]` reads and writes it as columns named
+/// after the field: `total: Money` is `total_amount` and `total_currency`.
+/// `#[samavaya(embed = "refunded")]` sets another prefix, and `#[samavaya(embed = "")]` none.
+///
+/// ```rust,ignore
+/// #[derive(Clone, Debug, PartialEq, db::Embed)]
+/// pub struct Money { pub amount: i64, pub currency: String }
+///
+/// #[model]
+/// pub struct Order {
+///     pub id: i64,
+///     #[samavaya(embed)]
+///     pub total: Money,
+/// }
+///
+/// let order = create!(Order { total: Money { amount: 1500, currency: "USD".into() } }).await?;
+/// let large = Order::query().filter(Order::total.amount.gt(1000)).get().await?;
+/// let same = Order::query().filter(Order::total.eq(&price)).get().await?;
+/// ```
+///
+/// `update!` writes only the columns whose fields changed. An embedded field can't be an
+/// `Option`; make its fields `Option`s instead:
+///
+/// ```compile_fail
+/// # use samavaya::db;
+/// # use samavaya::model::model;
+/// #[derive(Clone, Debug, PartialEq, db::Embed)]
+/// pub struct Money { pub amount: i64 }
+///
+/// #[model]
+/// pub struct Order { pub id: i64, #[samavaya(embed)] pub total: Option<Money> }
+/// ```
+pub trait Embed: Clone + PartialEq + 'static {
+    /// The columns, in field order, before a model's prefix.
+    #[doc(hidden)]
+    const __FIELDS: &'static [&'static str];
+
+    /// The typed columns of a model `M` that embeds this type: `Order::total`.
+    #[doc(hidden)]
+    type __Columns<M: 'static>: Copy;
+
+    /// The indexes of the fields that differ from `before`'s.
+    #[doc(hidden)]
+    fn __changed(&self, before: &Self) -> Vec<usize>;
+
+    #[doc(hidden)]
+    fn __field(&self, index: usize) -> Option<&dyn AnyType>;
+
+    #[doc(hidden)]
+    fn __field_mut(&mut self, index: usize) -> Option<&mut dyn AnyType>;
+}
+
 /// Text columns: `String` and `Option<String>`.
 pub trait TextColumn {}
 

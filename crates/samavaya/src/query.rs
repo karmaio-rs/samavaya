@@ -31,7 +31,9 @@ pub use search::{MySqlSearch, PostgresSearch, Search, search};
 pub(crate) use target::On;
 pub use target::{Target, TargetRef};
 pub(crate) use typed::Boxed;
-pub use typed::{Column, ColumnOf, JsonColumn, Operand, OperandList, Prefixed, Reader, Record, Table, TextColumn};
+pub use typed::{
+    Column, ColumnOf, Embed, JsonColumn, Operand, OperandList, Prefixed, Reader, Record, Table, TextColumn,
+};
 pub use values::{IntoRows, Values};
 
 use samavaya_db::any::Any;

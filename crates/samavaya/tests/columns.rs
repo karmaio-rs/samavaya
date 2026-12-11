@@ -9,7 +9,7 @@
 use samavaya::Result;
 use samavaya::db;
 use samavaya::driver::any::{AnyKind, AnyPool};
-use samavaya::model::{Enum, create, model, update};
+use samavaya::model::{Enum, HasMany, HasOne, create, model, update};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
@@ -33,6 +33,43 @@ pub struct Customer {
     pub name: String,
     pub plan: Plan,
     pub priority: Option<Priority>,
+
+    pub orders: HasMany<Order>,
+    #[samavaya(latest_of_many)]
+    pub latest_order: HasOne<Option<Order>>,
+}
+
+/// A value stored across two columns.
+#[derive(Clone, Debug, PartialEq, db::Embed)]
+pub struct Money {
+    pub amount: i64,
+    pub currency: String,
+}
+
+fn usd(amount: i64) -> Money {
+    Money {
+        amount,
+        currency: "USD".to_owned(),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, db::Embed)]
+pub struct Address {
+    pub city: String,
+    #[samavaya(rename = "postcode")]
+    pub zip: Option<String>,
+}
+
+#[model(table = "col_orders")]
+pub struct Order {
+    pub id: i64,
+    pub customer_id: i64,
+    #[samavaya(embed)]
+    pub total: Money,
+    #[samavaya(embed = "refunded")]
+    pub refund: Money,
+    #[samavaya(embed = "")]
+    pub address: Address,
 }
 
 /// A struct stored as JSON.
@@ -56,6 +93,37 @@ pub struct User {
     pub preferences: Preferences,
     pub settings: Option<Preferences>,
     pub tags: db::Json<Vec<String>>,
+}
+
+#[test]
+fn embedded_fields_are_columns() {
+    use samavaya::model::Model;
+
+    assert_eq!(
+        Order::__COLUMNS,
+        [
+            "id",
+            "customer_id",
+            "total_amount",
+            "total_currency",
+            "refunded_amount",
+            "refunded_currency",
+            "city",
+            "postcode"
+        ]
+    );
+    assert_eq!(
+        (Order::total.amount.name(), Order::refund.currency.name()),
+        ("total_amount", "refunded_currency")
+    );
+    assert_eq!(Order::address.zip.name(), "postcode");
+    assert_eq!(
+        Order::query()
+            .filter(Order::total.eq(&usd(5)))
+            .to_sql(samavaya::Dialect::Postgres)
+            .unwrap(),
+        r#"SELECT "col_orders".* FROM "col_orders" WHERE "col_orders"."total_amount" = $1 AND "col_orders"."total_currency" = $2"#
+    );
 }
 
 #[test]
@@ -84,7 +152,8 @@ fn targets() -> Vec<(&'static str, String)> {
     targets
 }
 
-const DROP: &str = "DROP TABLE IF EXISTS col_customers; DROP TABLE IF EXISTS col_users";
+const DROP: &str =
+    "DROP TABLE IF EXISTS col_customers; DROP TABLE IF EXISTS col_users; DROP TABLE IF EXISTS col_orders";
 
 async fn create_tables() -> Result<()> {
     let (id, text, json) = match db::default_connection()?.kind() {
@@ -96,7 +165,10 @@ async fn create_tables() -> Result<()> {
         "{DROP}; \
          CREATE TABLE col_customers (id {id}, name {text} NOT NULL, plan {text} NOT NULL, priority {text}); \
          CREATE TABLE col_users (id {id}, name {text} NOT NULL, preferences {json} NOT NULL, settings {json}, \
-         tags {json} NOT NULL)"
+         tags {json} NOT NULL); \
+         CREATE TABLE col_orders (id {id}, customer_id BIGINT NOT NULL, total_amount BIGINT NOT NULL, \
+         total_currency {text} NOT NULL, refunded_amount BIGINT NOT NULL, refunded_currency {text} NOT NULL, \
+         city {text} NOT NULL, postcode {text})"
     );
     samavaya::driver::raw_sql(samavaya::driver::AssertSqlSafe(sql))
         .execute(&db::default_connection()?)
@@ -113,7 +185,8 @@ fn field_types_read_write_and_filter() {
             let result = db::using_connection(&name, async {
                 create_tables().await?;
                 enums().await?;
-                json().await
+                json().await?;
+                embedded().await
             })
             .await;
             if let Ok(conn) = db::connection(&name) {
@@ -267,5 +340,88 @@ async fn json() -> Result<()> {
     })
     .await?;
     assert_eq!(User::find(ada.id).await?.map(|u| u.preferences), Some(changed));
+    Ok(())
+}
+
+async fn ids(query: db::Builder<Order>) -> Result<Vec<i64>> {
+    query.order_by(Order::id).pluck(Order::id).await
+}
+
+async fn embedded() -> Result<()> {
+    let ada = Customer::first_where(Customer::name.eq("Ada")).await?.expect("ada");
+    let mut first = create!(Order {
+        customer_id: ada.id,
+        total: usd(1500),
+        refund: usd(0),
+        address: Address {
+            city: "Paris".to_owned(),
+            zip: Some("75001".to_owned()),
+        }
+    })
+    .await?;
+    let second = create!(Order {
+        customer_id: ada.id,
+        total: Money {
+            amount: 200,
+            currency: "EUR".to_owned(),
+        },
+        refund: usd(0),
+        address: Address {
+            city: "Lyon".to_owned(),
+            zip: None,
+        }
+    })
+    .await?;
+
+    // Written to the prefixed columns, and read back.
+    let orders = || db::table("col_orders").order_by("id");
+    assert_eq!(orders().pluck::<i64>("total_amount").await?, [1500, 200]);
+    assert_eq!(orders().pluck::<String>("total_currency").await?, ["USD", "EUR"]);
+    assert_eq!(
+        orders().pluck::<Option<String>>("postcode").await?,
+        [Some("75001".to_owned()), None]
+    );
+    assert_eq!(Order::find(first.id).await?.as_ref(), Some(&first));
+
+    // Filtered and plucked by sub-column, and compared whole.
+    assert_eq!(
+        ids(Order::query().filter(Order::total.amount.gt(1000))).await?,
+        [first.id]
+    );
+    assert_eq!(
+        Order::query().order_by(Order::id).pluck(Order::total.currency).await?,
+        ["USD", "EUR"]
+    );
+    assert_eq!(
+        ids(Order::query().filter(Order::total.eq(&second.total))).await?,
+        [second.id]
+    );
+    assert_eq!(
+        ids(Order::query().filter(Order::total.ne(&second.total))).await?,
+        [first.id]
+    );
+    assert_eq!(
+        ids(Order::query().filter(Order::address.city.eq("Lyon"))).await?,
+        [second.id]
+    );
+
+    // `update!` writes only the sub-columns that changed.
+    update!(first { refund: usd(500) }).await?;
+    let found = Order::find(first.id).await?.expect("first");
+    assert_eq!((found.refund.amount, found.total.amount), (500, 1500));
+
+    // A query update spreads the value over its columns.
+    update!(Order::query().filter(Order::id.eq(second.id)) { total: usd(250) }).await?;
+    assert_eq!(Order::find(second.id).await?.map(|o| o.total), Some(usd(250)));
+
+    // Loaded through relations: a batch query, and a join.
+    let ada = Customer::query()
+        .filter(Customer::id.eq(ada.id))
+        .with((Customer::orders, Customer::latest_order))
+        .first_or_fail()
+        .await?;
+    assert_eq!(ada.orders.len(), 2);
+    assert_eq!(ada.latest_order.as_ref().map(|o| o.total.clone()), Some(usd(250)));
+    assert_eq!(ada.latest_order.as_ref().map(|o| o.address.city.as_str()), Some("Lyon"));
     Ok(())
 }

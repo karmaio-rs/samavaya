@@ -75,7 +75,7 @@ pub(crate) struct ContainerAttrs {
 
 #[derive(Default)]
 pub(crate) struct FieldAttrs {
-    rename: Option<String>,
+    pub(crate) rename: Option<String>,
     default: bool,
     pub(crate) flatten: bool,
     pub(crate) skip: bool,
@@ -85,6 +85,8 @@ pub(crate) struct FieldAttrs {
     pub(crate) key: bool,
     /// `#[model]` only: the column has a database default.
     pub(crate) db_default: bool,
+    /// `#[model]` only: an embedded struct, and its prefix if not the field's name.
+    pub(crate) embed: Option<Option<String>>,
 }
 
 fn samavaya_attrs(attrs: &[Attribute]) -> impl Iterator<Item = &Attribute> {
@@ -138,24 +140,36 @@ impl FieldAttrs {
                     parsed.key = true;
                 } else if meta.path.is_ident("db_default") {
                     parsed.db_default = true;
+                } else if meta.path.is_ident("embed") {
+                    parsed.embed = Some(if meta.input.peek(syn::Token![=]) {
+                        Some(meta.value()?.parse::<LitStr>()?.value())
+                    } else {
+                        None
+                    });
                 } else {
                     return Err(meta.error(
                         "expected `rename = \"..\"`, `default`, `flatten`, `skip`, `json`, `try_from = \"..\"`, \
-                         or on a `#[model]`, `key` or `db_default`",
+                         or on a `#[model]`, `key`, `db_default` or `embed`",
                     ));
                 }
                 Ok(())
             })?;
         }
 
-        let conflicting = [parsed.flatten, parsed.skip, parsed.json, parsed.try_from.is_some()]
-            .into_iter()
-            .filter(|&set| set)
-            .count();
+        let conflicting = [
+            parsed.flatten,
+            parsed.skip,
+            parsed.json,
+            parsed.try_from.is_some(),
+            parsed.embed.is_some(),
+        ]
+        .into_iter()
+        .filter(|&set| set)
+        .count();
         if conflicting > 1 {
             return Err(syn::Error::new(
                 Span::call_site(),
-                "a field takes at most one of `flatten`, `skip`, `json` and `try_from`",
+                "a field takes at most one of `flatten`, `skip`, `json`, `try_from` and `embed`",
             ));
         }
         Ok(parsed)
@@ -175,6 +189,20 @@ pub(crate) fn option_inner(ty: &Type) -> Option<&Type> {
     match args.args.first()? {
         GenericArgument::Type(inner) if args.args.len() == 1 => Some(inner),
         _ => None,
+    }
+}
+
+/// The column prefix of an embedded field: its own prefix or the field's name, then `_`, or
+/// nothing for an empty prefix.
+pub(crate) fn embed_prefix(ident: &syn::Ident, prefix: &Option<String>) -> String {
+    let name = ident.to_string();
+    let prefix = prefix
+        .clone()
+        .unwrap_or_else(|| name.strip_prefix("r#").unwrap_or(&name).to_owned());
+    if prefix.is_empty() {
+        prefix
+    } else {
+        format!("{prefix}_")
     }
 }
 
@@ -291,6 +319,15 @@ pub(crate) fn expand_with(input: &DeriveInput, options: &Options) -> syn::Result
             let value = if attrs.skip {
                 predicates.push(parse_quote!(#ty: ::core::default::Default));
                 quote!(::core::default::Default::default())
+            } else if let (Some(prefix), Some(ident)) = (&attrs.embed, &field.ident) {
+                let prefix = embed_prefix(ident, prefix);
+                predicates.push(parse_quote!(#ty: #krate::db::__private::Prefixed<#r, #row>));
+                let prefix = if prefixed {
+                    quote!(&::std::format!("{}{}", prefix, #prefix))
+                } else {
+                    quote!(#prefix)
+                };
+                quote!(<#ty as #krate::db::__private::Prefixed<#r, #row>>::__from_prefixed(row, #prefix)?)
             } else if attrs.flatten {
                 if prefixed {
                     predicates.push(parse_quote!(#ty: #krate::db::__private::Prefixed<#r, #row>));

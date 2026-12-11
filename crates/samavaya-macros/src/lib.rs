@@ -7,6 +7,7 @@ use proc_macro2::Span;
 use quote::quote;
 use syn::{DeriveInput, Ident, parse_macro_input};
 
+mod embed;
 mod enums;
 mod from_row;
 mod json;
@@ -211,6 +212,15 @@ pub fn derive_enum(input: TokenStream) -> TokenStream {
 pub fn derive_json(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     json::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Derives `Embed`: a struct a model stores across several columns. See `samavaya::db::Embed`.
+#[proc_macro_derive(Embed, attributes(samavaya))]
+pub fn derive_embed(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    embed::expand(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

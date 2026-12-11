@@ -345,6 +345,13 @@ pub trait Model: Record + Clone + PartialEq + fmt::Debug + Sized + 'static {
     #[doc(hidden)]
     fn __touch_value() -> Option<(&'static str, Expr<Self::Db>)>;
 
+    /// The columns of the embedded field `field`, if it is one.
+    #[doc(hidden)]
+    fn __embedded(field: &str) -> Option<&'static [&'static str]> {
+        let _ = field;
+        None
+    }
+
     /// The `deleted_at` column of a model declared with `#[model(soft_deletes)]`.
     #[doc(hidden)]
     const __DELETED_AT: Option<&'static str> = None;
@@ -695,7 +702,7 @@ pub mod __private {
         AnyRelation, Definition, ForeignKey, Kind, OfMany, Parent, Pivot, Present, Related, Slot, key_of, reader,
         relation_for, type_id_of,
     };
-    pub use super::write::{DraftValue, Field, IntoCreate, Updatable};
+    pub use super::write::{Assigned, DraftValue, Field, IntoCreate, Updatable};
 
     use super::*;
 
@@ -775,6 +782,122 @@ pub mod __private {
             i += 1;
         }
         true
+    }
+
+    /// The most fields an embedded type may have.
+    pub const MAX_EMBEDDED: usize = 32;
+
+    /// The most columns a model with embedded fields may have.
+    pub const MAX_COLUMNS: usize = 256;
+
+    /// A column name built at compile time: an embedded field's prefix and column.
+    #[derive(Clone, Copy)]
+    pub struct EmbedName {
+        bytes: [u8; 64],
+        len: usize,
+    }
+
+    impl EmbedName {
+        const EMPTY: Self = Self { bytes: [0; 64], len: 0 };
+
+        const fn push(&mut self, text: &str) {
+            let bytes = text.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if self.len == 64 {
+                    panic!("an embedded column's name is longer than 64 bytes");
+                }
+                self.bytes[self.len] = bytes[i];
+                self.len += 1;
+                i += 1;
+            }
+        }
+
+        const fn as_str(&'static self) -> &'static str {
+            match std::str::from_utf8(self.bytes.split_at(self.len).0) {
+                Ok(name) => name,
+                Err(_) => panic!("column names are UTF-8"),
+            }
+        }
+    }
+
+    /// The column names of an embedded field: `prefix_field`, or the fields themselves when the
+    /// prefix is empty.
+    pub const fn embed_names(prefix: &str, fields: &[&str]) -> [EmbedName; MAX_EMBEDDED] {
+        if fields.len() > MAX_EMBEDDED {
+            panic!("an embedded type has more than 32 fields");
+        }
+        let mut names = [EmbedName::EMPTY; MAX_EMBEDDED];
+        let mut i = 0;
+        while i < fields.len() {
+            if !prefix.is_empty() {
+                names[i].push(prefix);
+                names[i].push("_");
+            }
+            names[i].push(fields[i]);
+            i += 1;
+        }
+        names
+    }
+
+    /// The names as strings; the unused slots are empty.
+    pub const fn embed_strs(names: &'static [EmbedName; MAX_EMBEDDED]) -> [&'static str; MAX_EMBEDDED] {
+        let mut strs = [""; MAX_EMBEDDED];
+        let mut i = 0;
+        while i < MAX_EMBEDDED {
+            strs[i] = names[i].as_str();
+            i += 1;
+        }
+        strs
+    }
+
+    /// The model's columns, from its fields' columns in order.
+    pub const fn column_list(parts: &[&'static [&'static str]]) -> ([&'static str; MAX_COLUMNS], usize) {
+        let mut columns = [""; MAX_COLUMNS];
+        let mut len = 0;
+        let mut p = 0;
+        while p < parts.len() {
+            let mut i = 0;
+            while i < parts[p].len() {
+                if len == MAX_COLUMNS {
+                    panic!("a model has more than 256 columns");
+                }
+                columns[len] = parts[p][i];
+                len += 1;
+                i += 1;
+            }
+            p += 1;
+        }
+        (columns, len)
+    }
+
+    /// The position of `column` among `columns`.
+    pub fn column_index(columns: &[&str], column: &str) -> Option<usize> {
+        columns.iter().position(|c| *c == column)
+    }
+
+    /// An embedded value's fields as a row.
+    pub fn row<DB: Backend>(values: Vec<Expr<DB>>) -> Expr<DB> {
+        Expr(ast::Expr::Row(values.into_iter().map(|value| value.0).collect()))
+    }
+
+    /// The `index`th value of an embedded value's row.
+    pub fn row_item<DB: Backend>(row: Expr<DB>, index: usize) -> Option<Expr<DB>> {
+        match row.0 {
+            ast::Expr::Row(mut values) if index < values.len() => Some(Expr(values.swap_remove(index))),
+            _ => None,
+        }
+    }
+
+    /// The columns and values of `column` set to `value`: each column of an embedded field, or
+    /// the column itself.
+    pub(crate) fn spread<M: Model>(column: &'static str, value: Expr<M::Db>) -> Vec<(&'static str, Expr<M::Db>)> {
+        match (M::__embedded(column), value.0) {
+            (Some(columns), ast::Expr::Row(values)) => {
+                columns.iter().copied().zip(values.into_iter().map(Expr)).collect()
+            }
+            (_, value) => vec![(column, Expr(value))],
+        }
     }
 
     /// Whether `required` is among `given`, for `create!`'s compile-time check of each required
