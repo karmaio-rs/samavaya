@@ -139,6 +139,8 @@ impl<DB: Sealed> Compiler<'_, DB> {
                     Arithmetic::Subtract => " - ",
                     Arithmetic::Multiply => " * ",
                     Arithmetic::Divide => " / ",
+                    Arithmetic::IntegerDivide if self.mysql() => " DIV ",
+                    Arithmetic::IntegerDivide => " / ",
                     Arithmetic::Remainder => " % ",
                 });
                 self.expr(right)?;
@@ -312,11 +314,13 @@ impl<DB: Sealed> Compiler<'_, DB> {
                         self.expr(&args[0])?;
                         self.push(") AS INTEGER)");
                     }
+                    // MySQL's `YEAR` returns its own `YEAR` type.
                     Dialect::MySql | Dialect::MariaDb => {
+                        self.push("CAST(");
                         self.push(name);
                         self.sql.push('(');
                         self.expr(&args[0])?;
-                        self.sql.push(')');
+                        self.push(") AS SIGNED)");
                     }
                     Dialect::Sqlite => {
                         self.push("CAST(strftime('");

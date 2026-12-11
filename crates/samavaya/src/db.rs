@@ -55,7 +55,10 @@ pub use crate::query::{
     IntoSelections, IntoSource, Number, Order, RawQuery, Selection, Source, Target, Values, all, any, coalesce, col,
     exists, not_exists, now, raw, sub, table, union, union_all, val,
 };
-pub use crate::query::{Column, ColumnOf, Embed, JsonColumn, Operand, OperandList, Record, Table, TextColumn};
+pub use crate::query::{
+    Column, ColumnOf, DateLike, Embed, JsonColumn, Numeric, Operand, OperandList, Record, Table, TextColumn, TimeLike,
+    Typed,
+};
 pub use crate::query::{MySqlSearch, PostgresSearch, Search, search};
 #[doc(inline)]
 pub use crate::values;

@@ -292,6 +292,15 @@ async fn updates() -> Result<()> {
     let counted = Post::query().filter(Post::views.ge(100)).set(Post::views, 0).await?;
     assert_eq!(counted, 1);
     assert_eq!(Post::query().filter(Post::body.eq("bulk")).count().await?, 3);
+
+    // A typed expression as the new value.
+    let bulk = || Post::query().filter(Post::body.eq("bulk"));
+    let before = bulk().sum(Post::views).await?.expect("views");
+    let doubled = update!(bulk() { views: Post::views.mul(2) }).await?;
+    assert_eq!(doubled, 3);
+    assert_eq!(bulk().sum(Post::views).await?, Some(before * 2));
+    bulk().set(Post::views, Post::views.div(2)).await?;
+    assert_eq!(bulk().sum(Post::views).await?, Some(before));
     Ok(())
 }
 

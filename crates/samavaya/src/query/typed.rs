@@ -14,7 +14,8 @@ use samavaya_db::any::Any;
 
 use super::Builder;
 use super::expr::{
-    Condition, Expr, IntoColumn, IntoExpr, IntoList, IntoOrder, IntoSelections, Order, Selection, parse_column,
+    Condition, Expr, IntoColumn, IntoExpr, IntoList, IntoOrder, IntoSelections, Known, Order, Selection, SelectionItem,
+    parse_column,
 };
 use super::target::On;
 use crate::backend::Backend;
@@ -496,32 +497,33 @@ impl<DB: Backend, T> ColumnOf<DB, T> for Expr<DB> {
 
 // Typed selections.
 
-/// Typed columns selected together: `select((RoleUser::user_id, RoleUser::role_id))` returns
-/// `(i64, i64)` rows.
-macro_rules! typed_selections {
-    ($($m:ident $t:ident),+) => {
-        impl<DB: Backend, $($m, $t),+> IntoSelections<DB> for ($(Column<$m, $t>,)+) {
-            type Rows = ($($t,)+);
-
-            #[allow(non_snake_case, reason = "the bindings are named after their types")]
-            fn into_selections(self) -> Vec<Selection<DB>> {
-                let ($($m,)+) = self;
-                vec![$(Selection(ast::Selection { expr: $m.expr::<DB>().0, alias: None })),+]
-            }
-        }
-
+/// Tuples of typed selections are typed rows: `select((RoleUser::user_id, RoleUser::role_id))`
+/// returns `(i64, i64)` rows.
+macro_rules! tuple_records {
+    ($($t:ident),+) => {
         impl<$($t),+> Record for ($($t,)+) {}
     };
 }
 
-typed_selections!(A TA);
-typed_selections!(A TA, B TB);
-typed_selections!(A TA, B TB, C TC);
-typed_selections!(A TA, B TB, C TC, D TD);
-typed_selections!(A TA, B TB, C TC, D TD, E TE);
-typed_selections!(A TA, B TB, C TC, D TD, E TE, F TF);
-typed_selections!(A TA, B TB, C TC, D TD, E TE, F TF, G TG);
-typed_selections!(A TA, B TB, C TC, D TD, E TE, F TF, G TG, H TH);
+tuple_records!(A);
+tuple_records!(A, B);
+tuple_records!(A, B, C);
+tuple_records!(A, B, C, D);
+tuple_records!(A, B, C, D, E);
+tuple_records!(A, B, C, D, E, F);
+tuple_records!(A, B, C, D, E, F, G);
+tuple_records!(A, B, C, D, E, F, G, H);
+
+impl<DB: Backend, M, T> SelectionItem<DB> for Column<M, T> {
+    type Row = Known<T>;
+
+    fn into_item(self) -> Selection<DB> {
+        Selection(ast::Selection {
+            expr: self.expr::<DB>().0,
+            alias: None,
+        })
+    }
+}
 
 /// One typed column selected alone: its rows are 1-tuples. Use [`pluck`](Builder::pluck) for a
 /// plain list of values.

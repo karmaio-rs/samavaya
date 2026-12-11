@@ -1,6 +1,7 @@
 //! Untyped expressions and conditions: `col("votes").gt(100) & col("name").starts_with("T")`.
 
 use std::fmt;
+use std::marker::PhantomData;
 use std::ops::{Add, BitAnd, BitOr, Div, Mul, Not, Rem, Sub};
 
 use samavaya_db::any::Any;
@@ -346,8 +347,8 @@ impl<DB: Backend> IntoSelection<DB> for &str {
 
 /// What a query selects: untyped names and expressions (one [`IntoSelection`], or an array,
 /// `Vec` or tuple of them), whose rows are read with `get::<T>()`, or typed
-/// [`Column`](crate::db::Column)s (one, or a tuple of them), whose rows are tuples of the
-/// columns' types.
+/// [`Column`](crate::db::Column)s and [`Typed`](crate::db::Typed) expressions (one, or a tuple
+/// of them), whose rows are tuples of their types. A tuple mixing the two selects untyped rows.
 pub trait IntoSelections<DB: Backend> {
     /// The rows the query then returns: `()` for untyped selections, which name the row type when
     /// read, or a tuple of the typed columns' types.
@@ -387,31 +388,147 @@ impl<DB: Backend, S: IntoSelection<DB>> IntoSelections<DB> for Vec<S> {
     }
 }
 
-/// The untyped selections, which tuples of untyped selections hold. Typed columns are not one:
-/// a tuple of them selects typed rows.
+/// One element of a tuple a query selects: a column name, an expression or a [`Selection`]
+/// (untyped), or a typed [`Column`](crate::db::Column) or [`Typed`](crate::db::Typed)
+/// expression. A tuple of typed elements returns rows of their types; a tuple with any untyped
+/// element returns untyped rows. Not public API.
 #[doc(hidden)]
-pub trait UntypedSelection {}
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be selected in a tuple",
+    label = "expected a column name, an expression, a typed column or a typed expression"
+)]
+pub trait SelectionItem<DB: Backend> {
+    /// [`Known`] with the value type of a typed element, [`Unknown`] for an untyped one.
+    type Row;
 
-impl<DB: Backend> UntypedSelection for Selection<DB> {}
+    fn into_item(self) -> Selection<DB>;
+}
 
-impl<DB: Backend> UntypedSelection for Expr<DB> {}
+/// The value type of a typed selection. Not public API.
+#[doc(hidden)]
+pub struct Known<T>(PhantomData<fn() -> T>);
 
-impl UntypedSelection for &str {}
+/// An untyped selection. Not public API.
+#[doc(hidden)]
+pub struct Unknown;
+
+macro_rules! untyped_items {
+    ($($ty:ty),*) => {$(
+        impl<DB: Backend> SelectionItem<DB> for $ty {
+            type Row = Unknown;
+
+            fn into_item(self) -> Selection<DB> {
+                self.into_selection()
+            }
+        }
+    )*};
+}
+
+untyped_items!(Selection<DB>, Expr<DB>, &str);
+
+/// The rows of a tuple of typed selections, so far. Not public API.
+#[doc(hidden)]
+pub struct TypedRows<R>(PhantomData<fn() -> R>);
+
+/// The rows of a tuple with an untyped selection. Not public API.
+#[doc(hidden)]
+pub struct UntypedRows;
+
+/// Puts a selection in front of the rows of the selections after it. Not public API.
+#[doc(hidden)]
+pub trait Prepend<R> {
+    type Out;
+}
+
+impl<R> Prepend<R> for Unknown {
+    type Out = UntypedRows;
+}
+
+impl<T> Prepend<UntypedRows> for Known<T> {
+    type Out = UntypedRows;
+}
+
+macro_rules! prepend {
+    ($($a:ident),*) => {
+        impl<T, $($a),*> Prepend<TypedRows<($($a,)*)>> for Known<T> {
+            type Out = TypedRows<(T, $($a,)*)>;
+        }
+    };
+}
+
+prepend!();
+prepend!(A);
+prepend!(A, B);
+prepend!(A, B, C);
+prepend!(A, B, C, D);
+prepend!(A, B, C, D, E);
+prepend!(A, B, C, D, E, F);
+prepend!(A, B, C, D, E, F, G);
+
+/// The rows of a tuple of selections' [`SelectionItem::Row`]s. Not public API.
+#[doc(hidden)]
+pub trait Fold {
+    type Out;
+}
+
+impl Fold for () {
+    type Out = TypedRows<()>;
+}
+
+macro_rules! fold {
+    ($h:ident $(, $r:ident)*) => {
+        impl<$h, $($r),*> Fold for ($h, $($r,)*)
+        where
+            ($($r,)*): Fold,
+            $h: Prepend<<($($r,)*) as Fold>::Out>,
+        {
+            type Out = <$h as Prepend<<($($r,)*) as Fold>::Out>>::Out;
+        }
+    };
+}
+
+fold!(A);
+fold!(A, B);
+fold!(A, B, C);
+fold!(A, B, C, D);
+fold!(A, B, C, D, E);
+fold!(A, B, C, D, E, F);
+fold!(A, B, C, D, E, F, G);
+fold!(A, B, C, D, E, F, G, H);
+
+/// The row type a query of folded selections returns. Not public API.
+#[doc(hidden)]
+pub trait FoldedRows {
+    type Rows;
+}
+
+impl<R> FoldedRows for TypedRows<R> {
+    type Rows = R;
+}
+
+impl FoldedRows for UntypedRows {
+    type Rows = ();
+}
 
 macro_rules! tuple_selections {
     ($($s:ident),+) => {
-        impl<DB: Backend, $($s: IntoSelection<DB> + UntypedSelection),+> IntoSelections<DB> for ($($s,)+) {
-            type Rows = ();
+        impl<DB: Backend, $($s: SelectionItem<DB>),+> IntoSelections<DB> for ($($s,)+)
+        where
+            ($(<$s as SelectionItem<DB>>::Row,)+): Fold,
+            <($(<$s as SelectionItem<DB>>::Row,)+) as Fold>::Out: FoldedRows,
+        {
+            type Rows = <<($(<$s as SelectionItem<DB>>::Row,)+) as Fold>::Out as FoldedRows>::Rows;
 
             #[allow(non_snake_case, reason = "the bindings are named after their types")]
             fn into_selections(self) -> Vec<Selection<DB>> {
                 let ($($s,)+) = self;
-                vec![$($s.into_selection()),+]
+                vec![$($s.into_item()),+]
             }
         }
     };
 }
 
+tuple_selections!(A);
 tuple_selections!(A, B);
 tuple_selections!(A, B, C);
 tuple_selections!(A, B, C, D);

@@ -83,8 +83,9 @@ fn run<F: Future>(future: F) -> F::Output {
     karmaio::Runtime::new().expect("runtime").block_on(future)
 }
 
-fn targets() -> Vec<(&'static str, String)> {
-    let path = std::env::temp_dir().join(format!("samavaya-typed-{}.db", std::process::id()));
+/// The databases to run on: a SQLite file of the test's own, and the configured servers.
+fn targets(test: &str) -> Vec<(&'static str, String)> {
+    let path = std::env::temp_dir().join(format!("samavaya-{test}-{}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let mut targets = vec![("sqlite", format!("sqlite://{}?mode=rwc", path.display()))];
     if let Ok(url) = std::env::var("SAMAVAYA_POSTGRES_URL") {
@@ -98,7 +99,7 @@ fn targets() -> Vec<(&'static str, String)> {
 
 #[test]
 fn typed_tables_read_and_write() {
-    for (kind, url) in targets() {
+    for (kind, url) in targets("typed") {
         run(async {
             let name = format!("typed-{kind}");
             db::register(&name, AnyPool::connect(&url).await.unwrap());
@@ -254,5 +255,181 @@ async fn scenario() -> Result<()> {
             .len(),
     };
     assert_eq!(narrowed, 3);
+    Ok(())
+}
+
+// Typed expressions.
+
+#[cfg(feature = "chrono")]
+#[derive(Debug, Clone, PartialEq, Table)]
+#[samavaya(table = "tt_events")]
+struct Event {
+    id: i64,
+    user_id: i64,
+    votes: i32,
+    score: f32,
+    title: String,
+    subtitle: Option<String>,
+    at: samavaya::driver::types::chrono::NaiveDateTime,
+}
+
+#[cfg(feature = "chrono")]
+#[test]
+fn typed_expressions_read_alike_on_every_backend() {
+    for (kind, url) in targets("typed-expr") {
+        run(async {
+            let name = format!("typed-expr-{kind}");
+            db::register(&name, AnyPool::connect(&url).await.unwrap());
+            let result = db::using_connection(&name, expressions()).await;
+            let _ = db::query!("DROP TABLE IF EXISTS tt_events")
+                .connection(&name)
+                .unprepared()
+                .await;
+            db::unregister(&name).unwrap().close();
+            if let Err(error) = result {
+                panic!("{kind}: {error}");
+            }
+        });
+    }
+}
+
+#[cfg(feature = "chrono")]
+async fn expressions() -> Result<()> {
+    use samavaya::driver::types::chrono::{NaiveDate, NaiveTime};
+
+    let conn = db::default_connection()?;
+    let (score, at) = match conn.kind() {
+        samavaya::driver::any::AnyKind::Postgres => ("REAL", "TIMESTAMP"),
+        samavaya::driver::any::AnyKind::MySql => ("FLOAT", "DATETIME(6)"),
+        _ => ("REAL", "TEXT"),
+    };
+    raw_sql(AssertSqlSafe(format!(
+        "DROP TABLE IF EXISTS tt_events; \
+         CREATE TABLE tt_events (id BIGINT NOT NULL, user_id BIGINT NOT NULL, votes INTEGER NOT NULL, \
+         score {score} NOT NULL, title VARCHAR(50) NOT NULL, subtitle VARCHAR(50), at {at} NOT NULL)"
+    )))
+    .execute(&conn)
+    .await?;
+
+    let day = |d, h| {
+        NaiveDate::from_ymd_opt(2026, 3, d)
+            .unwrap()
+            .and_hms_opt(h, 30, 0)
+            .unwrap()
+    };
+    let rows = [
+        (1, 1, 7, 1.5, "Alpha", Some("one"), day(1, 9)),
+        (2, 1, 2_000_000_000, 2.0, "Beta", None, day(2, 10)),
+        (3, 2, 2_000_000_000, 0.25, "Gamma", Some("three"), day(15, 23)),
+    ];
+    for (id, user_id, votes, score, title, subtitle, at) in rows {
+        db::table(Event::NAME)
+            .insert(values! { id: id as i64, user_id: user_id as i64, votes: votes, score: score as f32, title: title, subtitle: subtitle.map(str::to_owned), at: at })
+            .await?;
+    }
+
+    // Aggregates widen: two `i32`s past `i32::MAX` sum into an `i64`.
+    let totals = Event::query()
+        .select((
+            Event::user_id,
+            Event::id.count(),
+            Event::votes.sum(),
+            Event::votes.avg(),
+            Event::votes.max(),
+        ))
+        .group_by([Event::user_id])
+        .having(Event::id.count().ge(1))
+        .order_by(Event::user_id)
+        .get()
+        .await?;
+    assert_eq!(
+        totals,
+        [
+            (1, 2, Some(2_000_000_007), Some(1_000_000_003.5), Some(2_000_000_000)),
+            (2, 1, Some(2_000_000_000), Some(2_000_000_000.0), Some(2_000_000_000)),
+        ]
+    );
+    assert_eq!(
+        Event::query().filter(Event::id.gt(9)).value(Event::votes.sum()).await?,
+        Some(None)
+    );
+    assert_eq!(Event::query().value(Event::score.sum()).await?, Some(Some(3.75)));
+    assert_eq!(Event::query().value(Event::subtitle.count()).await?, Some(2));
+    assert_eq!(Event::query().value(Event::user_id.count_distinct()).await?, Some(2));
+
+    // Arithmetic keeps the column's type, and integers divide to integers everywhere.
+    let math = Event::query()
+        .filter(Event::id.eq(1))
+        .select((
+            Event::votes.add(3) * 2,
+            Event::votes.div(2),
+            Event::votes.rem(4),
+            Event::score.mul(2.0),
+        ))
+        .sole()
+        .await?;
+    assert_eq!(math, (20, 3, 3, 3.0));
+    let even = Event::query()
+        .filter(Event::votes.rem(2).eq(0))
+        .order_by(Event::id)
+        .pluck(Event::id)
+        .await?;
+    assert_eq!(even, [2, 3]);
+
+    // Date parts.
+    let parts = Event::query()
+        .filter(Event::id.eq(3))
+        .select((
+            Event::at.year(),
+            Event::at.month(),
+            Event::at.day(),
+            Event::at.date(),
+            Event::at.time(),
+        ))
+        .sole()
+        .await?;
+    assert_eq!(
+        parts,
+        (
+            2026,
+            3,
+            15,
+            NaiveDate::from_ymd_opt(2026, 3, 15).unwrap(),
+            NaiveTime::from_hms_opt(23, 30, 0).unwrap()
+        )
+    );
+    let early = Event::query()
+        .filter(Event::at.day().lt(10))
+        .order_by(Event::at.day().desc())
+        .pluck(Event::id)
+        .await?;
+    assert_eq!(early, [2, 1]);
+
+    // Text and `NULL`s.
+    let text = Event::query()
+        .order_by(Event::id)
+        .select((
+            Event::title.lower(),
+            Event::title.length(),
+            Event::subtitle.or(Event::title),
+            Event::subtitle.upper(),
+        ))
+        .get()
+        .await?;
+    assert_eq!(
+        text,
+        [
+            ("alpha".to_owned(), 5, "one".to_owned(), Some("ONE".to_owned())),
+            ("beta".to_owned(), 4, "Beta".to_owned(), None),
+            ("gamma".to_owned(), 5, "three".to_owned(), Some("THREE".to_owned())),
+        ]
+    );
+    assert_eq!(
+        Event::query()
+            .filter(Event::title.upper().starts_with("g"))
+            .pluck(Event::id)
+            .await?,
+        [3]
+    );
     Ok(())
 }

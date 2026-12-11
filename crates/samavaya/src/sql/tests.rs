@@ -583,7 +583,7 @@ fn date_parts_per_dialect() {
     check(
         &query(s),
         r#"SELECT CAST("orders"."created_at" AS DATE), CAST("orders"."created_at" AS TIME) FROM "orders" WHERE CAST(EXTRACT(YEAR FROM "orders"."created_at") AS INTEGER) = $1 AND CAST(EXTRACT(MONTH FROM "orders"."created_at") AS INTEGER) = $2 AND "orders"."created_at" < CURRENT_TIMESTAMP"#,
-        "SELECT DATE(`orders`.`created_at`), TIME(`orders`.`created_at`) FROM `orders` WHERE YEAR(`orders`.`created_at`) = ? AND MONTH(`orders`.`created_at`) = ? AND `orders`.`created_at` < CURRENT_TIMESTAMP",
+        "SELECT DATE(`orders`.`created_at`), TIME(`orders`.`created_at`) FROM `orders` WHERE CAST(YEAR(`orders`.`created_at`) AS SIGNED) = ? AND CAST(MONTH(`orders`.`created_at`) AS SIGNED) = ? AND `orders`.`created_at` < CURRENT_TIMESTAMP",
         r#"SELECT date("orders"."created_at"), time("orders"."created_at") FROM "orders" WHERE CAST(strftime('%Y', "orders"."created_at") AS INTEGER) = ? AND CAST(strftime('%m', "orders"."created_at") AS INTEGER) = ? AND "orders"."created_at" < CURRENT_TIMESTAMP"#,
     );
 }

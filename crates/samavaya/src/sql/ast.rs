@@ -119,6 +119,8 @@ pub enum Arithmetic {
     Subtract,
     Multiply,
     Divide,
+    /// Integer division: `DIV` on MySQL and MariaDB, whose `/` returns a decimal.
+    IntegerDivide,
     Remainder,
 }
 

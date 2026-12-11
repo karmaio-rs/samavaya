@@ -123,3 +123,75 @@ fn narrowed_queries_compile_for_their_backend() {
         r#"SELECT * FROM "events" WHERE "year" = $1 AND "tags" = $2"#
     );
 }
+
+#[cfg(feature = "chrono")]
+mod typed_expressions {
+    use samavaya_db::types::chrono::{DateTime, Utc};
+
+    use super::check;
+    use crate::db::{self, Builder, Column};
+
+    struct Post;
+
+    const ID: Column<Post, i64> = Column::new("posts", "id");
+    const USER_ID: Column<Post, i64> = Column::new("posts", "user_id");
+    const VOTES: Column<Post, i32> = Column::new("posts", "votes");
+    const TITLE: Column<Post, String> = Column::new("posts", "title");
+    const SUBTITLE: Column<Post, Option<String>> = Column::new("posts", "subtitle");
+    const CREATED_AT: Column<Post, DateTime<Utc>> = Column::new("posts", "created_at");
+
+    /// A user's id, post count, vote sum, average and maximum.
+    type Totals = (i64, i64, Option<i64>, Option<f64>, Option<i32>);
+
+    #[test]
+    fn aggregates_are_typed_and_widened() {
+        let query: Builder<Totals> = db::table("posts")
+            .select((USER_ID, ID.count(), VOTES.sum(), VOTES.avg(), VOTES.max()))
+            .group_by([USER_ID])
+            .having(ID.count().gt(5));
+        check(
+            query,
+            r#"SELECT "posts"."user_id", COUNT("posts"."id"), CAST(SUM("posts"."votes") AS BIGINT), CAST(AVG("posts"."votes") AS DOUBLE PRECISION), MAX("posts"."votes") FROM "posts" GROUP BY "posts"."user_id" HAVING COUNT("posts"."id") > $1"#,
+            "SELECT `posts`.`user_id`, COUNT(`posts`.`id`), CAST(SUM(`posts`.`votes`) AS SIGNED), CAST(AVG(`posts`.`votes`) AS DOUBLE), MAX(`posts`.`votes`) FROM `posts` GROUP BY `posts`.`user_id` HAVING COUNT(`posts`.`id`) > ?",
+            r#"SELECT "posts"."user_id", COUNT("posts"."id"), CAST(SUM("posts"."votes") AS INTEGER), CAST(AVG("posts"."votes") AS REAL), MAX("posts"."votes") FROM "posts" GROUP BY "posts"."user_id" HAVING COUNT("posts"."id") > ?"#,
+        );
+    }
+
+    #[test]
+    fn arithmetic_divides_integers_with_div_on_mysql() {
+        let query: Builder<(i32, i32)> = db::table("posts")
+            .select((VOTES.add(1) * 2, VOTES.div(3)))
+            .filter(VOTES.rem(2).eq(0));
+        check(
+            query,
+            r#"SELECT (("posts"."votes" + $1) * $2), ("posts"."votes" / $3) FROM "posts" WHERE ("posts"."votes" % $4) = $5"#,
+            "SELECT ((`posts`.`votes` + ?) * ?), (`posts`.`votes` DIV ?) FROM `posts` WHERE (`posts`.`votes` % ?) = ?",
+            r#"SELECT (("posts"."votes" + ?) * ?), ("posts"."votes" / ?) FROM "posts" WHERE ("posts"."votes" % ?) = ?"#,
+        );
+    }
+
+    #[test]
+    fn date_parts_and_text_functions() {
+        let query: Builder<(i32, String, i64, String)> = db::table("posts")
+            .select((CREATED_AT.year(), TITLE.lower(), TITLE.length(), SUBTITLE.or(TITLE)))
+            .filter(CREATED_AT.month().between(1, 6) & SUBTITLE.upper().starts_with("A"))
+            .order_by(CREATED_AT.day().desc());
+        check(
+            query,
+            r#"SELECT CAST(EXTRACT(YEAR FROM "posts"."created_at") AS INTEGER), LOWER("posts"."title"), CAST(LENGTH("posts"."title") AS BIGINT), COALESCE("posts"."subtitle", "posts"."title") FROM "posts" WHERE CAST(EXTRACT(MONTH FROM "posts"."created_at") AS INTEGER) BETWEEN $1 AND $2 AND UPPER("posts"."subtitle") ILIKE $3 ORDER BY CAST(EXTRACT(DAY FROM "posts"."created_at") AS INTEGER) DESC"#,
+            "SELECT CAST(YEAR(`posts`.`created_at`) AS SIGNED), LOWER(`posts`.`title`), CAST(CHAR_LENGTH(`posts`.`title`) AS SIGNED), COALESCE(`posts`.`subtitle`, `posts`.`title`) FROM `posts` WHERE CAST(MONTH(`posts`.`created_at`) AS SIGNED) BETWEEN ? AND ? AND UPPER(`posts`.`subtitle`) LIKE ? ORDER BY CAST(DAY(`posts`.`created_at`) AS SIGNED) DESC",
+            r#"SELECT CAST(strftime('%Y', "posts"."created_at") AS INTEGER), LOWER("posts"."title"), CAST(LENGTH("posts"."title") AS INTEGER), COALESCE("posts"."subtitle", "posts"."title") FROM "posts" WHERE CAST(strftime('%m', "posts"."created_at") AS INTEGER) BETWEEN ? AND ? AND UPPER("posts"."subtitle") LIKE ? ESCAPE '\' ORDER BY CAST(strftime('%d', "posts"."created_at") AS INTEGER) DESC"#,
+        );
+    }
+
+    #[test]
+    fn tuples_with_an_untyped_element_are_untyped() {
+        let query: Builder<()> = db::table("posts").select((USER_ID, "title", ID.count()));
+        check(
+            query,
+            r#"SELECT "posts"."user_id", "title", COUNT("posts"."id") FROM "posts""#,
+            "SELECT `posts`.`user_id`, `title`, COUNT(`posts`.`id`) FROM `posts`",
+            r#"SELECT "posts"."user_id", "title", COUNT("posts"."id") FROM "posts""#,
+        );
+    }
+}

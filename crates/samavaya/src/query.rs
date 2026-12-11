@@ -3,6 +3,7 @@
 //! Exported from [`samavaya::db`](crate::db).
 
 mod builder;
+mod computed;
 mod execute;
 mod expr;
 #[cfg(feature = "postgres")]
@@ -18,6 +19,7 @@ mod values;
 mod tests;
 
 pub use builder::{Builder, union, union_all};
+pub use computed::{DateLike, Numeric, TimeLike, Typed};
 pub use execute::Number;
 pub(crate) use execute::{compile_for, execute, number_cast};
 #[cfg(feature = "schema")]
