@@ -250,8 +250,8 @@ pub use events::{
 };
 pub use many_to_many::{AttachItem, AttachItems, JoinRowValues, JoinValues, ManyToMany, SyncChanges};
 pub use relation::{
-    BelongsTo, BelongsToMany, Eager, Extreme, HasMany, HasOne, IntoCount, IntoEager, IntoRelation, JoinItem, Joined,
-    Load, ParentValue, Relation, RelationCount, RelationQuery, Scalar,
+    BelongsTo, BelongsToMany, Eager, Extreme, HasMany, HasManyThrough, HasOne, HasOneThrough, IntoCount, IntoEager,
+    IntoRelation, JoinItem, Joined, Load, ParentValue, Relation, RelationCount, RelationQuery, Scalar,
 };
 pub use samavaya_macros::{Enum, Fill, create, model, update};
 pub use write::{Changes, CreateBuilder, Draft, FieldValue, Fill, Setter, UpdateBuilder, Updater};
@@ -708,8 +708,8 @@ pub mod __private {
     impl<DB: crate::Backend, T: super::Timestamp + crate::db::IntoExpr<DB> + Clone> StampValue<DB> for T {}
 
     pub use super::relation::{
-        AnyRelation, Definition, ForeignKey, Kind, OfMany, Parent, Pivot, Present, Related, Slot, key_of, reader,
-        relation_for, type_id_of,
+        AnyRelation, Definition, ForeignKey, HasOneOrMany, Hop, Kind, NotHasOneOrMany, OfMany, Parent, Pivot, Present,
+        Related, Slot, Through, ThroughHop, ThroughSpec, check_hop, key_of, reader, relation_for, through, type_id_of,
     };
     pub use super::write::{Assigned, DraftValue, Field, IntoCreate, Updatable};
 

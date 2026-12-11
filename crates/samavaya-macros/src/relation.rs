@@ -1,5 +1,5 @@
-//! Relation fields of `#[model]` (decision 0010): `BelongsTo<T>`, `HasOne<T>`, `HasMany<T>` and
-//! `BelongsToMany<T, J>`.
+//! Relation fields of `#[model]` (decisions 0010 and 0017): `BelongsTo<T>`, `HasOne<T>`,
+//! `HasMany<T>`, `BelongsToMany<T, J>`, `HasOneThrough<T>` and `HasManyThrough<T>`.
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
@@ -15,6 +15,8 @@ pub(crate) enum Kind {
     HasOne,
     HasMany,
     BelongsToMany,
+    HasOneThrough,
+    HasManyThrough,
 }
 
 impl Kind {
@@ -25,6 +27,8 @@ impl Kind {
                 Kind::HasOne => "HasOne",
                 Kind::HasMany => "HasMany",
                 Kind::BelongsToMany => "BelongsToMany",
+                Kind::HasOneThrough => "HasOneThrough",
+                Kind::HasManyThrough => "HasManyThrough",
             },
             Span::call_site(),
         )
@@ -44,10 +48,12 @@ struct Attrs {
     /// The column to order by (the key when `None`), and whether descending.
     of_many: Option<(Option<Expr>, bool)>,
     with_trashed: bool,
+    /// The relations a through relation goes through.
+    through: Option<(syn::Path, syn::Path)>,
 }
 
 impl Attrs {
-    fn parse(attrs: &[syn::Attribute], kind: Kind) -> syn::Result<Self> {
+    fn parse(attrs: &[syn::Attribute], kind: Kind, span: Span) -> syn::Result<Self> {
         let mut parsed = Self::default();
         for attr in attrs.iter().filter(|attr| attr.path().is_ident("samavaya")) {
             attr.parse_nested_meta(|meta| {
@@ -74,6 +80,8 @@ impl Attrs {
                         "filter",
                         "with_trashed",
                     ],
+                    Kind::HasOneThrough => &["through", "filter", "latest_of_many", "oldest_of_many", "of_many"],
+                    Kind::HasManyThrough => &["through", "filter"],
                 };
                 let Some(name) = meta.path.get_ident().map(ToString::to_string) else {
                     return Err(meta.error("expected a relation option"));
@@ -93,6 +101,15 @@ impl Attrs {
                     "related_join_key" => parsed.related_join_key = Some(text(&meta)?),
                     "filter" => parsed.filter = Some(meta.value()?.parse()?),
                     "with_trashed" => parsed.with_trashed = true,
+                    "through" => {
+                        let content;
+                        parenthesized!(content in meta.input);
+                        let first: syn::Path = content.parse()?;
+                        content.parse::<Token![,]>()?;
+                        let second: syn::Path = content.parse()?;
+                        let _ = content.parse::<Option<Token![,]>>()?;
+                        parsed.through = Some((first, second));
+                    }
                     "latest_of_many" | "oldest_of_many" => {
                         let column = if meta.input.peek(Token![=]) {
                             Some(meta.value()?.parse()?)
@@ -118,6 +135,13 @@ impl Attrs {
                 }
                 Ok(())
             })?;
+        }
+        if matches!(kind, Kind::HasOneThrough | Kind::HasManyThrough) && parsed.through.is_none() {
+            return Err(syn::Error::new(
+                span,
+                "a through relation names the relations it goes through: \
+                 `#[samavaya(through(Project::environments, Environment::deployments))]`",
+            ));
         }
         Ok(parsed)
     }
@@ -145,6 +169,8 @@ impl Relation {
             "HasOne" => Kind::HasOne,
             "HasMany" => Kind::HasMany,
             "BelongsToMany" => Kind::BelongsToMany,
+            "HasOneThrough" => Kind::HasOneThrough,
+            "HasManyThrough" => Kind::HasManyThrough,
             _ => return Ok(None),
         };
         let PathArguments::AngleBracketed(args) = &segment.arguments else {
@@ -172,8 +198,8 @@ impl Relation {
         }
 
         let related = match (kind, option_inner(&first)) {
-            (Kind::BelongsTo | Kind::HasOne, Some(inner)) => inner.clone(),
-            (Kind::HasMany | Kind::BelongsToMany, Some(_)) => {
+            (Kind::BelongsTo | Kind::HasOne | Kind::HasOneThrough, Some(inner)) => inner.clone(),
+            (Kind::HasMany | Kind::BelongsToMany | Kind::HasManyThrough, Some(_)) => {
                 return Err(syn::Error::new(
                     first.span(),
                     "a to-many relation holds models, not `Option`s",
@@ -183,7 +209,7 @@ impl Relation {
         };
         let ident = field.ident.clone().expect("named fields have names");
         Ok(Some(Self {
-            attrs: Attrs::parse(&field.attrs, kind)?,
+            attrs: Attrs::parse(&field.attrs, kind, field.ty.span())?,
             ident,
             kind,
             ty: field.ty.clone(),
@@ -223,6 +249,19 @@ impl Relation {
     fn static_fn(&self) -> Ident {
         format_ident!("__samavaya_relation_{}", self.field_name())
     }
+}
+
+/// The function a through relation calls for a relation it goes through: `Environment::deployments`
+/// becomes `Environment::__samavaya_hop_deployments()`.
+fn hop_call(krate: &syn::Path, path: &syn::Path) -> TokenStream {
+    let span = path.span();
+    let mut path = path.clone();
+    if let Some(last) = path.segments.last_mut() {
+        let name = last.ident.to_string();
+        let name = name.strip_prefix("r#").unwrap_or(&name);
+        last.ident = format_ident!("__samavaya_hop_{name}", span = last.ident.span());
+    }
+    quote::quote_spanned!(span=> #krate::model::__private::check_hop(#path()))
 }
 
 /// A column of the model, as relations need it.
@@ -285,6 +324,82 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
         let static_fn = relation.static_fn();
         let full_name = format!("{name}::{}", relation.field_name());
         let related_db = quote!(<#related as #krate::model::Model>::Db);
+
+        let filter = match &relation.attrs.filter {
+            Some(filter) => quote! {
+                ::core::option::Option::Some({
+                    fn filter() -> #krate::db::Condition<#related_db> {
+                        #krate::db::IntoCondition::<#related_db>::into_condition(#filter)
+                    }
+                    filter
+                })
+            },
+            None => quote!(::core::option::Option::None),
+        };
+        let of_many = match &relation.attrs.of_many {
+            Some((column, descending)) => {
+                let column = match column {
+                    Some(column) => quote!((#column).name()),
+                    None => quote!(<#related as #krate::model::Model>::KEY),
+                };
+                quote!(::core::option::Option::Some(#private::OfMany { column: #column, descending: #descending }))
+            }
+            None => quote!(::core::option::Option::None),
+        };
+        let hop = format_ident!("__samavaya_hop_{}", relation.field_name());
+
+        if let Some((first, second)) = &relation.attrs.through {
+            let (first, second) = (hop_call(krate, first), hop_call(krate, second));
+            let doc = format!(
+                "The query of this model's `{}`, which can filter on the intermediate model's columns.",
+                relation.field_name()
+            );
+            methods.extend(quote! {
+                fn #static_fn() -> &'static &'static dyn #private::AnyRelation<#name, #related> {
+                    fn slot(parent: &mut #name) -> &mut dyn #private::Slot<#related> {
+                        &mut parent.#ident
+                    }
+                    fn slot_ref(parent: &#name) -> &dyn #private::Slot<#related> {
+                        &parent.#ident
+                    }
+                    static RELATION: ::std::sync::OnceLock<&'static dyn #private::AnyRelation<#name, #related>> =
+                        ::std::sync::OnceLock::new();
+                    RELATION.get_or_init(|| {
+                        #private::through(
+                            #private::ThroughSpec {
+                                name: #full_name,
+                                kind: #private::Kind::#kind,
+                                filter: #filter,
+                                of_many: #of_many,
+                                slot,
+                                slot_ref,
+                            },
+                            #first,
+                            #second,
+                        )
+                    })
+                }
+
+                #[doc(hidden)]
+                #vis fn #hop() -> #private::Hop<#name, #related, i64, #private::NotHasOneOrMany> {
+                    fn parent_key(_: &#name) -> ::core::option::Option<i64> {
+                        ::core::option::Option::None
+                    }
+                    #private::Hop::new(*Self::#static_fn(), parent_key)
+                }
+
+                #[doc = #doc]
+                #vis fn #ident(&self) -> #krate::db::Builder<#related, #related_db> {
+                    #private::AnyRelation::scoped(*Self::#static_fn(), self)
+                }
+            });
+            lookup.extend(quote! {
+                if id == #private::type_id_of(&#name::#ident) {
+                    return ::core::option::Option::Some(#name::#static_fn());
+                }
+            });
+            continue;
+        }
 
         // The parent's column, its key type, and how each side reads the key.
         let local = |attr: &Option<String>| -> syn::Result<&Column<'_>> {
@@ -421,40 +536,21 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
                     quote! {
                         ::core::option::Option::Some(#private::Pivot {
                             table: #table,
+                            binding: #table,
                             parent: #parent_join,
                             related: #related_join,
                             columns: <#join as #krate::model::JoinItem<#related>>::COLUMNS,
                             required: <#join as #krate::model::JoinItem<#related>>::REQUIRED,
                             stamps: <#join as #krate::model::JoinItem<#related>>::stamps,
                             decode: <#join as #krate::model::JoinItem<#related>>::decode,
+                            through: ::core::option::Option::None,
                         })
                     },
                     quote!(::core::option::Option::None),
                     quote!(::core::option::Option::None),
                 )
             }
-        };
-
-        let filter = match &relation.attrs.filter {
-            Some(filter) => quote! {
-                ::core::option::Option::Some({
-                    fn filter() -> #krate::db::Condition<#related_db> {
-                        #krate::db::IntoCondition::<#related_db>::into_condition(#filter)
-                    }
-                    filter
-                })
-            },
-            None => quote!(::core::option::Option::None),
-        };
-        let of_many = match &relation.attrs.of_many {
-            Some((column, descending)) => {
-                let column = match column {
-                    Some(column) => quote!((#column).name()),
-                    None => quote!(<#related as #krate::model::Model>::KEY),
-                };
-                quote!(::core::option::Option::Some(#private::OfMany { column: #column, descending: #descending }))
-            }
-            None => quote!(::core::option::Option::None),
+            Kind::HasOneThrough | Kind::HasManyThrough => unreachable!("through relations return above"),
         };
 
         let with_trashed = relation.attrs.with_trashed;
@@ -503,6 +599,22 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
             }
         });
 
+        // How a through relation goes through this one.
+        let eligible = if matches!(relation.kind, Kind::HasOne | Kind::HasMany) && relation.attrs.of_many.is_none() {
+            quote!(#private::HasOneOrMany)
+        } else {
+            quote!(#private::NotHasOneOrMany)
+        };
+        methods.extend(quote! {
+            #[doc(hidden)]
+            #vis fn #hop() -> #private::Hop<#name, #related, #key_ty, #eligible> {
+                fn parent_key(parent: &#name) -> ::core::option::Option<#key_ty> {
+                    #parent_key
+                }
+                #private::Hop::new(*Self::#static_fn(), parent_key)
+            }
+        });
+
         let doc = match relation.kind {
             Kind::BelongsTo | Kind::HasOne => format!("The query of this model's `{}`.", relation.field_name()),
             Kind::HasMany => format!("The query of this model's `{}`.", relation.field_name()),
@@ -510,6 +622,7 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
                 "This model's `{}`: their query, and writes to the join table.",
                 relation.field_name()
             ),
+            Kind::HasOneThrough | Kind::HasManyThrough => unreachable!("through relations return above"),
         };
         methods.extend(match relation.kind {
             Kind::BelongsToMany => {

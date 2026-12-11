@@ -5,6 +5,7 @@ use std::any::{Any, TypeId, type_name};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
+use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
@@ -405,6 +406,17 @@ one! {
     HasOne
 }
 
+one! {
+    /// The model related through another model, when there is at most one: a project's
+    /// `latest_deployment`, through its environments.
+    ///
+    /// `#[samavaya(through(Project::environments, Environment::deployments))]` names the two
+    /// relations it goes through, each a `has_one` or `has_many`; the keys are theirs.
+    /// `latest_of_many`, `oldest_of_many` or `of_many(..)` pick one of many related rows, among
+    /// all of the parent's. Through relations are read-only.
+    HasOneThrough
+}
+
 /// Whether a one-to-one relation's model is present, once loaded. Not public API.
 #[doc(hidden)]
 pub trait Present {
@@ -418,6 +430,56 @@ pub trait Present {
 /// (`#[samavaya(foreign_key = "..", local_key = "..")]` names others). It reads as a slice of
 /// the related models once loaded, and panics with the call that loads it otherwise.
 pub struct HasMany<T>(State<Vec<T>>);
+
+/// The models related through another model: a project's `deployments`, through its
+/// environments.
+///
+/// `#[samavaya(through(Project::environments, Environment::deployments))]` names the two
+/// relations it goes through, each a `has_one` or `has_many`; the keys are theirs. The query
+/// joins the intermediate table, so its columns can filter and order:
+/// `project.deployments().filter(Environment::name.eq("production"))`. Through relations are
+/// read-only: `create!` through one fails before inserting.
+///
+/// ```
+/// # use samavaya::model::{HasMany, HasManyThrough, model};
+/// #[model]
+/// pub struct Project {
+///     pub id: i64,
+///     pub environments: HasMany<Environment>,
+///     #[samavaya(through(Project::environments, Environment::deployments))]
+///     pub deployments: HasManyThrough<Deployment>,
+/// }
+/// # #[model] pub struct Environment { pub id: i64, pub project_id: i64, pub deployments: HasMany<Deployment> }
+/// # #[model] pub struct Deployment { pub id: i64, pub environment_id: i64 }
+/// ```
+///
+/// It goes through `has_one` and `has_many` relations only, so a `belongs_to` fails to compile:
+///
+/// ```compile_fail
+/// # use samavaya::model::{BelongsTo, HasMany, HasManyThrough, model};
+/// #[model]
+/// pub struct Post {
+///     pub id: i64,
+///     pub user_id: i64,
+///     pub user: BelongsTo<User>,
+///     #[samavaya(through(Post::user, User::posts))]
+///     pub siblings: HasManyThrough<Post>,
+/// }
+/// # #[model] pub struct User { pub id: i64, pub posts: HasMany<Post> }
+/// ```
+///
+/// The relations it goes through are required:
+///
+/// ```compile_fail
+/// # use samavaya::model::{HasManyThrough, model};
+/// #[model]
+/// pub struct Project {
+///     pub id: i64,
+///     pub deployments: HasManyThrough<Deployment>,
+/// }
+/// # #[model] pub struct Deployment { pub id: i64 }
+/// ```
+pub struct HasManyThrough<T>(State<Vec<T>>);
 
 /// The models related through a join table: a post's `tags`, through `post_tag`.
 ///
@@ -535,31 +597,39 @@ macro_rules! many {
 }
 
 many!(HasMany<T>, T);
+many!(HasManyThrough<T>, T);
 many!(BelongsToMany<T, J>, J::Item);
 
-impl<N: Model> Slot<N> for HasMany<N> {
-    fn is_loaded(&self) -> bool {
-        self.0.value.is_some()
-    }
+macro_rules! many_slot {
+    ($wrapper:ident) => {
+        impl<N: Model> Slot<N> for $wrapper<N> {
+            fn is_loaded(&self) -> bool {
+                self.0.value.is_some()
+            }
 
-    fn store(&mut self, name: &'static str, related: Vec<Related<N>>) -> bool {
-        self.0.name = name;
-        self.0.value = Some(related.into_iter().map(|related| related.model).collect());
-        true
-    }
+            fn store(&mut self, name: &'static str, related: Vec<Related<N>>) -> bool {
+                self.0.name = name;
+                self.0.value = Some(related.into_iter().map(|related| related.model).collect());
+                true
+            }
 
-    fn take(&mut self) -> Option<Vec<Related<N>>> {
-        self.0
-            .value
-            .take()
-            .map(|models| models.into_iter().map(Related::new).collect())
-    }
+            fn take(&mut self) -> Option<Vec<Related<N>>> {
+                self.0
+                    .value
+                    .take()
+                    .map(|models| models.into_iter().map(Related::new).collect())
+            }
 
-    fn set_aggregate(&mut self, name: &'static str, key: Rc<str>, value: Rc<dyn Any>) {
-        self.0.name = name;
-        self.0.set_aggregate(key, value);
-    }
+            fn set_aggregate(&mut self, name: &'static str, key: Rc<str>, value: Rc<dyn Any>) {
+                self.0.name = name;
+                self.0.set_aggregate(key, value);
+            }
+        }
+    };
 }
+
+many_slot!(HasMany);
+many_slot!(HasManyThrough);
 
 impl<N: Model, J: JoinItem<N>> Slot<N> for BelongsToMany<N, J> {
     fn is_loaded(&self) -> bool {
@@ -879,11 +949,13 @@ pub enum Kind {
     HasOne,
     HasMany,
     BelongsToMany,
+    HasOneThrough,
+    HasManyThrough,
 }
 
 impl Kind {
     fn is_one(self) -> bool {
-        matches!(self, Kind::BelongsTo | Kind::HasOne)
+        matches!(self, Kind::BelongsTo | Kind::HasOne | Kind::HasOneThrough)
     }
 }
 
@@ -903,6 +975,9 @@ pub(crate) type Stamps<DB> = fn(bool) -> Vec<(&'static str, ast::Expr<Value<DB>>
 #[doc(hidden)]
 pub struct Pivot<N: Model> {
     pub table: &'static str,
+    /// The name the query reads the table under: its own, or `__through` for a through
+    /// relation's intermediate table that is also the parent's or the related table.
+    pub binding: &'static str,
     /// The column holding the parent's key.
     pub parent: &'static str,
     /// The column holding the related model's key.
@@ -913,6 +988,41 @@ pub struct Pivot<N: Model> {
     pub required: &'static [&'static str],
     pub stamps: Stamps<N::Db>,
     pub decode: DecodeJoin<N::Db>,
+    /// A through relation's intermediate model.
+    pub through: Option<Through<N::Db>>,
+}
+
+impl<N: Model> Pivot<N> {
+    fn source<V>(&self) -> ast::Source<V> {
+        let table = ast::Table::new(self.table);
+        ast::Source::Table(if self.binding == self.table {
+            table
+        } else {
+            table.alias(self.binding)
+        })
+    }
+}
+
+/// What a through relation takes from the relations it goes through. Not public API.
+#[doc(hidden)]
+pub struct Through<DB: Backend> {
+    /// The first relation's filter, on the intermediate table.
+    pub filter: Option<fn() -> Condition<DB>>,
+    /// The intermediate model's soft-delete column, unless the first relation has `with_trashed`.
+    pub deleted_at: Option<&'static str>,
+    /// The second relation's filter, on the related table.
+    pub related_filter: Option<fn() -> Condition<DB>>,
+    /// The second relation, which creates the related models.
+    pub second: &'static str,
+}
+
+/// One `&&`-joined condition, or the only one.
+fn all<V>(mut conditions: Vec<ast::Condition<V>>) -> ast::Condition<V> {
+    if conditions.len() == 1 {
+        conditions.pop().expect("one condition")
+    } else {
+        ast::Condition::All(conditions)
+    }
 }
 
 /// A relation, as `#[model]` declares it for a relation field. Not public API.
@@ -995,6 +1105,18 @@ pub trait AnyRelation<P: Model, N: Model>: Sync + 'static {
     /// The column of `N` the relation matches.
     fn related_column(&self) -> &'static str;
 
+    /// The column of `P` the relation matches.
+    fn parent_column(&self) -> &'static str;
+
+    /// The relation's filter, on `N`'s table.
+    fn filter(&self) -> Option<fn() -> Condition<N::Db>>;
+
+    /// Whether the relation includes soft-deleted related models.
+    fn with_trashed(&self) -> bool;
+
+    /// For a through relation, the relation that creates its models.
+    fn read_only(&self) -> Option<&'static str>;
+
     /// Assigns `related` to a `belongs_to`: the foreign key column and value, and what sets the
     /// field and the relation in memory.
     fn assignment(&self, related: Option<N>) -> Assignment<P>;
@@ -1009,9 +1131,41 @@ where
     /// The column of the related rows (or of the join table) the parent's column matches.
     fn link(&self) -> (&'static str, &'static str) {
         match &self.pivot {
-            Some(pivot) => (pivot.table, pivot.parent),
+            Some(pivot) => (pivot.binding, pivot.parent),
             None => (N::TABLE, self.related_column),
         }
+    }
+
+    /// The filters on the related rows: the relation's, and a through relation's second
+    /// relation's.
+    fn related_filters(&self) -> Vec<ast::Condition<Value<N::Db>>> {
+        let second = self
+            .pivot
+            .as_ref()
+            .and_then(|pivot| pivot.through.as_ref())
+            .and_then(|through| through.related_filter);
+        self.filter.into_iter().chain(second).map(|filter| filter().0).collect()
+    }
+
+    /// A through relation's conditions on its intermediate table, read under `binding`: the
+    /// first relation's filter, and that soft-deleted rows don't count.
+    fn intermediate(&self, pivot: &Pivot<N>, binding: &str) -> Vec<ast::Condition<Value<N::Db>>> {
+        let Some(through) = &pivot.through else {
+            return Vec::new();
+        };
+        let mut conditions = Vec::new();
+        if let Some(filter) = through.filter {
+            let mut filter = filter().0;
+            filter.rename_table(pivot.table, binding);
+            conditions.push(filter);
+        }
+        if let Some(deleted_at) = through.deleted_at {
+            conditions.push(ast::Condition::Null {
+                expr: column_in(binding, deleted_at),
+                negated: false,
+            });
+        }
+        conditions
     }
 
     /// `query` with the join table, the relation's filter and its one-of-many restriction.
@@ -1020,18 +1174,21 @@ where
             remove_trashed_filter::<N, _>(&mut query.select.filter, false);
         }
         if let Some(pivot) = &self.pivot {
+            let mut on = vec![eq(
+                column(pivot.binding, pivot.related),
+                column(N::TABLE, self.related_column),
+            )];
+            on.extend(self.intermediate(pivot, pivot.binding));
             query.select.joins.insert(
                 0,
                 ast::Join {
                     kind: JoinKind::Inner,
-                    source: ast::Source::Table(ast::Table::new(pivot.table)),
-                    on: Some(eq(column(pivot.table, pivot.related), column(N::TABLE, N::KEY))),
+                    source: pivot.source(),
+                    on: Some(all(on)),
                 },
             );
         }
-        if let Some(filter) = self.filter {
-            query.select.filter.push(filter().0);
-        }
+        query.select.filter.extend(self.related_filters());
         if let Some(of_many) = self.of_many {
             query.select.filter.push(self.restriction(of_many));
         }
@@ -1044,9 +1201,7 @@ where
         let alias = format!("{}_of_many", N::TABLE);
         let mut inner = Select::from(ast::Source::Table(ast::Table::new(N::TABLE).alias(alias.clone())));
         inner.columns = vec![selection(column(N::TABLE, N::KEY), None)];
-        if let Some(filter) = self.filter {
-            inner.filter.push(filter().0);
-        }
+        inner.filter.extend(self.related_filters());
         if let Some(deleted_at) = N::__DELETED_AT
             && !self.with_trashed
         {
@@ -1068,10 +1223,29 @@ where
         });
         inner.limit = Some(1);
         inner.rename_table(N::TABLE, &alias);
-        inner.filter.push(eq(
-            column_in(&alias, self.related_column),
-            column(N::TABLE, self.related_column),
-        ));
+        match self.pivot.as_ref().filter(|pivot| pivot.through.is_some()) {
+            // Through relations pick among all of the parent's rows, across intermediate rows.
+            Some(pivot) => {
+                let hop = format!("{}_of_many", pivot.binding);
+                let mut on = vec![eq(
+                    column_in(&hop, pivot.related),
+                    column_in(&alias, self.related_column),
+                )];
+                on.extend(self.intermediate(pivot, &hop));
+                inner.joins.push(ast::Join {
+                    kind: JoinKind::Inner,
+                    source: ast::Source::Table(ast::Table::new(pivot.table).alias(hop.clone())),
+                    on: Some(all(on)),
+                });
+                inner
+                    .filter
+                    .push(eq(column_in(&hop, pivot.parent), column(pivot.binding, pivot.parent)));
+            }
+            None => inner.filter.push(eq(
+                column_in(&alias, self.related_column),
+                column(N::TABLE, self.related_column),
+            )),
+        }
         eq(
             column(N::TABLE, N::KEY),
             ast::Expr::Subquery(Box::new(ast::Query::Select(Box::new(inner)))),
@@ -1099,7 +1273,7 @@ where
                 .push(selection(link.clone(), Some("__parent".to_owned())));
             for join_column in pivot.columns {
                 query.select.columns.push(selection(
-                    column(pivot.table, join_column),
+                    column(pivot.binding, join_column),
                     Some(format!("__pivot_{join_column}")),
                 ));
             }
@@ -1216,6 +1390,7 @@ where
             None => ast::Condition::Any(Vec::new()),
         });
 
+        query.read_only = self.read_only().map(|through| (self.name, through));
         if matches!(self.kind, Kind::HasOne | Kind::HasMany) {
             if let Some(key) = key {
                 query.defaults.push((self.related_column, key.into_expr().0));
@@ -1233,7 +1408,7 @@ where
 
         // A relation to the parent's own table reads it under an alias.
         let mut link_table = table.to_owned();
-        if N::TABLE == parent && self.pivot.is_none() {
+        if N::TABLE == parent && self.pivot.as_ref().is_none_or(|pivot| pivot.through.is_some()) {
             let mut names = vec![parent.to_owned()];
             select.names(&mut names);
             let alias = (1..)
@@ -1244,7 +1419,9 @@ where
                 source.alias = Some(alias.clone().into());
             }
             select.rename_table(N::TABLE, &alias);
-            link_table = alias;
+            if self.pivot.is_none() {
+                link_table = alias;
+            }
         }
         select
             .filter
@@ -1262,17 +1439,23 @@ where
         parent: &str,
     ) {
         if let Some(pivot) = &self.pivot {
+            let mut on = vec![eq(
+                column(pivot.binding, pivot.parent),
+                column_in(parent, self.parent_column),
+            )];
+            on.extend(self.intermediate(pivot, pivot.binding));
             select.joins.push(ast::Join {
                 kind,
-                source: ast::Source::Table(ast::Table::new(pivot.table)),
-                on: Some(eq(
-                    column(pivot.table, pivot.parent),
-                    column_in(parent, self.parent_column),
-                )),
+                source: pivot.source(),
+                on: Some(all(on)),
             });
-            let mut on = vec![eq(column(N::TABLE, N::KEY), column(pivot.table, pivot.related))];
-            if let Some(filter) = self.filter {
-                on.push(filter().0);
+            let mut on = vec![eq(
+                column(N::TABLE, self.related_column),
+                column(pivot.binding, pivot.related),
+            )];
+            on.extend(self.related_filters());
+            if let Some(of_many) = self.of_many {
+                on.push(self.restriction(of_many));
             }
             if let Some(constraint) = constraint {
                 on.extend(constraint.select.filter.iter().cloned());
@@ -1288,10 +1471,7 @@ where
             return;
         }
 
-        let mut on = Vec::new();
-        if let Some(filter) = self.filter {
-            on.push(filter().0);
-        }
+        let mut on = self.related_filters();
         if let Some(of_many) = self.of_many {
             on.push(self.restriction(of_many));
         }
@@ -1452,6 +1632,25 @@ where
         self.related_column
     }
 
+    fn parent_column(&self) -> &'static str {
+        self.parent_column
+    }
+
+    fn filter(&self) -> Option<fn() -> Condition<N::Db>> {
+        self.filter
+    }
+
+    fn with_trashed(&self) -> bool {
+        self.with_trashed
+    }
+
+    fn read_only(&self) -> Option<&'static str> {
+        self.pivot
+            .as_ref()
+            .and_then(|pivot| pivot.through.as_ref())
+            .map(|through| through.second)
+    }
+
     fn assignment(&self, related: Option<N>) -> Assignment<P> {
         let (Some(assign), Some(draft)) = (self.assign, self.draft) else {
             panic!(
@@ -1474,6 +1673,120 @@ where
         });
         (self.parent_column, value, apply)
     }
+}
+
+/// A relation a through relation can go through: a `has_one` or `has_many` without `of_many`.
+/// Not public API.
+#[doc(hidden)]
+pub struct HasOneOrMany;
+
+/// A relation a through relation can't go through. Not public API.
+#[doc(hidden)]
+pub struct NotHasOneOrMany;
+
+/// Marks the relations a through relation can go through. Not public API.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "a through relation goes through `has_one` and `has_many` relations without `of_many`",
+    label = "this relation is another kind",
+    note = "put `latest_of_many`, `oldest_of_many` or `of_many` on the through relation itself"
+)]
+pub trait ThroughHop {}
+
+impl ThroughHop for HasOneOrMany {}
+
+/// A relation of `P` to `N`, as a through relation names it: `Project::environments`. Not
+/// public API.
+#[doc(hidden)]
+pub struct Hop<P: Model, N: Model, K, E> {
+    relation: &'static dyn AnyRelation<P, N>,
+    parent_key: fn(&P) -> Option<K>,
+    marker: PhantomData<fn() -> E>,
+}
+
+impl<P: Model, N: Model, K, E> Hop<P, N, K, E> {
+    pub fn new(relation: &'static dyn AnyRelation<P, N>, parent_key: fn(&P) -> Option<K>) -> Self {
+        Self {
+            relation,
+            parent_key,
+            marker: PhantomData,
+        }
+    }
+}
+
+/// `hop`, if a through relation can go through it: the bound reports a relation of another kind
+/// at its path. Not public API.
+#[doc(hidden)]
+pub fn check_hop<P: Model, N: Model, K, E: ThroughHop>(hop: Hop<P, N, K, E>) -> Hop<P, N, K, E> {
+    hop
+}
+
+/// What `#[model]` declares for a through relation field. Not public API.
+#[doc(hidden)]
+pub struct ThroughSpec<P: Model, N: Model> {
+    pub name: &'static str,
+    pub kind: Kind,
+    pub filter: Option<fn() -> Condition<N::Db>>,
+    pub of_many: Option<OfMany>,
+    pub slot: for<'a> fn(&'a mut P) -> &'a mut dyn Slot<N>,
+    pub slot_ref: for<'a> fn(&'a P) -> &'a dyn Slot<N>,
+}
+
+/// The through relation from `P` to `N` through `first` (`P` to `I`) and `second` (`I` to `N`).
+/// It is built once, on first use, and lives for the program. Not public API.
+#[doc(hidden)]
+pub fn through<P, I, N, K, K2, E1, E2>(
+    spec: ThroughSpec<P, N>,
+    first: Hop<P, I, K, E1>,
+    second: Hop<I, N, K2, E2>,
+) -> &'static dyn AnyRelation<P, N>
+where
+    P: Model,
+    I: Model<Db = N::Db>,
+    N: Model,
+    K: Clone + Eq + Hash + fmt::Debug + IntoExpr<N::Db> + for<'r> Decode<'r, N::Db> + Type<N::Db> + 'static,
+{
+    fn none<N, K>(_: &N) -> Option<K> {
+        None
+    }
+    let parent_key = first.parent_key;
+    let (first, second) = (first.relation, second.relation);
+    let binding = if I::TABLE == P::TABLE || I::TABLE == N::TABLE {
+        "__through"
+    } else {
+        I::TABLE
+    };
+    Box::leak(Box::new(Definition::<P, N, K> {
+        name: spec.name,
+        kind: spec.kind,
+        parent_column: first.parent_column(),
+        related_column: second.related_column(),
+        parent_key,
+        related_key: none::<N, K>,
+        pivot: Some(Pivot {
+            table: I::TABLE,
+            binding,
+            parent: first.related_column(),
+            related: second.parent_column(),
+            columns: &[],
+            required: &[],
+            stamps: <() as JoinItem<N>>::stamps,
+            decode: <() as JoinItem<N>>::decode,
+            through: Some(Through {
+                filter: first.filter(),
+                deleted_at: I::__DELETED_AT.filter(|_| !first.with_trashed()),
+                related_filter: second.filter(),
+                second: second.name(),
+            }),
+        }),
+        filter: spec.filter,
+        of_many: spec.of_many,
+        with_trashed: second.with_trashed(),
+        slot: spec.slot,
+        slot_ref: spec.slot_ref,
+        assign: None,
+        draft: None,
+    }))
 }
 
 /// The columns a filter compares with a value (`col = value`), as defaults for creates through
@@ -2002,6 +2315,7 @@ impl<M: Model, N: Model> Loader<M> for Eager<M, N> {
     fn prepare(&self, select: &mut Select<Value<M::Db>>, index: usize) -> bool {
         // One-to-one relations on the same connection and backend load through a join.
         let joinable = self.relation.kind().is_one()
+            && self.relation.pivot().is_none()
             && TypeId::of::<N::Db>() == TypeId::of::<M::Db>()
             && N::CONNECTION == M::CONNECTION
             && select.group_by.is_empty()

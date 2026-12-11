@@ -73,6 +73,16 @@ pub enum Error {
         fields: Vec<&'static str>,
     },
 
+    /// A create went through a through relation, which can't tell which intermediate row owns
+    /// the new model.
+    #[error("`{relation}` is read-only: create through `{through}` instead")]
+    ReadOnlyRelation {
+        /// The through relation: `Project::deployments`.
+        relation: &'static str,
+        /// The relation that creates its models: `Environment::deployments`.
+        through: &'static str,
+    },
+
     /// A query expected one row and found several.
     #[error("the query returned more than one row")]
     MultipleRows,

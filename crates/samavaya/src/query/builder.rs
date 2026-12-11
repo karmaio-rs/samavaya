@@ -32,6 +32,9 @@ pub struct Builder<M = (), DB: Backend = Any> {
     /// The columns a create through this relation query sets: the parent's key, and the columns
     /// the relation's filter compares with a value.
     pub(crate) defaults: Vec<(&'static str, ast::Expr<Value<DB>>)>,
+    /// For a through relation's query, which creates can't go through: its name, and the
+    /// relation that creates its models.
+    pub(crate) read_only: Option<(&'static str, &'static str)>,
     /// For a soft-deleting model's table: the columns its deletes set instead of removing rows.
     pub(crate) soft_delete: Option<Rc<dyn Fn() -> Values<DB>>>,
     model: PhantomData<fn() -> M>,
@@ -47,6 +50,7 @@ impl<M, DB: Backend> Builder<M, DB> {
             on,
             eager: Vec::new(),
             defaults: Vec::new(),
+            read_only: None,
             soft_delete: None,
             model: PhantomData,
         }
@@ -59,6 +63,7 @@ impl<M, DB: Backend> Builder<M, DB> {
             on: self.on,
             eager: Vec::new(),
             defaults: Vec::new(),
+            read_only: None,
             soft_delete: self.soft_delete,
             model: PhantomData,
         }
@@ -71,6 +76,7 @@ impl<M, DB: Backend> Builder<M, DB> {
             on: self.on.clone(),
             eager: Vec::new(),
             defaults: Vec::new(),
+            read_only: None,
             soft_delete: self.soft_delete.clone(),
             model: PhantomData,
         }
@@ -100,6 +106,7 @@ impl<M, DB: Backend> Builder<M, DB> {
             on: self.on,
             eager: Vec::new(),
             defaults: Vec::new(),
+            read_only: None,
             soft_delete: self.soft_delete,
             model: PhantomData,
         }
@@ -116,6 +123,7 @@ impl<M, DB: Backend> Builder<M, DB> {
             on: self.on,
             eager: Vec::new(),
             defaults: Vec::new(),
+            read_only: None,
             soft_delete: self.soft_delete,
             model: PhantomData,
         }
@@ -371,6 +379,7 @@ impl<M> Builder<M, Any> {
                 .into_iter()
                 .map(|(column, value)| (column, value.map(&mut DB::narrow)))
                 .collect(),
+            read_only: self.read_only,
             soft_delete: self
                 .soft_delete
                 .map(|values| Rc::new(move || values().narrow::<DB>()) as Rc<dyn Fn() -> Values<DB>>),
@@ -386,6 +395,7 @@ impl<M, DB: Backend> Clone for Builder<M, DB> {
             on: self.on.clone(),
             eager: self.eager.clone(),
             defaults: self.defaults.clone(),
+            read_only: self.read_only,
             soft_delete: self.soft_delete.clone(),
             model: PhantomData,
         }

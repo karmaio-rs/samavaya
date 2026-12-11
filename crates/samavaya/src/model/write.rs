@@ -359,6 +359,8 @@ pub struct CreateBuilder<M: Model> {
     hydrate: Vec<Apply<M>>,
     /// Runs after the insert, in its transaction: a many-to-many create's join row.
     after: Option<After<M>>,
+    /// Set through a through relation, which can't create: its name, and the relation that can.
+    refused: Option<(&'static str, &'static str)>,
 }
 
 /// What runs after an insert, in its transaction.
@@ -372,6 +374,7 @@ impl<M: Model> CreateBuilder<M> {
             quiet: false,
             hydrate: Vec::new(),
             after: None,
+            refused: None,
         }
     }
 
@@ -433,6 +436,9 @@ impl<M: Model> CreateBuilder<M> {
     where
         M: Hooks,
     {
+        if let Some((relation, through)) = self.refused {
+            return Err(Error::ReadOnlyRelation { relation, through });
+        }
         match self.after.take() {
             None => self.insert().await,
             Some(after) => {
@@ -455,6 +461,7 @@ impl<M: Model> CreateBuilder<M> {
             quiet,
             hydrate,
             after: _,
+            refused: _,
         } = self;
         M::__prepare(&mut draft);
         M::creating(&mut draft).await?;
@@ -563,7 +570,7 @@ impl<N: Model> IntoCreate for Builder<N, N::Db> {
     type Model = N;
 
     fn into_create(self) -> CreateBuilder<N> {
-        CreateBuilder::with_defaults(self.defaults)
+        self.create()
     }
 }
 
@@ -578,8 +585,13 @@ impl<P: Model, N: Model, J> IntoCreate for super::ManyToMany<P, N, J> {
 impl<M: Model> Builder<M, M::Db> {
     /// Starts an insert with the columns this relation query implies: the parent's key, and the
     /// columns its filter compares with a value. `create!(post.comments() { .. })` is shorter.
+    ///
+    /// A through relation's query can't create: awaiting the create fails with
+    /// [`Error::ReadOnlyRelation`] before inserting.
     pub fn create(&self) -> CreateBuilder<M> {
-        CreateBuilder::with_defaults(self.defaults.clone())
+        let mut create = CreateBuilder::with_defaults(self.defaults.clone());
+        create.refused = self.read_only;
+        create
     }
 }
 
