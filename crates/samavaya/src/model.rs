@@ -232,6 +232,7 @@
 
 mod events;
 mod many_to_many;
+mod morph;
 mod relation;
 mod write;
 
@@ -249,11 +250,13 @@ pub use events::{
     Created, Deleted, Event, EventKind, EventSink, ForceDeleted, Restored, Updated, set_event_sink, without_events,
 };
 pub use many_to_many::{AttachItem, AttachItems, JoinRowValues, JoinValues, ManyToMany, SyncChanges};
+pub use morph::{Morph, MorphEager, MorphOf, MorphOfType, MorphQuery, MorphRelation, MorphTo, MorphType, MorphValue};
 pub use relation::{
     BelongsTo, BelongsToMany, Eager, Extreme, HasMany, HasManyThrough, HasOne, HasOneThrough, IntoCount, IntoEager,
-    IntoRelation, JoinItem, Joined, Load, ParentValue, Relation, RelationCount, RelationQuery, Scalar,
+    IntoExists, IntoRelation, JoinItem, Joined, Load, MorphMany, MorphOne, ParentValue, Relation, RelationCount,
+    RelationQuery, Scalar,
 };
-pub use samavaya_macros::{Enum, Fill, create, model, update};
+pub use samavaya_macros::{Enum, Fill, Morph, create, model, update};
 pub use write::{Changes, CreateBuilder, Draft, FieldValue, Fill, Setter, UpdateBuilder, Updater};
 
 use crate::backend::Backend;
@@ -282,6 +285,10 @@ pub trait Model: Record + Clone + PartialEq + fmt::Debug + Sized + 'static {
 
     /// The table.
     const TABLE: &'static str;
+
+    /// The name a polymorphic relation's type column stores for this model: the snake_case
+    /// struct name, or the one `#[model(morph = "..")]` gives.
+    const MORPH: &'static str;
 
     /// The key column.
     const KEY: &'static str;
@@ -707,11 +714,29 @@ pub mod __private {
 
     impl<DB: crate::Backend, T: super::Timestamp + crate::db::IntoExpr<DB> + Clone> StampValue<DB> for T {}
 
+    pub use super::morph::{MorphDef, MorphParent, MorphSlot, MorphVisitor};
     pub use super::relation::{
-        AnyRelation, Definition, ForeignKey, HasOneOrMany, Hop, Kind, NotHasOneOrMany, OfMany, Parent, Pivot, Present,
-        Related, Slot, Through, ThroughHop, ThroughSpec, check_hop, key_of, reader, relation_for, through, type_id_of,
+        AnyRelation, Definition, EagerMethod, ExistsMethod, ForeignKey, HasOneOrMany, Hop, Kind, MorphCondition,
+        NotHasOneOrMany, OfMany, Parent, Pivot, Present, Related, Slot, Through, ThroughHop, ThroughSpec, check_hop,
+        key_of, reader, relation_for, through, type_id_of,
     };
-    pub use super::write::{Assigned, DraftValue, Field, IntoCreate, Updatable};
+    pub use super::write::{AssignMethod, Assigned, DraftValue, Field, IntoCreate, Updatable};
+
+    /// Whether `names` are distinct, for `#[derive(Morph)]`'s compile-time check.
+    pub const fn distinct(names: &[&str]) -> bool {
+        let mut i = 0;
+        while i < names.len() {
+            let mut j = i + 1;
+            while j < names.len() {
+                if str_eq(names[i], names[j]) {
+                    return false;
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        true
+    }
 
     use super::*;
 

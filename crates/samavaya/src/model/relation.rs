@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use samavaya_db::{Database, Decode, Type};
 
+use super::morph::{Morph, MorphOf, MorphOfType, MorphQuery};
 use super::write::{Apply, DraftValue};
 use super::{Model, key_column, query as model_query, remove_trashed_filter, trashed_filter, with_trashed};
 use crate::backend::Backend;
@@ -417,6 +418,16 @@ one! {
     HasOneThrough
 }
 
+one! {
+    /// The model whose `MorphTo` relation points to this model, when there is at most one: a
+    /// post's `image`, through `images.imageable_type` and `images.imageable_id`.
+    ///
+    /// `#[samavaya(morph = Image::imageable)]` names the `MorphTo`, whose enum must list this
+    /// model. It takes `local_key`, `filter` and the `of_many` options, like `HasOne`, and its
+    /// creates set both columns.
+    MorphOne
+}
+
 /// Whether a one-to-one relation's model is present, once loaded. Not public API.
 #[doc(hidden)]
 pub trait Present {
@@ -480,6 +491,13 @@ pub struct HasMany<T>(State<Vec<T>>);
 /// # #[model] pub struct Deployment { pub id: i64 }
 /// ```
 pub struct HasManyThrough<T>(State<Vec<T>>);
+
+/// The models whose `MorphTo` relation points to this model: a post's `comments`, through
+/// `comments.commentable_type` and `comments.commentable_id`.
+///
+/// `#[samavaya(morph = Comment::commentable)]` names the `MorphTo`, whose enum must list this
+/// model. It takes `local_key` and `filter`, like `HasMany`, and its creates set both columns.
+pub struct MorphMany<T>(State<Vec<T>>);
 
 /// The models related through a join table: a post's `tags`, through `post_tag`.
 ///
@@ -598,6 +616,7 @@ macro_rules! many {
 
 many!(HasMany<T>, T);
 many!(HasManyThrough<T>, T);
+many!(MorphMany<T>, T);
 many!(BelongsToMany<T, J>, J::Item);
 
 macro_rules! many_slot {
@@ -630,6 +649,7 @@ macro_rules! many_slot {
 
 many_slot!(HasMany);
 many_slot!(HasManyThrough);
+many_slot!(MorphMany);
 
 impl<N: Model, J: JoinItem<N>> Slot<N> for BelongsToMany<N, J> {
     fn is_loaded(&self) -> bool {
@@ -967,6 +987,16 @@ pub struct OfMany {
     pub descending: bool,
 }
 
+/// A polymorphic relation's type condition: `column = name`, on the related table, or on the
+/// join table of a many-to-many relation. Not public API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct MorphCondition {
+    pub column: &'static str,
+    /// The morph name of the model the type column names.
+    pub name: &'static str,
+}
+
 /// The timestamps a join-table write sets: `created_at` and `updated_at` for an insert, or
 /// `updated_at` alone.
 pub(crate) type Stamps<DB> = fn(bool) -> Vec<(&'static str, ast::Expr<Value<DB>>)>;
@@ -1014,6 +1044,16 @@ pub struct Through<DB: Backend> {
     pub related_filter: Option<fn() -> Condition<DB>>,
     /// The second relation, which creates the related models.
     pub second: &'static str,
+    /// The first relation's type condition, on the intermediate table.
+    pub morph: Option<MorphCondition>,
+}
+
+/// `table.column = 'name'`.
+fn morph_condition<DB: Backend>(table: &str, morph: MorphCondition) -> ast::Condition<Value<DB>> {
+    eq(
+        column_in(table, morph.column),
+        ast::Expr::Value(DB::text(morph.name.to_owned())),
+    )
 }
 
 /// One `&&`-joined condition, or the only one.
@@ -1041,6 +1081,8 @@ pub struct Definition<P: Model, N: Model, K> {
     pub pivot: Option<Pivot<N>>,
     pub filter: Option<fn() -> Condition<N::Db>>,
     pub of_many: Option<OfMany>,
+    /// A polymorphic relation's type condition.
+    pub morph: Option<MorphCondition>,
     /// Whether the relation includes soft-deleted related models.
     pub with_trashed: bool,
     pub slot: for<'a> fn(&'a mut P) -> &'a mut dyn Slot<N>,
@@ -1117,6 +1159,9 @@ pub trait AnyRelation<P: Model, N: Model>: Sync + 'static {
     /// For a through relation, the relation that creates its models.
     fn read_only(&self) -> Option<&'static str>;
 
+    /// A polymorphic relation's type condition.
+    fn morph(&self) -> Option<MorphCondition>;
+
     /// Assigns `related` to a `belongs_to`: the foreign key column and value, and what sets the
     /// field and the relation in memory.
     fn assignment(&self, related: Option<N>) -> Assignment<P>;
@@ -1144,16 +1189,35 @@ where
             .as_ref()
             .and_then(|pivot| pivot.through.as_ref())
             .and_then(|through| through.related_filter);
-        self.filter.into_iter().chain(second).map(|filter| filter().0).collect()
+        let mut filters: Vec<_> = self.filter.into_iter().chain(second).map(|filter| filter().0).collect();
+        if let Some(morph) = self.morph
+            && !self.morph_on_pivot()
+        {
+            filters.push(morph_condition::<N::Db>(N::TABLE, morph));
+        }
+        filters
+    }
+
+    /// Whether the type condition is on the join table: a many-to-many relation's.
+    fn morph_on_pivot(&self) -> bool {
+        self.pivot.as_ref().is_some_and(|pivot| pivot.through.is_none())
     }
 
     /// A through relation's conditions on its intermediate table, read under `binding`: the
     /// first relation's filter, and that soft-deleted rows don't count.
     fn intermediate(&self, pivot: &Pivot<N>, binding: &str) -> Vec<ast::Condition<Value<N::Db>>> {
         let Some(through) = &pivot.through else {
-            return Vec::new();
+            return self
+                .morph
+                .map(|morph| morph_condition::<N::Db>(binding, morph))
+                .into_iter()
+                .collect();
         };
-        let mut conditions = Vec::new();
+        let mut conditions: Vec<_> = through
+            .morph
+            .map(|morph| morph_condition::<N::Db>(binding, morph))
+            .into_iter()
+            .collect();
         if let Some(filter) = through.filter {
             let mut filter = filter().0;
             filter.rename_table(pivot.table, binding);
@@ -1395,6 +1459,11 @@ where
             if let Some(key) = key {
                 query.defaults.push((self.related_column, key.into_expr().0));
             }
+            if let Some(morph) = self.morph {
+                query
+                    .defaults
+                    .push((morph.column, ast::Expr::Value(N::Db::text(morph.name.to_owned()))));
+            }
             if let Some(filter) = self.filter {
                 defaults_from(&filter().0, N::TABLE, &mut query.defaults);
             }
@@ -1621,6 +1690,11 @@ where
         if let (Some(pivot), Some(filter)) = (&self.pivot, self.filter) {
             defaults_from(&filter().0, pivot.table, &mut defaults);
         }
+        if let Some(morph) = self.morph
+            && self.morph_on_pivot()
+        {
+            defaults.push((morph.column, ast::Expr::Value(N::Db::text(morph.name.to_owned()))));
+        }
         defaults
     }
 
@@ -1642,6 +1716,10 @@ where
 
     fn with_trashed(&self) -> bool {
         self.with_trashed
+    }
+
+    fn morph(&self) -> Option<MorphCondition> {
+        self.morph
     }
 
     fn read_only(&self) -> Option<&'static str> {
@@ -1777,10 +1855,12 @@ where
                 deleted_at: I::__DELETED_AT.filter(|_| !first.with_trashed()),
                 related_filter: second.filter(),
                 second: second.name(),
+                morph: first.morph(),
             }),
         }),
         filter: spec.filter,
         of_many: spec.of_many,
+        morph: second.morph(),
         with_trashed: second.with_trashed(),
         slot: spec.slot,
         slot_ref: spec.slot_ref,
@@ -1823,7 +1903,7 @@ pub fn type_id_of<F: 'static>(_: &F) -> TypeId {
 
 /// The relation whose method has the type `F`.
 #[track_caller]
-fn relation_of<M: Model, N: Model, F: 'static>() -> &'static dyn AnyRelation<M, N> {
+pub(crate) fn relation_of<M: Model, N: Model, F: 'static>() -> &'static dyn AnyRelation<M, N> {
     M::__relation(TypeId::of::<F>())
         .and_then(|relation| relation.downcast_ref::<&'static dyn AnyRelation<M, N>>())
         .copied()
@@ -1847,6 +1927,10 @@ pub fn relation_for<M: Model, Q: RelationQuery, F: Fn(&M) -> Q + 'static>(
 }
 
 /// What a relation method returns: a model query, or a [`ManyToMany`](super::ManyToMany).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't the query of a relation to one model",
+    note = "a `MorphTo` relation's rows are in several tables, so `with_count` and the other aggregates don't take it"
+)]
 pub trait RelationQuery {
     /// The related model.
     type Related: Model;
@@ -2023,16 +2107,105 @@ fn eager<M: Model, R: IntoRelation<M>>(relation: R, loaders: &mut Vec<Rc<dyn Loa
     loaders.push(Rc::new(Eager { relation, query }));
 }
 
-impl<M: Model, Q: RelationQuery, F: Fn(&M) -> Q + Copy + 'static> IntoEager<M> for F {
+/// What a relation method returns, as eager loading reads it: a model query, a
+/// [`ManyToMany`](super::ManyToMany), or a [`MorphQuery`](super::MorphQuery). Not public API.
+#[doc(hidden)]
+pub trait EagerMethod<M: Model> {
+    /// Adds the loader of the relation method `F`.
+    fn __eager<F: 'static>(loaders: &mut Vec<Rc<dyn Loader<M>>>);
+}
+
+impl<M: Model, Q: RelationQuery> EagerMethod<M> for Q {
+    #[track_caller]
+    fn __eager<F: 'static>(loaders: &mut Vec<Rc<dyn Loader<M>>>) {
+        let relation = relation_of::<M, Q::Related, F>();
+        loaders.push(Rc::new(Eager {
+            relation,
+            query: model_query::<Q::Related>(),
+        }));
+    }
+}
+
+impl<M: Model, E: Morph> EagerMethod<M> for MorphQuery<M, E> {
+    #[track_caller]
+    fn __eager<F: 'static>(loaders: &mut Vec<Rc<dyn Loader<M>>>) {
+        super::morph::eager::<M, E, F>(loaders);
+    }
+}
+
+impl<M: Model, Q: EagerMethod<M>, F: Fn(&M) -> Q + Copy + 'static> IntoEager<M> for F {
     #[track_caller]
     fn __into_eager(self, loaders: &mut Vec<Rc<dyn Loader<M>>>) {
-        eager(self, loaders);
+        Q::__eager::<F>(loaders);
     }
 }
 
 impl<M: Model, N: Model> IntoEager<M> for Eager<M, N> {
     fn __into_eager(self, loaders: &mut Vec<Rc<dyn Loader<M>>>) {
         eager(self, loaders);
+    }
+}
+
+/// A relation to check for related rows in [`has`](Builder::has) and the other conditions: a
+/// relation method (`User::posts`), an [`Eager`] (`User::posts.query(..)`), or one type of a
+/// `MorphTo` (`Comment::commentable.of::<Post>()`).
+pub trait IntoExists<M: Model> {
+    #[doc(hidden)]
+    fn __exists(self, condition: Option<Condition<M::Db>>, negated: bool) -> Condition<M::Db>;
+}
+
+/// What a relation method returns, as conditions read it. Not public API.
+#[doc(hidden)]
+pub trait ExistsMethod<M: Model> {
+    fn __exists<F: 'static>(condition: Option<Condition<M::Db>>, negated: bool) -> Condition<M::Db>;
+}
+
+impl<M: Model, Q: RelationQuery> ExistsMethod<M> for Q
+where
+    Q::Related: Model<Db = M::Db>,
+{
+    #[track_caller]
+    fn __exists<F: 'static>(condition: Option<Condition<M::Db>>, negated: bool) -> Condition<M::Db> {
+        let relation = relation_of::<M, Q::Related, F>();
+        let mut query = model_query::<Q::Related>();
+        if let Some(condition) = condition {
+            query = query.filter(condition);
+        }
+        exists(relation, query, negated)
+    }
+}
+
+impl<M: Model, E: Morph> ExistsMethod<M> for MorphQuery<M, E> {
+    #[track_caller]
+    fn __exists<F: 'static>(condition: Option<Condition<M::Db>>, negated: bool) -> Condition<M::Db> {
+        super::morph::exists(super::morph::morph_of::<M, E, F>(), None, condition, negated)
+    }
+}
+
+impl<M: Model, Q: ExistsMethod<M>, F: Fn(&M) -> Q + Copy + 'static> IntoExists<M> for F {
+    #[track_caller]
+    fn __exists(self, condition: Option<Condition<M::Db>>, negated: bool) -> Condition<M::Db> {
+        Q::__exists::<F>(condition, negated)
+    }
+}
+
+impl<M: Model, N: Model<Db = M::Db>> IntoExists<M> for Eager<M, N> {
+    fn __exists(self, condition: Option<Condition<M::Db>>, negated: bool) -> Condition<M::Db> {
+        let mut query = self.query;
+        if let Some(condition) = condition {
+            query = query.filter(condition);
+        }
+        exists(self.relation, query, negated)
+    }
+}
+
+impl<M: Model, E: Morph, T: MorphOf<E>> IntoExists<M> for MorphOfType<M, E, T> {
+    fn __exists(self, condition: Option<Condition<M::Db>>, negated: bool) -> Condition<M::Db> {
+        let condition = match condition {
+            Some(condition) => self.exists_where(condition),
+            None => self.exists(),
+        };
+        if negated { !condition } else { condition }
     }
 }
 
@@ -2638,42 +2811,26 @@ impl<M: Model> Builder<M, M::Db> {
     /// Keeps the models that have a related row: `User::query().has(User::posts)`. A
     /// constrained relation (`User::posts.query(..)`) counts only the rows its filters match.
     #[track_caller]
-    pub fn has<R: IntoRelation<M>>(self, relation: R) -> Self
-    where
-        R::Related: Model<Db = M::Db>,
-    {
-        let (relation, query) = relation.__into_relation();
-        self.filter(exists(relation, query, false))
+    pub fn has<R: IntoExists<M>>(self, relation: R) -> Self {
+        self.filter(relation.__exists(None, false))
     }
 
     /// Keeps the models that have a related row matching `condition`.
     #[track_caller]
-    pub fn has_where<R: IntoRelation<M>>(self, relation: R, condition: impl IntoCondition<M::Db>) -> Self
-    where
-        R::Related: Model<Db = M::Db>,
-    {
-        let (relation, query) = relation.__into_relation();
-        self.filter(exists(relation, query.filter(condition), false))
+    pub fn has_where<R: IntoExists<M>>(self, relation: R, condition: impl IntoCondition<M::Db>) -> Self {
+        self.filter(relation.__exists(Some(condition.into_condition()), false))
     }
 
     /// Keeps the models that have no related row.
     #[track_caller]
-    pub fn doesnt_have<R: IntoRelation<M>>(self, relation: R) -> Self
-    where
-        R::Related: Model<Db = M::Db>,
-    {
-        let (relation, query) = relation.__into_relation();
-        self.filter(exists(relation, query, true))
+    pub fn doesnt_have<R: IntoExists<M>>(self, relation: R) -> Self {
+        self.filter(relation.__exists(None, true))
     }
 
     /// Keeps the models that have no related row matching `condition`.
     #[track_caller]
-    pub fn doesnt_have_where<R: IntoRelation<M>>(self, relation: R, condition: impl IntoCondition<M::Db>) -> Self
-    where
-        R::Related: Model<Db = M::Db>,
-    {
-        let (relation, query) = relation.__into_relation();
-        self.filter(exists(relation, query.filter(condition), true))
+    pub fn doesnt_have_where<R: IntoExists<M>>(self, relation: R, condition: impl IntoCondition<M::Db>) -> Self {
+        self.filter(relation.__exists(Some(condition.into_condition()), true))
     }
 
     fn join_related_with<R: IntoRelation<M>>(mut self, relation: R, kind: JoinKind) -> Self

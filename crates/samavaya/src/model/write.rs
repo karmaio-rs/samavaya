@@ -9,6 +9,7 @@ use std::pin::Pin;
 use samavaya_db::query_result::QueryResult;
 
 use super::__private::spread;
+use super::morph::{Morph, MorphParent, MorphQuery, MorphValue};
 use super::relation::{AnyRelation, Parent, ParentValue, RelationQuery};
 use super::{Hooks, Model, connection_of, events, key_of, target, with_trashed};
 use crate::backend::Dialect;
@@ -263,12 +264,29 @@ pub trait Field<M: Model, V> {
 /// What sets an assigned relation on a model in memory.
 pub(crate) type Apply<M> = Box<dyn FnOnce(&mut M)>;
 
+/// A column and the value a write sets it to.
+pub(crate) type ColumnValue<M> = (&'static str, Box<dyn DraftValue<<M as Model>::Db>>);
+
 /// A field assignment: a column and its value, and for a relation, what sets it in memory.
 #[doc(hidden)]
 pub struct Assigned<M: Model> {
     column: &'static str,
     value: Box<dyn DraftValue<M::Db>>,
+    /// A second column a `MorphTo` sets: its key column.
+    extra: Option<ColumnValue<M>>,
     apply: Option<Apply<M>>,
+}
+
+impl<M: Model> Assigned<M> {
+    /// A `MorphTo` assignment: both columns, and what sets the fields and the relation.
+    pub(crate) fn morph(first: ColumnValue<M>, second: ColumnValue<M>, apply: Apply<M>) -> Self {
+        Self {
+            column: first.0,
+            value: first.1,
+            extra: Some(second),
+            apply: Some(apply),
+        }
+    }
 }
 
 impl<M: Model, T, V> Field<M, V> for Column<M, T>
@@ -280,6 +298,7 @@ where
         Assigned {
             column: self.name(),
             value: Box::new(value.into_field()),
+            extra: None,
             apply: None,
         }
     }
@@ -290,6 +309,7 @@ fn parent<M: Model, N: Model>(relation: &'static dyn AnyRelation<M, N>, value: O
     Assigned {
         column,
         value,
+        extra: None,
         apply: Some(apply),
     }
 }
@@ -300,17 +320,43 @@ impl<M: Model, N: Model, V: ParentValue<N>> Field<M, V> for Parent<M, N> {
     }
 }
 
-/// A `belongs_to` relation method, `Post::user`, set to a model.
+impl<M: Model, E: Morph, V: MorphValue<E>> Field<M, V> for MorphParent<M, E> {
+    fn __assign(self, value: V) -> Assigned<M> {
+        self.definition().assignment(value.__morph())
+    }
+}
+
+/// What a relation method returns, as an assignment reads it. Not public API.
+#[doc(hidden)]
+pub trait AssignMethod<M: Model, V> {
+    fn __assign<F: 'static>(value: V) -> Assigned<M>;
+}
+
+impl<M: Model, Q: RelationQuery, V: ParentValue<Q::Related>> AssignMethod<M, V> for Q {
+    #[track_caller]
+    fn __assign<F: 'static>(value: V) -> Assigned<M> {
+        parent(super::relation::relation_of::<M, Q::Related, F>(), value.__parent())
+    }
+}
+
+impl<M: Model, E: Morph, V: MorphValue<E>> AssignMethod<M, V> for MorphQuery<M, E> {
+    #[track_caller]
+    fn __assign<F: 'static>(value: V) -> Assigned<M> {
+        super::morph::morph_of::<M, E, F>().assignment(value.__morph())
+    }
+}
+
+/// A `belongs_to` relation method, `Post::user`, set to a model, or a `MorphTo` method,
+/// `Comment::commentable`.
 impl<M, Q, F, V> Field<M, V> for F
 where
     M: Model,
-    Q: RelationQuery,
+    Q: AssignMethod<M, V>,
     F: Fn(&M) -> Q + Copy + 'static,
-    V: ParentValue<Q::Related>,
 {
     #[track_caller]
     fn __assign(self, value: V) -> Assigned<M> {
-        parent(super::relation::relation_for(&self), value.__parent())
+        Q::__assign::<F>(value)
     }
 }
 
@@ -398,6 +444,9 @@ impl<M: Model> CreateBuilder<M> {
     pub fn set<F: Field<M, V>, V>(mut self, field: F, value: V) -> Self {
         let assigned = field.__assign(value);
         self.draft.insert(assigned.column, assigned.value);
+        if let Some((column, value)) = assigned.extra {
+            self.draft.insert(column, value);
+        }
         if let Some(apply) = assigned.apply {
             self.hydrate.push(apply);
         }

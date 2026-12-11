@@ -17,6 +17,9 @@ pub(crate) enum Kind {
     BelongsToMany,
     HasOneThrough,
     HasManyThrough,
+    MorphTo,
+    MorphOne,
+    MorphMany,
 }
 
 impl Kind {
@@ -29,6 +32,9 @@ impl Kind {
                 Kind::BelongsToMany => "BelongsToMany",
                 Kind::HasOneThrough => "HasOneThrough",
                 Kind::HasManyThrough => "HasManyThrough",
+                // Polymorphic one- and many-relations are `has_*` with a type condition.
+                Kind::MorphTo | Kind::MorphOne => "HasOne",
+                Kind::MorphMany => "HasMany",
             },
             Span::call_site(),
         )
@@ -50,6 +56,8 @@ struct Attrs {
     with_trashed: bool,
     /// The relations a through relation goes through.
     through: Option<(syn::Path, syn::Path)>,
+    /// The `MorphTo` a `MorphOne` or `MorphMany` names.
+    morph: Option<syn::Path>,
 }
 
 impl Attrs {
@@ -82,6 +90,17 @@ impl Attrs {
                     ],
                     Kind::HasOneThrough => &["through", "filter", "latest_of_many", "oldest_of_many", "of_many"],
                     Kind::HasManyThrough => &["through", "filter"],
+                    Kind::MorphTo => &["with_trashed"],
+                    Kind::MorphOne => &[
+                        "morph",
+                        "local_key",
+                        "filter",
+                        "latest_of_many",
+                        "oldest_of_many",
+                        "of_many",
+                        "with_trashed",
+                    ],
+                    Kind::MorphMany => &["morph", "local_key", "filter", "with_trashed"],
                 };
                 let Some(name) = meta.path.get_ident().map(ToString::to_string) else {
                     return Err(meta.error("expected a relation option"));
@@ -101,6 +120,7 @@ impl Attrs {
                     "related_join_key" => parsed.related_join_key = Some(text(&meta)?),
                     "filter" => parsed.filter = Some(meta.value()?.parse()?),
                     "with_trashed" => parsed.with_trashed = true,
+                    "morph" => parsed.morph = Some(meta.value()?.parse()?),
                     "through" => {
                         let content;
                         parenthesized!(content in meta.input);
@@ -143,6 +163,13 @@ impl Attrs {
                  `#[samavaya(through(Project::environments, Environment::deployments))]`",
             ));
         }
+        if matches!(kind, Kind::MorphOne | Kind::MorphMany) && parsed.morph.is_none() {
+            return Err(syn::Error::new(
+                span,
+                "a polymorphic relation names the `MorphTo` that points back: \
+                 `#[samavaya(morph = Comment::commentable)]`",
+            ));
+        }
         Ok(parsed)
     }
 }
@@ -171,6 +198,9 @@ impl Relation {
             "BelongsToMany" => Kind::BelongsToMany,
             "HasOneThrough" => Kind::HasOneThrough,
             "HasManyThrough" => Kind::HasManyThrough,
+            "MorphTo" => Kind::MorphTo,
+            "MorphOne" => Kind::MorphOne,
+            "MorphMany" => Kind::MorphMany,
             _ => return Ok(None),
         };
         let PathArguments::AngleBracketed(args) = &segment.arguments else {
@@ -198,8 +228,10 @@ impl Relation {
         }
 
         let related = match (kind, option_inner(&first)) {
-            (Kind::BelongsTo | Kind::HasOne | Kind::HasOneThrough, Some(inner)) => inner.clone(),
-            (Kind::HasMany | Kind::BelongsToMany | Kind::HasManyThrough, Some(_)) => {
+            (Kind::BelongsTo | Kind::HasOne | Kind::HasOneThrough | Kind::MorphTo | Kind::MorphOne, Some(inner)) => {
+                inner.clone()
+            }
+            (Kind::HasMany | Kind::BelongsToMany | Kind::HasManyThrough | Kind::MorphMany, Some(_)) => {
                 return Err(syn::Error::new(
                     first.span(),
                     "a to-many relation holds models, not `Option`s",
@@ -236,6 +268,18 @@ impl Relation {
         name.strip_prefix("r#").unwrap_or(&name).to_owned()
     }
 
+    /// The columns assigning the relation sets: a `belongs_to`'s foreign key, or a `MorphTo`'s
+    /// type and key columns.
+    pub(crate) fn foreign_keys(&self) -> Vec<String> {
+        match self.kind {
+            Kind::MorphTo => vec![
+                format!("{}_type", self.field_name()),
+                format!("{}_id", self.field_name()),
+            ],
+            _ => self.foreign_key().into_iter().collect(),
+        }
+    }
+
     /// The foreign key column a `belongs_to` reads on its model.
     pub(crate) fn foreign_key(&self) -> Option<String> {
         (self.kind == Kind::BelongsTo).then(|| {
@@ -249,6 +293,25 @@ impl Relation {
     fn static_fn(&self) -> Ident {
         format_ident!("__samavaya_relation_{}", self.field_name())
     }
+}
+
+/// The type and key columns of the `MorphTo` a path names (`Comment::commentable`), and the
+/// statement that checks a model is among its models.
+fn morph_columns(path: &syn::Path, model: &Ident) -> syn::Result<(String, String, TokenStream)> {
+    let Some(last) = path.segments.last() else {
+        return Err(syn::Error::new(
+            path.span(),
+            "expected a `MorphTo` relation: `Comment::commentable`",
+        ));
+    };
+    let name = last.ident.to_string();
+    let name = name.strip_prefix("r#").unwrap_or(&name).to_owned();
+    let mut check = path.clone();
+    let last = check.segments.last_mut().expect("checked above");
+    last.ident = format_ident!("__samavaya_morph_{name}", span = last.ident.span());
+    let span = path.span();
+    let check = quote::quote_spanned!(span=> let _ = #check::<#model>;);
+    Ok((format!("{name}_type"), format!("{name}_id"), check))
 }
 
 /// The function a through relation calls for a relation it goes through: `Environment::deployments`
@@ -347,6 +410,113 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
             None => quote!(::core::option::Option::None),
         };
         let hop = format_ident!("__samavaya_hop_{}", relation.field_name());
+        let morph_check = format_ident!("__samavaya_morph_{}", relation.field_name());
+
+        if relation.kind == Kind::MorphTo {
+            let field = relation.field_name();
+            let (type_column, id_column) = (format!("{field}_type"), format!("{field}_id"));
+            let find_field = |column: &str| {
+                find(columns, column).ok_or_else(|| {
+                    syn::Error::new(
+                        relation.ident.span(),
+                        format!(
+                            "`{full_name}` reads the columns `{type_column}` and `{id_column}`, and `{name}` has no \
+                             field for `{column}`: add a `{type_column}: MorphType<..>` field and a `{id_column}` key \
+                             field"
+                        ),
+                    )
+                })
+            };
+            let type_field = find_field(&type_column)?;
+            let id_field = find_field(&id_column)?;
+            let (type_ident, type_ty, id_ident, id_ty) = (type_field.ident, type_field.ty, id_field.ident, id_field.ty);
+            let key = quote!(<#related as #krate::model::Morph>::Key);
+            let morph_type = quote!(#krate::model::MorphType<#related>);
+            let with_trashed = relation.attrs.with_trashed;
+            let doc = format!("The model this model's `{field}` points to: `{field}().first().await?`.");
+            methods.extend(quote! {
+                fn #static_fn() -> &'static #private::MorphDef<#name, #related> {
+                    fn target(parent: &#name) -> ::core::option::Option<(&'static str, #key)> {
+                        let ty = #private::ForeignKey::<#morph_type>::foreign_key(&parent.#type_ident)?;
+                        let id = #private::ForeignKey::<#key>::foreign_key(&parent.#id_ident)?;
+                        ::core::option::Option::Some((ty.name(), id))
+                    }
+                    fn values(
+                        target: ::core::option::Option<(&'static str, #key)>,
+                    ) -> ::core::option::Option<(#type_ty, #id_ty)> {
+                        let (ty, id) = match target {
+                            ::core::option::Option::Some((name, key)) => (
+                                ::core::option::Option::Some(<#morph_type>::__named(name)),
+                                ::core::option::Option::Some(key),
+                            ),
+                            ::core::option::Option::None => (::core::option::Option::None, ::core::option::Option::None),
+                        };
+                        ::core::option::Option::Some((
+                            <#type_ty as #private::ForeignKey<#morph_type>>::from_key(ty)?,
+                            <#id_ty as #private::ForeignKey<#key>>::from_key(id)?,
+                        ))
+                    }
+                    fn assign(parent: &mut #name, target: ::core::option::Option<(&'static str, #key)>) -> bool {
+                        match values(target) {
+                            ::core::option::Option::Some((ty, id)) => {
+                                parent.#type_ident = ty;
+                                parent.#id_ident = id;
+                                true
+                            }
+                            ::core::option::Option::None => false,
+                        }
+                    }
+                    #[allow(clippy::type_complexity, reason = "a pair of boxed values")]
+                    fn draft(
+                        target: ::core::option::Option<(&'static str, #key)>,
+                    ) -> ::core::option::Option<(
+                        ::std::boxed::Box<dyn #private::DraftValue<#db>>,
+                        ::std::boxed::Box<dyn #private::DraftValue<#db>>,
+                    )> {
+                        let (ty, id) = values(target)?;
+                        ::core::option::Option::Some((
+                            #private::draft_value::<#db, #type_ty>(ty),
+                            #private::draft_value::<#db, #id_ty>(id),
+                        ))
+                    }
+                    fn slot(parent: &mut #name) -> &mut dyn #private::MorphSlot<#related> {
+                        &mut parent.#ident
+                    }
+                    fn slot_ref(parent: &#name) -> &dyn #private::MorphSlot<#related> {
+                        &parent.#ident
+                    }
+                    static DEFINITION: #private::MorphDef<#name, #related> = #private::MorphDef {
+                        name: #full_name,
+                        type_column: #type_column,
+                        id_column: #id_column,
+                        target,
+                        slot,
+                        slot_ref,
+                        assign,
+                        draft,
+                        with_trashed: #with_trashed,
+                    };
+                    &DEFINITION
+                }
+
+                #[doc = #doc]
+                #vis fn #ident(&self) -> #krate::model::MorphQuery<Self, #related> {
+                    #krate::model::MorphQuery::__new(Self::#static_fn(), self)
+                }
+
+                /// Checks that `T` is one of this relation's models.
+                #[doc(hidden)]
+                #vis const fn #morph_check<T: #krate::model::MorphOf<#related>>() {}
+            });
+            column_fields.push(quote!(pub #ident: #private::MorphParent<#name, #related>));
+            column_values.push(quote!(#ident: #private::MorphParent::new(#name::#static_fn)));
+            lookup.extend(quote! {
+                if id == #private::type_id_of(&#name::#ident) {
+                    return ::core::option::Option::Some(#name::#static_fn());
+                }
+            });
+            continue;
+        }
 
         if let Some((first, second)) = &relation.attrs.through {
             let (first, second) = (hop_call(krate, first), hop_call(krate, second));
@@ -400,6 +570,25 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
             });
             continue;
         }
+
+        // A polymorphic relation's type condition, and the check that this model is among the
+        // `MorphTo`'s models.
+        let morph = match &relation.attrs.morph {
+            Some(path) => Some(morph_columns(path, name)?),
+            None => None,
+        };
+        let (morph_condition, morph_check_call) = match &morph {
+            Some((type_column, _, check)) => (
+                quote! {
+                    ::core::option::Option::Some(#private::MorphCondition {
+                        column: #type_column,
+                        name: <#name as #krate::model::Model>::MORPH,
+                    })
+                },
+                check.clone(),
+            ),
+            None => (quote!(::core::option::Option::None), quote!()),
+        };
 
         // The parent's column, its key type, and how each side reads the key.
         let local = |attr: &Option<String>| -> syn::Result<&Column<'_>> {
@@ -475,16 +664,19 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
                     },
                 )
             }
-            Kind::HasOne | Kind::HasMany => {
+            Kind::HasOne | Kind::HasMany | Kind::MorphOne | Kind::MorphMany => {
                 let local = local(&relation.attrs.local_key)?;
                 let local_ident = local.ident;
                 let local_column = local.column;
                 let key_ty = key_type(local.ty).clone();
-                let foreign_key = relation
-                    .attrs
-                    .foreign_key
-                    .clone()
-                    .unwrap_or_else(|| format!("{snake}_id"));
+                let foreign_key = match &morph {
+                    Some((_, id_column, _)) => id_column.clone(),
+                    None => relation
+                        .attrs
+                        .foreign_key
+                        .clone()
+                        .unwrap_or_else(|| format!("{snake}_id")),
+                };
                 let fk_ident = Ident::new(&foreign_key, Span::call_site());
                 (
                     quote!(#local_column),
@@ -550,7 +742,9 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
                     quote!(::core::option::Option::None),
                 )
             }
-            Kind::HasOneThrough | Kind::HasManyThrough => unreachable!("through relations return above"),
+            Kind::HasOneThrough | Kind::HasManyThrough | Kind::MorphTo => {
+                unreachable!("through and `MorphTo` relations return above")
+            }
         };
 
         let with_trashed = relation.attrs.with_trashed;
@@ -566,6 +760,7 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
         methods.extend(quote! {
             fn #static_fn() -> &'static &'static dyn #private::AnyRelation<#name, #related> {
                 #trashed_check
+                #morph_check_call
                 fn parent_key(parent: &#name) -> ::core::option::Option<#key_ty> {
                     #parent_key
                 }
@@ -588,6 +783,7 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
                     pivot: #pivot,
                     filter: #filter,
                     of_many: #of_many,
+                    morph: #morph_condition,
                     with_trashed: #with_trashed,
                     slot,
                     slot_ref,
@@ -600,7 +796,11 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
         });
 
         // How a through relation goes through this one.
-        let eligible = if matches!(relation.kind, Kind::HasOne | Kind::HasMany) && relation.attrs.of_many.is_none() {
+        let eligible = if matches!(
+            relation.kind,
+            Kind::HasOne | Kind::HasMany | Kind::MorphOne | Kind::MorphMany
+        ) && relation.attrs.of_many.is_none()
+        {
             quote!(#private::HasOneOrMany)
         } else {
             quote!(#private::NotHasOneOrMany)
@@ -616,13 +816,16 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
         });
 
         let doc = match relation.kind {
-            Kind::BelongsTo | Kind::HasOne => format!("The query of this model's `{}`.", relation.field_name()),
-            Kind::HasMany => format!("The query of this model's `{}`.", relation.field_name()),
+            Kind::BelongsTo | Kind::HasOne | Kind::HasMany | Kind::MorphOne | Kind::MorphMany => {
+                format!("The query of this model's `{}`.", relation.field_name())
+            }
             Kind::BelongsToMany => format!(
                 "This model's `{}`: their query, and writes to the join table.",
                 relation.field_name()
             ),
-            Kind::HasOneThrough | Kind::HasManyThrough => unreachable!("through relations return above"),
+            Kind::HasOneThrough | Kind::HasManyThrough | Kind::MorphTo => {
+                unreachable!("through and `MorphTo` relations return above")
+            }
         };
         methods.extend(match relation.kind {
             Kind::BelongsToMany => {

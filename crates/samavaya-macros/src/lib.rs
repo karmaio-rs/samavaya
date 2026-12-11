@@ -13,6 +13,7 @@ mod from_row;
 mod json;
 mod migrations;
 mod model;
+mod morph;
 mod relation;
 mod table;
 mod template;
@@ -191,6 +192,18 @@ pub fn update(input: TokenStream) -> TokenStream {
 pub fn derive_enum(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     enums::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Derives `Morph` for an enum of the models a `MorphTo` relation can point to, one variant
+/// per model: `enum Commentable { Post(Post), Video(Video) }`. It also implements `Clone`,
+/// `Debug`, `PartialEq` and `From` each model, and checks at compile time that the models share
+/// a key type and have distinct morph names.
+#[proc_macro_derive(Morph)]
+pub fn derive_morph(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    morph::expand(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

@@ -19,6 +19,7 @@ pub(crate) struct Args {
     hooks: bool,
     soft_deletes: bool,
     krate: Option<Path>,
+    morph: Option<String>,
 }
 
 impl Parse for Args {
@@ -32,6 +33,10 @@ impl Parse for Args {
                 "table" => {
                     input.parse::<Token![=]>()?;
                     args.table = Some(input.parse::<LitStr>()?.value());
+                }
+                "morph" => {
+                    input.parse::<Token![=]>()?;
+                    args.morph = Some(input.parse::<LitStr>()?.value());
                 }
                 "connection" => {
                     input.parse::<Token![=]>()?;
@@ -48,8 +53,8 @@ impl Parse for Args {
                 _ => {
                     return Err(syn::Error::new(
                         name.span(),
-                        "expected `table = \"..\"`, `connection = \"..\"`, `db = Backend`, `hooks`, `soft_deletes` or \
-                         `crate = \"..\"`",
+                        "expected `table = \"..\"`, `connection = \"..\"`, `db = Backend`, `morph = \"..\"`, `hooks`, \
+                         `soft_deletes` or `crate = \"..\"`",
                     ));
                 }
             }
@@ -490,7 +495,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         // A `belongs_to` assigned a model sets its foreign key.
         let parents: Vec<String> = relations
             .iter()
-            .filter(|r| r.foreign_key().as_deref() == Some(c.column.as_str()))
+            .filter(|r| r.foreign_keys().contains(&c.column))
             .map(|r| r.ident.to_string())
             .collect();
         let message = match parents.first() {
@@ -665,6 +670,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         }
     };
     let name_str = name.to_string();
+    let morph_name = args.morph.clone().unwrap_or_else(|| snake_case(&name_str));
     let query_doc = format!("A query on `{table}`, which returns `{name}`s.");
 
     Ok(quote! {
@@ -795,6 +801,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
 
             const NAME: &'static str = #name_str;
             const TABLE: &'static str = #table;
+            const MORPH: &'static str = #morph_name;
             const KEY: &'static str = #key_column;
             const CONNECTION: ::core::option::Option<&'static str> = #connection;
             const __COLUMNS: &'static [&'static str] = #columns_const;
