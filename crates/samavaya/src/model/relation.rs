@@ -39,7 +39,21 @@ type Assignment<P> = (&'static str, Box<dyn DraftValue<<P as Model>::Db>>, Apply
 type Parts<M, N> = (&'static dyn AnyRelation<M, N>, Builder<N, <N as Model>::Db>);
 
 /// Keys per batched query.
-const CHUNK: usize = 1000;
+/// `expr` matching one of `keys`: one array parameter on Postgres (`= ANY($1)`), an `IN` list
+/// elsewhere.
+pub(crate) fn keys_in<K: IntoExpr<DB> + Clone, DB: Backend>(
+    expr: ast::Expr<Value<DB>>,
+    keys: &[K],
+) -> ast::Condition<Value<DB>> {
+    ast::Condition::In {
+        expr,
+        list: InList::Keys {
+            array: K::__key_array(keys),
+            values: keys.iter().map(|key| key.clone().into_expr().0).collect(),
+        },
+        negated: false,
+    }
+}
 
 fn name(text: &'static str) -> Name {
     Name::Borrowed(text)
@@ -1027,11 +1041,7 @@ where
         let mut query = self.related(query.clone());
         let (table, link) = self.link();
         let link = column(table, link);
-        query.select.filter.push(ast::Condition::In {
-            expr: link.clone(),
-            list: InList::Values(keys.iter().map(|key| key.clone().into_expr().0).collect()),
-            negated: false,
-        });
+        query.select.filter.push(keys_in(link.clone(), keys));
         if let Some(pivot) = &self.pivot {
             query
                 .select
@@ -1346,7 +1356,7 @@ where
             }
 
             let mut groups: HashMap<K, Vec<Related<N>>> = HashMap::new();
-            for chunk in keys.chunks(CHUNK) {
+            for chunk in keys.chunks(N::Db::key_chunk()) {
                 for (key, related) in self.fetch(query, chunk).await? {
                     groups.entry(key).or_default().push(related);
                 }
@@ -2028,8 +2038,12 @@ impl<M: Model, N: Model> Loader<M> for Aggregated<M, N> {
             }
 
             let mut values = HashMap::new();
-            for chunk in keys.chunks(CHUNK) {
-                let mut query = with_trashed::<M>().filter(key_column::<M>().is_in(chunk.to_vec()));
+            for chunk in keys.chunks(M::Db::key_chunk()) {
+                let mut query = with_trashed::<M>();
+                query
+                    .select
+                    .filter
+                    .push(keys_in(key_column::<M>().expr::<M::Db>().0, chunk));
                 query
                     .select
                     .columns

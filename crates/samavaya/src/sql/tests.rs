@@ -241,6 +241,39 @@ fn in_lists_match_nothing_when_empty() {
 }
 
 #[test]
+fn key_lists_bind_one_array_on_postgres() {
+    use crate::backend::sealed::Sealed;
+
+    for (keys, array) in [
+        (vec![val(3_i64), val(7_i64)], Any::key_array(&[3_i64, 7])),
+        (
+            vec![val("a".to_owned()), val("b\"c".to_owned())],
+            Any::key_array(&["a".to_owned(), "b\"c".to_owned()]),
+        ),
+    ] {
+        let mut s = select("users");
+        s.filter = vec![Condition::In {
+            expr: col("users", "id"),
+            list: InList::Keys { array, values: keys },
+            negated: false,
+        }];
+        let statement = query(s);
+        assert_eq!(
+            compile_for(&statement, Dialect::Postgres).unwrap(),
+            (r#"SELECT * FROM "users" WHERE "users"."id" = ANY($1)"#.to_owned(), 1)
+        );
+        assert_eq!(
+            compile_for(&statement, Dialect::MySql).unwrap(),
+            ("SELECT * FROM `users` WHERE `users`.`id` IN (?, ?)".to_owned(), 2)
+        );
+        assert_eq!(
+            compile_for(&statement, Dialect::Sqlite).unwrap(),
+            (r#"SELECT * FROM "users" WHERE "users"."id" IN (?, ?)"#.to_owned(), 2)
+        );
+    }
+}
+
+#[test]
 fn null_between_and_distinct_from() {
     let mut s = select("t");
     s.filter = vec![

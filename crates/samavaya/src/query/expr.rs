@@ -149,6 +149,32 @@ pub(crate) fn parse_table(text: &str) -> ast::Table {
 pub trait IntoExpr<DB: Backend> {
     /// Converts `self` into an expression.
     fn into_expr(self) -> Expr<DB>;
+
+    /// `keys` bound as one array, which batched loads compare with `= ANY(..)` on Postgres.
+    /// Not public API.
+    #[doc(hidden)]
+    fn __key_array(keys: &[Self]) -> Option<Value<DB>>
+    where
+        Self: Sized,
+    {
+        let _ = keys;
+        None
+    }
+}
+
+/// The body of [`IntoExpr::__key_array`] for a key type that binds as an array.
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+macro_rules! key_array {
+    () => {
+        fn __key_array(keys: &[Self]) -> Option<Value<DB>> {
+            DB::key_array(keys)
+        }
+    };
+}
+
+#[cfg(not(any(feature = "postgres", feature = "mysql", feature = "_sqlite")))]
+macro_rules! key_array {
+    () => {};
 }
 
 impl<DB: Backend> IntoExpr<DB> for Expr<DB> {
@@ -174,6 +200,8 @@ where
     fn into_expr(self) -> Expr<DB> {
         Expr(ast::Expr::Value(Value::untyped(Untyped(self))))
     }
+
+    key_array!();
 }
 
 /// Copies the text, bound like a `String`.
@@ -229,12 +257,35 @@ macro_rules! value_types {
     )*};
 }
 
+/// Implements `IntoExpr` for key types that also bind as one array.
+macro_rules! key_types {
+    ($( $(#[$attr:meta])* $ty:ty ),* $(,)?) => {$(
+        $(#[$attr])*
+        impl<DB: Backend> IntoExpr<DB> for $ty
+        where
+            $ty: Encode<DB> + Type<DB> + 'static,
+        {
+            #[inline]
+            fn into_expr(self) -> Expr<DB> {
+                Expr(ast::Expr::Value(Value::new(self)))
+            }
+
+            key_array!();
+        }
+    )*};
+}
+
+key_types!(
+    i16,
+    i32,
+    i64,
+    #[cfg(feature = "uuid")]
+    samavaya_db::types::Uuid
+);
+
 value_types!(
     [] bool,
     [] i8,
-    [] i16,
-    [] i32,
-    [] i64,
     [] u8,
     [] u16,
     [] u32,
@@ -255,7 +306,6 @@ value_types!(
     #[cfg(feature = "time")] [] samavaya_db::types::time::Time,
     #[cfg(feature = "time")] [] samavaya_db::types::time::PrimitiveDateTime,
     #[cfg(feature = "time")] [] samavaya_db::types::time::OffsetDateTime,
-    #[cfg(feature = "uuid")] [] samavaya_db::types::Uuid,
     #[cfg(feature = "rust_decimal")] [] samavaya_db::types::Decimal,
     #[cfg(feature = "bigdecimal")] [] samavaya_db::types::BigDecimal,
     #[cfg(feature = "ipnet")] [] samavaya_db::types::ipnet::IpNet,

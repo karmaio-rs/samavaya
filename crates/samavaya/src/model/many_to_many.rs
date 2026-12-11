@@ -11,9 +11,10 @@ use super::write::CreateBuilder;
 use super::{Hooks, Model, connection_of, models, target};
 use crate::db::{Builder, Column, Values};
 use crate::error::{Error, Result};
+use crate::model::relation::keys_in;
 use crate::query::{IntoExpr, execute};
 use crate::sql::Value;
-use crate::sql::ast::{self, Assignment, Compare, InList, Insert, InsertSource, Name, Statement, Table, Update};
+use crate::sql::ast::{self, Assignment, Compare, Insert, InsertSource, Name, Statement, Table, Update};
 
 /// What a `belongs_to_many` relation method returns, `post.tags()`: the query of the related
 /// models, and writes to the join table.
@@ -236,11 +237,7 @@ impl<N: Model> JoinRows<N> {
             self.parent.clone(),
         )];
         if let Some(keys) = keys {
-            filter.push(ast::Condition::In {
-                expr: self.column(self.related_column),
-                list: InList::Values(keys.into_iter().map(|key| key.into_expr().0).collect()),
-                negated: false,
-            });
+            filter.push(keys_in(self.column(self.related_column), &keys));
         }
         filter
     }

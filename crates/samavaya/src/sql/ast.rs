@@ -248,6 +248,13 @@ pub enum Compare {
 pub enum InList<V> {
     Values(Vec<Expr<V>>),
     Query(Box<Query<V>>),
+    /// Keys a batched load matches. On Postgres, `array` (the keys bound as one array, when
+    /// their type has one) compiles to `= ANY($1)`, a statement the same for any number of keys;
+    /// elsewhere the keys are an `IN` list.
+    Keys {
+        array: Option<V>,
+        values: Vec<Expr<V>>,
+    },
 }
 
 /// A `LIKE` pattern. The compiler escapes literal text and translates patterns per dialect.
@@ -562,6 +569,10 @@ impl<V> Condition<V> {
                 list: match list {
                     InList::Values(values) => InList::Values(map_all(values, |e| e.map(f))),
                     InList::Query(query) => InList::Query(Box::new(query.map(f))),
+                    InList::Keys { array, values } => InList::Keys {
+                        array: array.map(&mut *f),
+                        values: map_all(values, |e| e.map(f)),
+                    },
                 },
                 negated,
             },
@@ -781,7 +792,9 @@ impl<V> Condition<V> {
             Condition::In { expr, list, .. } => {
                 expr.rename_table(from, to);
                 match list {
-                    InList::Values(values) => values.iter_mut().for_each(|e| e.rename_table(from, to)),
+                    InList::Values(values) | InList::Keys { values, .. } => {
+                        values.iter_mut().for_each(|e| e.rename_table(from, to));
+                    }
                     InList::Query(query) => query.rename_table(from, to),
                 }
             }

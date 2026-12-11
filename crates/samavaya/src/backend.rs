@@ -155,6 +155,18 @@ pub(crate) mod sealed {
         #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
         fn narrow(value: Value<Any>) -> Value<Self>;
 
+        /// `keys` bound as one array, for `= ANY(..)` on Postgres; `None` on backends without
+        /// arrays.
+        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        fn key_array<K: KeyArray>(keys: &[K]) -> Option<Value<Self>>;
+
+        /// The most keys one batched load binds: unlimited when they bind as one array, which
+        /// Postgres reads from one parameter.
+        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        fn key_chunk() -> usize {
+            1000
+        }
+
         #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
         async fn fetch_all(
             conn: &mut Self::Connection,
@@ -328,7 +340,9 @@ macro_rules! run_methods {
 macro_rules! impl_backend {
     (
         $db:ty, $as_db:ident, $into:ident,
-        dialect($conn:ident) $dialect:expr
+        dialect($conn:ident) $dialect:expr,
+        key_array($keys:ident) $key_array:expr
+        $(, key_chunk $key_chunk:expr)?
     ) => {
         impl Backend for $db {}
 
@@ -368,6 +382,17 @@ macro_rules! impl_backend {
                 value.rebind(Narrowed(value.clone()))
             }
 
+            #[allow(unused_variables, reason = "only Postgres binds the keys")]
+            fn key_array<K: KeyArray>($keys: &[K]) -> Option<Value<Self>> {
+                $key_array
+            }
+
+            $(
+                fn key_chunk() -> usize {
+                    $key_chunk
+                }
+            )?
+
             run_methods!();
         }
 
@@ -389,19 +414,23 @@ struct Narrowed(Value<Any>);
 #[cfg(feature = "postgres")]
 impl_backend!(
     samavaya_db::postgres::Postgres, as_postgres, into_postgres,
-    dialect(_conn) Dialect::Postgres
+    dialect(_conn) Dialect::Postgres,
+    key_array(keys) Some(Value::new(KeyList(keys.to_vec()))),
+    key_chunk usize::MAX
 );
 
 #[cfg(feature = "_sqlite")]
 impl_backend!(
     samavaya_db::sqlite::Sqlite, as_sqlite, into_sqlite,
-    dialect(_conn) Dialect::Sqlite
+    dialect(_conn) Dialect::Sqlite,
+    key_array(keys) None
 );
 
 #[cfg(feature = "mysql")]
 impl_backend!(
     samavaya_db::mysql::MySql, as_mysql, into_mysql,
-    dialect(conn) if conn.is_mariadb() { Dialect::MariaDb } else { Dialect::MySql }
+    dialect(conn) if conn.is_mariadb() { Dialect::MariaDb } else { Dialect::MySql },
+    key_array(keys) None
 );
 
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
@@ -487,5 +516,96 @@ impl sealed::Sealed for Any {
         value
     }
 
+    #[allow(unused_variables, reason = "only Postgres binds the keys")]
+    fn key_array<K: KeyArray>(keys: &[K]) -> Option<Value<Any>> {
+        #[cfg(feature = "postgres")]
+        return Some(Value::new(KeyList(keys.to_vec())));
+        #[cfg(not(feature = "postgres"))]
+        None
+    }
+
     run_methods!();
+}
+
+/// A key type that binds as one Postgres array for batched loads: the integers, `String` and
+/// `Uuid`. Other key types load with `IN` lists. Public only so the sealed backend trait can
+/// name it; the module is private.
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+pub trait KeyArray: Clone + 'static {
+    #[cfg(feature = "postgres")]
+    fn bind_postgres(keys: &[Self], arguments: &mut samavaya_db::postgres::PgArguments) -> Result<(), BoxDynError>;
+}
+
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+macro_rules! key_arrays {
+    ($($(#[$cfg:meta])* $ty:ty),*) => {$(
+        $(#[$cfg])*
+        impl KeyArray for $ty {
+            #[cfg(feature = "postgres")]
+            fn bind_postgres(
+                keys: &[Self],
+                arguments: &mut samavaya_db::postgres::PgArguments,
+            ) -> Result<(), BoxDynError> {
+                samavaya_db::Arguments::add(arguments, keys.to_vec())
+            }
+        }
+    )*};
+}
+
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+key_arrays!(
+    i16,
+    i32,
+    i64,
+    #[cfg(feature = "uuid")]
+    samavaya_db::types::Uuid
+);
+
+/// Text keys bind as an untyped array literal, as text values bind untyped, so they compare with
+/// `uuid`, enum and `citext` columns too.
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+impl KeyArray for String {
+    #[cfg(feature = "postgres")]
+    fn bind_postgres(keys: &[Self], arguments: &mut samavaya_db::postgres::PgArguments) -> Result<(), BoxDynError> {
+        let mut literal = String::from("{");
+        for (i, key) in keys.iter().enumerate() {
+            if i > 0 {
+                literal.push(',');
+            }
+            literal.push('"');
+            for c in key.chars() {
+                if c == '"' || c == '\\' {
+                    literal.push('\\');
+                }
+                literal.push(c);
+            }
+            literal.push('"');
+        }
+        literal.push('}');
+        samavaya_db::Arguments::add(arguments, samavaya_db::types::Untyped(literal))
+    }
+}
+
+/// Keys bound as one array.
+#[cfg(feature = "postgres")]
+struct KeyList<K>(Vec<K>);
+
+#[cfg(feature = "postgres")]
+impl<K: KeyArray> crate::sql::Bind<samavaya_db::postgres::Postgres> for KeyList<K> {
+    fn bind(&self, arguments: &mut samavaya_db::postgres::PgArguments) -> Result<(), BoxDynError> {
+        K::bind_postgres(&self.0, arguments)
+    }
+}
+
+/// The array through `Any`: the compiler binds it only for a Postgres connection.
+#[cfg(feature = "postgres")]
+impl<K: KeyArray> crate::sql::Bind<Any> for KeyList<K> {
+    fn bind(&self, arguments: &mut samavaya_db::any::AnyArguments) -> Result<(), BoxDynError> {
+        let mut postgres = std::mem::take(arguments)
+            .into_postgres()
+            .ok_or("a key array binds only for Postgres")?;
+        let result = K::bind_postgres(&self.0, &mut postgres);
+        *arguments = postgres.into();
+        result
+    }
 }

@@ -10,7 +10,7 @@
 use samavaya::db::{self, Builder, col};
 use samavaya::driver::any::{AnyKind, AnyPool};
 use samavaya::driver::postgres::Postgres;
-use samavaya::model::{create, model};
+use samavaya::model::{HasMany, create, model};
 use samavaya::{Dialect, Error, FromRow, Result, values};
 
 #[model(table = "bs_notes")]
@@ -26,6 +26,38 @@ pub struct Article {
     pub author_id: i64,
     pub title: String,
     pub tags: Vec<String>,
+}
+
+/// Batched loads bind their keys as one array on Postgres: integer keys here, text keys through
+/// `handle`, on a static backend and through `Any`.
+#[model(table = "bs_writers", db = Postgres)]
+pub struct Writer {
+    pub id: i64,
+    pub handle: String,
+    #[samavaya(foreign_key = "author_id")]
+    pub articles: HasMany<Article>,
+    #[samavaya(foreign_key = "writer_handle", local_key = "handle")]
+    pub essays: HasMany<Essay>,
+}
+
+#[model(table = "bs_essays", db = Postgres)]
+pub struct Essay {
+    pub id: i64,
+    pub writer_handle: String,
+}
+
+#[model(table = "bs_writers")]
+pub struct Penname {
+    pub id: i64,
+    pub handle: String,
+    #[samavaya(foreign_key = "writer_handle", local_key = "handle")]
+    pub essays: HasMany<Draft>,
+}
+
+#[model(table = "bs_essays")]
+pub struct Draft {
+    pub id: i64,
+    pub writer_handle: String,
 }
 
 #[derive(FromRow, Debug, PartialEq)]
@@ -361,19 +393,23 @@ fn postgres_queries() {
         db::register("backend-specific-pg-only", AnyPool::connect(&url).await.unwrap());
         let result = db::using_connection("backend-specific-pg-only", async {
             execute(
-                "DROP TABLE IF EXISTS bs_articles; \
+                "DROP TABLE IF EXISTS bs_articles; DROP TABLE IF EXISTS bs_writers; DROP TABLE IF EXISTS bs_essays; \
                  CREATE TABLE bs_articles (id BIGSERIAL PRIMARY KEY, author_id BIGINT NOT NULL, \
-                 title TEXT NOT NULL, tags TEXT[] NOT NULL)"
+                 title TEXT NOT NULL, tags TEXT[] NOT NULL); \
+                 CREATE TABLE bs_writers (id BIGSERIAL PRIMARY KEY, handle VARCHAR(50) NOT NULL); \
+                 CREATE TABLE bs_essays (id BIGSERIAL PRIMARY KEY, writer_handle VARCHAR(50) NOT NULL)"
                     .to_owned(),
             )
             .await?;
             postgres().await
         })
         .await;
-        let _ = db::query!("DROP TABLE IF EXISTS bs_articles")
-            .connection("backend-specific-pg-only")
-            .unprepared()
-            .await;
+        let _ = db::query!(
+            "DROP TABLE IF EXISTS bs_articles; DROP TABLE IF EXISTS bs_writers; DROP TABLE IF EXISTS bs_essays"
+        )
+        .connection("backend-specific-pg-only")
+        .unprepared()
+        .await;
         db::unregister("backend-specific-pg-only").unwrap().close();
         result.unwrap();
     });
@@ -446,6 +482,32 @@ async fn postgres() -> Result<()> {
         Ok(())
     })
     .await?;
+
+    // Batched loads with an array of keys.
+    for handle in ["plain", "quo\"te", "back\\slash", "comma,{brace}"] {
+        create!(Writer { handle }).await?;
+        create!(Essay { writer_handle: handle }).await?;
+        create!(Essay { writer_handle: handle }).await?;
+    }
+    let writers = Writer::query()
+        .with((Writer::articles, Writer::essays))
+        .order_by(Writer::id)
+        .get()
+        .await?;
+    let counts = |w: &Writer| (w.articles.len(), w.essays.len());
+    assert_eq!(
+        writers.iter().map(counts).collect::<Vec<_>>(),
+        [(2, 2), (2, 2), (1, 2), (0, 2)]
+    );
+    let pennames = Penname::query()
+        .with(Penname::essays)
+        .order_by(Penname::id)
+        .get()
+        .await?;
+    assert_eq!(
+        pennames.iter().map(|p| p.essays.len()).collect::<Vec<_>>(),
+        [2, 2, 2, 2]
+    );
 
     // RETURNING on a Postgres model.
     let renamed = Article::query()

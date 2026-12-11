@@ -469,8 +469,16 @@ impl<DB: Sealed> Compiler<'_, DB> {
             }
             Condition::In { expr, list, negated } => match list {
                 // An empty list matches nothing, and its negation everything.
-                InList::Values(values) if values.is_empty() => self.push(if *negated { "1 = 1" } else { "1 = 0" }),
-                InList::Values(values) => {
+                InList::Keys { array: Some(array), .. } if self.dialect == Dialect::Postgres => {
+                    self.expr(expr)?;
+                    self.push(if *negated { " <> ALL(" } else { " = ANY(" });
+                    self.value(array)?;
+                    self.sql.push(')');
+                }
+                InList::Values(values) | InList::Keys { values, .. } if values.is_empty() => {
+                    self.push(if *negated { "1 = 1" } else { "1 = 0" });
+                }
+                InList::Values(values) | InList::Keys { values, .. } => {
                     self.expr(expr)?;
                     self.push(if *negated { " NOT IN (" } else { " IN (" });
                     self.list(values, |c, value| c.expr(value))?;
