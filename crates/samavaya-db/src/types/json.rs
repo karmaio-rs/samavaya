@@ -74,10 +74,13 @@ impl<T> AsMut<T> for Json<T> {
 }
 
 impl<T: Serialize> Json<T> {
+    // The drivers that store JSON as text or bytes use these.
+    #[cfg(feature = "_sqlite")]
     pub(crate) fn encode_to_string(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string(self)
     }
 
+    #[cfg(feature = "mysql")]
     pub(crate) fn encode_to(&self, buf: &mut Vec<u8>) -> Result<(), serde_json::Error> {
         serde_json::to_writer(buf, self)
     }
@@ -87,10 +90,12 @@ impl<'a, T: 'a> Json<T>
 where
     T: Deserialize<'a>,
 {
+    #[cfg(feature = "mysql")]
     pub(crate) fn decode_from_string(s: &'a str) -> Result<Self, BoxDynError> {
         serde_json::from_str(s).map_err(Into::into)
     }
 
+    #[cfg(feature = "_sqlite")]
     pub(crate) fn decode_from_bytes(bytes: &'a [u8]) -> Result<Self, BoxDynError> {
         serde_json::from_slice(bytes).map_err(Into::into)
     }
