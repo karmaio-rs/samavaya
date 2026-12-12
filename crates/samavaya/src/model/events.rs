@@ -69,6 +69,7 @@ impl<M: Model + fmt::Debug> fmt::Debug for Updated<M> {
 
 /// What happened to a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EventKind {
     /// [`Created`].
     Created,

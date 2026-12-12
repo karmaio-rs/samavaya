@@ -6,7 +6,7 @@ use super::{Name, Table};
 
 /// A schema statement to compile.
 #[derive(Debug, Clone)]
-pub enum SchemaStatement {
+pub(crate) enum SchemaStatement {
     Create(CreateTable),
     Alter(AlterTable),
     Rename { from: Table, to: Name },
@@ -14,7 +14,7 @@ pub enum SchemaStatement {
 }
 
 #[derive(Debug, Clone)]
-pub struct CreateTable {
+pub(crate) struct CreateTable {
     pub table: Table,
     pub columns: Vec<ColumnDef>,
     /// Keys and indexes, in the order they were declared.
@@ -22,7 +22,7 @@ pub struct CreateTable {
 }
 
 #[derive(Debug, Clone)]
-pub struct AlterTable {
+pub(crate) struct AlterTable {
     pub table: Table,
     pub commands: Vec<AlterCommand>,
     /// MySQL's `ALGORITHM=..` for each `ALTER TABLE`; other dialects ignore it.
@@ -63,7 +63,7 @@ pub enum AlterLock {
 
 /// One change to an existing table, applied in order.
 #[derive(Debug, Clone)]
-pub enum AlterCommand {
+pub(crate) enum AlterCommand {
     AddColumn(ColumnDef),
     /// Redefines a column: its type and every modifier, as if it were added anew.
     ChangeColumn(ColumnDef),
@@ -87,14 +87,14 @@ pub enum AlterCommand {
 
 /// A foreign key to drop: by name, or by its columns where the dialect can find it that way.
 #[derive(Debug, Clone)]
-pub struct ForeignRef {
+pub(crate) struct ForeignRef {
     pub name: Name,
     /// The columns, when the key was given by them; its name is then the default one.
     pub columns: Option<Vec<Name>>,
 }
 
 #[derive(Debug, Clone)]
-pub struct ColumnDef {
+pub(crate) struct ColumnDef {
     pub name: Name,
     pub ty: ColumnType,
     pub nullable: bool,
@@ -110,7 +110,9 @@ pub struct ColumnDef {
 
 /// A generated column's expression, used as written.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Generated {
+    /// The expression, in the database's own spelling when read back by inspection.
     pub expression: String,
     /// Stored in the row, rather than computed when read.
     pub stored: bool,
@@ -118,7 +120,7 @@ pub struct Generated {
 
 /// The portable column types. Each decodes into the same Rust type on every backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ColumnType {
+pub(crate) enum ColumnType {
     TinyInteger,
     SmallInteger,
     MediumInteger,
@@ -175,7 +177,7 @@ pub enum DefaultValue {
 
 /// A key or index on a table.
 #[derive(Debug, Clone)]
-pub enum Constraint {
+pub(crate) enum Constraint {
     Primary(Key),
     Unique(Key),
     Index(Key),
@@ -188,7 +190,7 @@ pub enum Constraint {
 }
 
 #[derive(Debug, Clone)]
-pub struct Key {
+pub(crate) struct Key {
     pub name: Name,
     pub columns: Vec<Name>,
     /// For a primary key: whether the name was given, since Postgres and SQLite otherwise name
@@ -200,7 +202,7 @@ pub struct Key {
 }
 
 #[derive(Debug, Clone)]
-pub struct ForeignKey {
+pub(crate) struct ForeignKey {
     pub name: Name,
     pub columns: Vec<Name>,
     pub table: Table,

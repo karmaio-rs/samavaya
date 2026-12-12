@@ -141,12 +141,12 @@ async fn by_number() -> Result<()> {
     let last = query.paginate(10).page(3).await?;
     assert_eq!(ids(last.items()), [21, 22, 23]);
     assert_eq!(
-        (last.from(), last.to(), last.has_more_pages()),
+        (last.first_item(), last.last_item(), last.has_more_pages()),
         (Some(21), Some(23), false)
     );
     let past = query.paginate(10).page(9).await?;
     assert!(past.is_empty());
-    assert_eq!((past.total(), past.from()), (23, None));
+    assert_eq!((past.total(), past.first_item()), (23, None));
     assert_eq!(query.paginate(10).page(None).await?.current_page(), 1);
 
     // Filters, relation queries and `db::table` paginate the same way.

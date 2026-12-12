@@ -15,6 +15,12 @@ use crate::error::{Error, Result};
 /// [`Transaction`], or a pool.
 pub struct Target<DB: Backend = Any>(pub(crate) On<DB>);
 
+impl<DB: Backend> fmt::Debug for Target<DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Target").field(&self.0).finish()
+    }
+}
+
 pub(crate) enum On<DB: Backend> {
     /// The default connection of the scope, or of the registry.
     Default,

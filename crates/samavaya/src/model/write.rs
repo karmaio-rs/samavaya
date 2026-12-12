@@ -685,6 +685,18 @@ pub struct UpdateBuilder<'a, M: Model> {
     quiet: bool,
 }
 
+impl<M: Model> fmt::Debug for UpdateBuilder<'_, M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpdateBuilder")
+            .field("model", &self.model)
+            .field("sets", &self.sets.len())
+            .field("increments", &self.increments.len())
+            .field("relations", &self.assigns.len())
+            .field("quiet", &self.quiet)
+            .finish()
+    }
+}
+
 impl<'a, M: Model> UpdateBuilder<'a, M> {
     #[doc(hidden)]
     pub fn new(model: &'a mut M) -> Self {
@@ -913,6 +925,15 @@ impl<'a, M: Model + Hooks> IntoFuture for UpdateBuilder<'a, M> {
 pub struct Updater<M: Model> {
     query: Builder<M, M::Db>,
     values: Values<M::Db>,
+}
+
+impl<M: Model> fmt::Debug for Updater<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Updater")
+            .field("query", &self.query)
+            .field("values", &self.values)
+            .finish()
+    }
 }
 
 impl<M: Model> Updater<M> {

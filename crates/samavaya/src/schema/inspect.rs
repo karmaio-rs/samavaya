@@ -15,16 +15,21 @@ use crate::sql::ast::ddl::{ForeignAction, Generated};
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ColumnInfo {
+    /// The column's name.
     pub name: String,
     /// The type's name, lowercase and without arguments, as the database calls it: `int8` or
     /// `varchar` on Postgres, `bigint` or `varchar` on MySQL, the declared type on SQLite.
     pub type_name: String,
     /// The full type, with its arguments: `character varying(255)`, `varchar(255)`.
     pub full_type: String,
+    /// Whether the column accepts `NULL`.
     pub nullable: bool,
     /// The default, as SQL in the database's own spelling.
     pub default: Option<String>,
+    /// Whether the database generates the column's values: an identity or serial column on
+    /// Postgres, `AUTO_INCREMENT` on MySQL, a rowid key on SQLite.
     pub auto_increment: bool,
+    /// The column's comment; always `None` on SQLite.
     pub comment: Option<String>,
     /// For a generated column, its expression, in the database's own spelling, and whether it is
     /// stored. Its `default` is then `None`.
@@ -40,7 +45,9 @@ pub struct IndexInfo {
     pub name: String,
     /// The indexed columns, in order; expressions are left out.
     pub columns: Vec<String>,
+    /// Whether the index is unique.
     pub unique: bool,
+    /// Whether the index is the primary key.
     pub primary: bool,
 }
 
@@ -50,14 +57,18 @@ pub struct IndexInfo {
 pub struct ForeignKeyInfo {
     /// The key's name; `None` for an unnamed key on SQLite.
     pub name: Option<String>,
+    /// The key's columns, in order.
     pub columns: Vec<String>,
     /// The referenced table's schema (Postgres) or database (MySQL).
     pub foreign_schema: Option<String>,
+    /// The referenced table.
     pub foreign_table: String,
     /// The referenced columns; empty on SQLite when the key references the primary key
     /// implicitly.
     pub foreign_columns: Vec<String>,
+    /// What happens to the row when the referenced key changes.
     pub on_update: ForeignAction,
+    /// What happens to the row when the referenced row is deleted.
     pub on_delete: ForeignAction,
 }
 

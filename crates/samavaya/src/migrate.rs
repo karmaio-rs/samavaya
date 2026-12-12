@@ -258,7 +258,9 @@ pub enum MigrationState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MigrationStatus {
+    /// The migration's name.
     pub name: String,
+    /// Whether it is applied, pending, changed or missing.
     pub state: MigrationState,
     /// The run that applied it.
     pub batch: Option<i64>,

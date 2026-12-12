@@ -8,10 +8,10 @@
 use std::borrow::Cow;
 
 /// An identifier, unquoted: a table, column or alias name.
-pub type Name = Cow<'static, str>;
+pub(crate) type Name = Cow<'static, str>;
 
 #[cfg(feature = "schema")]
-pub mod ddl;
+pub(crate) mod ddl;
 
 /// A table, optionally qualified by a schema and given an alias.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -437,7 +437,7 @@ pub struct Union<V> {
 }
 
 #[derive(Debug, Clone)]
-pub struct Insert<V> {
+pub(crate) struct Insert<V> {
     pub table: Table,
     pub columns: Vec<Name>,
     pub source: InsertSource<V>,
@@ -446,7 +446,7 @@ pub struct Insert<V> {
 }
 
 #[derive(Debug, Clone)]
-pub enum InsertSource<V> {
+pub(crate) enum InsertSource<V> {
     /// Rows of values, one per column.
     Values(Vec<Vec<Expr<V>>>),
     Query(Box<Query<V>>),
@@ -456,7 +456,7 @@ pub enum InsertSource<V> {
 
 /// What an insert does when it would violate a unique index.
 #[derive(Debug, Clone)]
-pub struct Conflict<V> {
+pub(crate) struct Conflict<V> {
     /// The unique columns. Required for an update on Postgres and SQLite; MySQL uses every
     /// unique index.
     pub target: Vec<Name>,
@@ -464,21 +464,21 @@ pub struct Conflict<V> {
 }
 
 #[derive(Debug, Clone)]
-pub enum ConflictAction<V> {
+pub(crate) enum ConflictAction<V> {
     Ignore,
     Update(Vec<Assignment<V>>),
 }
 
 /// `column = value`, or a value inside a JSON column.
 #[derive(Debug, Clone)]
-pub struct Assignment<V> {
+pub(crate) struct Assignment<V> {
     pub column: Name,
     pub path: Vec<JsonKey>,
     pub value: Expr<V>,
 }
 
 #[derive(Debug, Clone)]
-pub struct Update<V> {
+pub(crate) struct Update<V> {
     pub table: Table,
     pub set: Vec<Assignment<V>>,
     pub filter: Vec<Condition<V>>,
@@ -486,7 +486,7 @@ pub struct Update<V> {
 }
 
 #[derive(Debug, Clone)]
-pub struct Delete<V> {
+pub(crate) struct Delete<V> {
     pub table: Table,
     pub filter: Vec<Condition<V>>,
     pub returning: Vec<Selection<V>>,
@@ -494,7 +494,7 @@ pub struct Delete<V> {
 
 /// A statement to compile.
 #[derive(Debug, Clone)]
-pub enum Statement<V> {
+pub(crate) enum Statement<V> {
     Query(Query<V>),
     Insert(Insert<V>),
     Update(Update<V>),

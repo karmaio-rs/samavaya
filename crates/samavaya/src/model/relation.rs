@@ -112,8 +112,11 @@ impl<T> State<T> {
 
     #[track_caller]
     fn get_mut(&mut self) -> &mut T {
-        let message = self.unloaded();
-        self.value.as_mut().unwrap_or_else(|| panic!("{message}"))
+        // The message is built only when it's needed: this runs on every mutable access.
+        if self.value.is_none() {
+            panic!("{}", self.unloaded());
+        }
+        self.value.as_mut().expect("checked above")
     }
 
     fn unloaded(&self) -> String {
@@ -2404,6 +2407,12 @@ where
 /// The number of related rows, as a correlated subquery: compare it with a number, or order
 /// by it.
 pub struct RelationCount<DB: Backend>(ast::Expr<Value<DB>>);
+
+impl<DB: Backend> fmt::Debug for RelationCount<DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("RelationCount").field(&self.0).finish()
+    }
+}
 
 impl<DB: Backend> RelationCount<DB> {
     fn compare(self, op: Compare, count: i64) -> Condition<DB> {

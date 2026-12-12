@@ -47,9 +47,13 @@ impl<P: Model, N: Model, J> RelationQuery for ManyToMany<P, N, J> {
 /// What [`sync`](ManyToMany::sync) and [`toggle`](ManyToMany::toggle) changed: the keys
 /// attached, detached, and whose join rows were updated.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SyncChanges<K> {
+    /// The keys given a new join row.
     pub attached: Vec<K>,
+    /// The keys whose join rows were deleted.
     pub detached: Vec<K>,
+    /// The keys whose join rows were updated.
     pub updated: Vec<K>,
 }
 

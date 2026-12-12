@@ -63,6 +63,7 @@ use crate::sql::ast::{Name, Table};
 /// [`change`](ColumnDefinition::change) redefines an existing one: declare its type and every
 /// modifier it keeps. Changes apply in the order declared. SQLite changes columns, primary keys
 /// and foreign keys by recreating the table, keeping its rows, indexes and triggers.
+#[derive(Debug)]
 pub struct Blueprint {
     table: Table,
     columns: Vec<ColumnDefinition>,
@@ -73,6 +74,7 @@ pub struct Blueprint {
     lock: Option<AlterLock>,
 }
 
+#[derive(Debug)]
 enum Command {
     Column(usize),
     Index(usize),
@@ -83,6 +85,7 @@ enum Command {
 
 /// Column names: one name, or an array or `Vec` of them.
 pub trait IntoColumns {
+    /// The names, in order.
     fn into_columns(self) -> Vec<Name>;
 }
 
@@ -697,6 +700,7 @@ impl Blueprint {
 }
 
 /// A column being added or changed. Its modifiers chain: `t.string("email").nullable().unique()`.
+#[derive(Debug)]
 pub struct ColumnDefinition {
     def: ColumnDef,
     change: bool,
@@ -945,7 +949,7 @@ impl IntoDefault for String {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum IndexKind {
     Primary,
     Unique,
@@ -953,6 +957,7 @@ enum IndexKind {
 }
 
 /// A primary key, unique index or index being added.
+#[derive(Debug)]
 pub struct IndexDefinition {
     kind: IndexKind,
     columns: Vec<Name>,
@@ -979,7 +984,7 @@ impl IndexDefinition {
 }
 
 /// A foreign key being added: `t.foreign("author_id").references("id").on("users")`.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ForeignKeyDefinition {
     columns: Vec<Name>,
     table: Option<String>,

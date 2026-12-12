@@ -144,13 +144,15 @@ impl<T> Paginator<T> {
     }
 
     /// The position of the page's first item among all rows, from 1; `None` for an empty page.
-    pub fn from(&self) -> Option<u64> {
+    /// The JSON form calls it `from`.
+    pub fn first_item(&self) -> Option<u64> {
         (!self.items.is_empty()).then(|| (self.current_page - 1) * self.per_page + 1)
     }
 
-    /// The position of the page's last item among all rows; `None` for an empty page.
-    pub fn to(&self) -> Option<u64> {
-        self.from().map(|from| from + self.items.len() as u64 - 1)
+    /// The position of the page's last item among all rows; `None` for an empty page. The
+    /// JSON form calls it `to`.
+    pub fn last_item(&self) -> Option<u64> {
+        self.first_item().map(|from| from + self.items.len() as u64 - 1)
     }
 
     /// The same page with each item converted by `f`.
@@ -237,13 +239,15 @@ impl<T> SimplePaginator<T> {
     }
 
     /// The position of the page's first item among all rows, from 1; `None` for an empty page.
-    pub fn from(&self) -> Option<u64> {
+    /// The JSON form calls it `from`.
+    pub fn first_item(&self) -> Option<u64> {
         (!self.items.is_empty()).then(|| (self.current_page - 1) * self.per_page + 1)
     }
 
-    /// The position of the page's last item among all rows; `None` for an empty page.
-    pub fn to(&self) -> Option<u64> {
-        self.from().map(|from| from + self.items.len() as u64 - 1)
+    /// The position of the page's last item among all rows; `None` for an empty page. The
+    /// JSON form calls it `to`.
+    pub fn last_item(&self) -> Option<u64> {
+        self.first_item().map(|from| from + self.items.len() as u64 - 1)
     }
 
     /// The same page with each item converted by `f`.
@@ -520,6 +524,16 @@ pub struct Paginate<T, DB: Backend> {
     page: u64,
 }
 
+impl<T, DB: Backend> fmt::Debug for Paginate<T, DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Paginate")
+            .field("query", &self.query)
+            .field("per_page", &self.per_page)
+            .field("page", &self.page)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<T: 'static, DB: Backend> Paginate<T, DB> {
     fn new(query: Builder<T, DB>, reader: Option<Reader<T, DB>>, decode: Decode<T, DB>, per_page: u64) -> Self {
         let mut query = query;
@@ -587,6 +601,12 @@ impl<T: 'static, DB: Backend> IntoFuture for Paginate<T, DB> {
 #[must_use = "a page does nothing until awaited"]
 pub struct SimplePaginate<T, DB: Backend>(Paginate<T, DB>);
 
+impl<T, DB: Backend> fmt::Debug for SimplePaginate<T, DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SimplePaginate").field(&self.0).finish()
+    }
+}
+
 impl<T: 'static, DB: Backend> SimplePaginate<T, DB> {
     /// Reads page `page`, from 1; `None` (the default) or 0 reads the first.
     pub fn page(self, page: impl Into<Option<u64>>) -> Self {
@@ -613,6 +633,16 @@ pub struct CursorPaginate<T, DB: Backend> {
     decode: Decode<T, DB>,
     per_page: u64,
     cursor: Result<Option<Cursor>>,
+}
+
+impl<T, DB: Backend> fmt::Debug for CursorPaginate<T, DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CursorPaginate")
+            .field("query", &self.query)
+            .field("per_page", &self.per_page)
+            .field("cursor", &self.cursor)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T: 'static, DB: Backend> CursorPaginate<T, DB> {
@@ -884,14 +914,17 @@ mod tests {
     #[test]
     fn paginators_compute_their_position() {
         let page = Paginator::new(vec![16, 17], 17, 15, 2);
-        assert_eq!((page.last_page(), page.from(), page.to()), (2, Some(16), Some(17)));
+        assert_eq!(
+            (page.last_page(), page.first_item(), page.last_item()),
+            (2, Some(16), Some(17))
+        );
         assert_eq!(
             (page.previous_page(), page.next_page(), page.has_more_pages()),
             (Some(1), None, false)
         );
         let empty = Paginator::<i32>::new(Vec::new(), 0, 15, 1);
         assert_eq!(
-            (empty.last_page(), empty.from(), empty.has_more_pages()),
+            (empty.last_page(), empty.first_item(), empty.has_more_pages()),
             (1, None, false)
         );
     }

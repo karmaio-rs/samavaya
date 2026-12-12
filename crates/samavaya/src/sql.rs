@@ -35,7 +35,7 @@ pub(crate) use compile::compile;
 pub(crate) use compile::push_ident;
 
 /// A value bound to a query, encoded by the driver when the query runs.
-pub trait Bind<DB: Database> {
+pub(crate) trait Bind<DB: Database> {
     fn bind(&self, arguments: &mut DB::Arguments) -> Result<(), BoxDynError>;
 }
 
