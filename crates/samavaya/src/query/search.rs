@@ -20,6 +20,10 @@ pub struct Search<DB: FullText = Any>(TextSearch<Value<DB>>);
 /// `to_tsvector('english', ..) @@ plainto_tsquery('english', terms)`, which stems words; an
 /// expression index on the same `to_tsvector(..)` makes it fast. On MySQL and MariaDB it is
 /// `MATCH (columns) AGAINST (terms)`, which needs a `FULLTEXT` index on exactly those columns.
+/// The schema builder doesn't create either index yet; create it with raw SQL in a migration,
+/// such as `db::query!("CREATE FULLTEXT INDEX posts_search ON posts (title, body)")` or, on
+/// Postgres, `CREATE INDEX posts_search ON posts USING GIN (to_tsvector('english', ..))` with the
+/// same expression the search writes.
 /// SQLite has no full-text search here: a query on `Any` fails there at run time, and one on
 /// `Sqlite` doesn't compile.
 pub fn search<DB: FullText, C: IntoColumn<DB>>(

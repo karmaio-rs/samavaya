@@ -35,6 +35,18 @@
 //! `#[samavaya(db_default)]` marks a column with a database default, which `create!` may omit.
 //! Fields named `created_at` and `updated_at` are managed timestamps.
 //!
+//! The struct attribute takes, comma-separated: `table = ".."`, `connection = ".."`,
+//! `db = Postgres` (a backend for the model's queries instead of `Any`), `hooks` (the model
+//! implements [`Hooks`]), `soft_deletes` (see below), `morph = ".."` (its name in polymorphic
+//! relations) and `crate = ".."` (when samavaya is re-exported under another path).
+//!
+//! The generated functions take their names from the model's API, so no field may be called
+//! `query`, `all`, `find`, `find_or_fail`, `find_many`, `first_where`, `destroy`, `create`,
+//! `update`, `delete`, `delete_quietly`, `fresh`, `refresh`, `increment`, `decrement` or `key`,
+//! nor, on a soft-deleting model, `trashed`, `restore`, `restore_quietly`, `force_delete` or
+//! `force_delete_quietly`. Name such a field otherwise and keep its column with
+//! `#[samavaya(rename = "..")]`.
+//!
 //! # Writes
 //!
 //! [`create!`] inserts a model and returns it as stored, with its key, timestamps and database
@@ -143,6 +155,14 @@
 //! # #[model] pub struct Comment { pub id: i64, pub post_id: i64 }
 //! let query = User::query().with(User::posts.with(Post::comments));
 //! ```
+//!
+//! Two more families build on these. Through relations, [`HasOneThrough`] and
+//! [`HasManyThrough`], reach models two relations away and are read-only:
+//! `#[samavaya(through(Project::environments, Environment::deployments))]`. Polymorphic
+//! relations point at one of several models, listed by a `#[derive(Morph)]` enum: [`MorphTo`]
+//! with a [`MorphType`] column on the child, [`MorphOne`] and [`MorphMany`] on the parents
+//! (`#[samavaya(morph = Comment::commentable)]`), and [`MorphToMany`] and [`MorphedByMany`]
+//! over a join row with a [`MorphKey`].
 //!
 //! A foreign key's type must match the key it refers to:
 //!

@@ -1,10 +1,81 @@
 # samavaya
 
-The ORM and query builder for the [karmaio](https://github.com/karmaio-rs/karmaio) runtime, and the official ORM of the kavi web framework.
+The ORM and query builder for the [karmaio](https://github.com/karmaio-rs/karmaio) runtime, and the official ORM of the kavi web framework. It supports PostgreSQL, MySQL/MariaDB and SQLite.
 
-> **Status:** pre-alpha, under construction. The driver layer, [`samavaya-db`](../samavaya-db), works, and this crate re-exports it as `samavaya::driver`. So far this crate adds named connections, scoped transactions, a query builder (`db::table`), raw SQL with captured values (`db::query!`), `#[derive(FromRow)]`, typed columns for tables without a model (`#[derive(Table)]`), models (`#[model]`, `create!`, `update!`, hooks and events), local scopes and soft deletes, enum, JSON and embedded columns, encrypted columns and password hashes (behind the `crypt` and `hash` features), relations and eager loading, pagination, the schema builder (`samavaya::schema`, behind the `schema` feature), and migrations with schema dumps (`samavaya::migrate`, behind the `migrate` feature).
+> **Status:** pre-alpha. The API may still change before a first release.
 
-Its API is expressive, typed Rust: typed columns, values and projections over one SQL compiler for PostgreSQL, MySQL/MariaDB and SQLite.
+Its API is expressive, typed Rust: typed columns, values and projections over one SQL compiler for every backend.
+
+## Example
+
+```rust,ignore
+use samavaya::driver::any::AnyPool;
+use samavaya::driver::types::chrono::{DateTime, Utc};
+use samavaya::prelude::*;
+
+#[model]
+pub struct Post {
+    pub id: i64,
+    pub title: String,
+    #[samavaya(db_default)]
+    pub votes: i32,
+    pub user_id: i64,
+    pub user: BelongsTo<User>,
+    pub comments: HasMany<Comment>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+// Connections are named; the first one registered is the default.
+db::register("main", AnyPool::connect_lazy("postgres://localhost/app")?);
+
+let mut post = create!(Post { title: "Hello", user: &user }).await?;
+update!(post { votes += 1 }).await?;
+
+let popular = Post::query()
+    .filter(Post::votes.gt(100))
+    .with((Post::user, Post::comments))
+    .order_by(Post::created_at.desc())
+    .paginate(15)
+    .page(2)
+    .await?;
+
+let totals: Vec<(i64, i64, Option<i64>)> = Post::query()
+    .select((Post::user_id, Post::id.count(), Post::votes.sum()))
+    .group_by([Post::user_id])
+    .get()
+    .await?;
+
+db::transaction(async |tx| {
+    db::table("audit").insert(values! { action: "publish", post_id: post.id }).await?;
+    post.delete().await
+})
+.await?;
+```
+
+## What's in it
+
+- **Connections** (`samavaya::db`): named connection pools, ambient queries, scoped transactions with savepoints and after-commit work.
+- **Queries**: a query builder (`db::table`), raw SQL with captured values (`db::query!`), typed tables (`#[derive(Table)]`) and typed expressions, `#[derive(FromRow)]`, returning writes, Postgres features and full-text search.
+- **Models** (`samavaya::model`): `#[model]`, `create!` and `update!`, hooks and events, local scopes, soft deletes, enum, JSON, embedded, encrypted and password-hash columns.
+- **Relations**: belongs-to, has-one/many, many-to-many with typed join rows, through and polymorphic relations; eager loading, relation conditions and aggregates.
+- **Pagination** (`samavaya::pagination`): numbered, simple and cursor pages.
+- **Schema and migrations** (`samavaya::schema`, `samavaya::migrate`): the schema builder and a migration runner with checksums, locks and schema dumps.
+
+`samavaya::prelude` imports what most code uses. The driver layer, [`samavaya-db`](../samavaya-db), is re-exported as `samavaya::driver`.
+
+## Feature flags
+
+No features are enabled by default. Enable at least one backend.
+
+| Feature | Enables |
+|---|---|
+| `postgres`, `mysql`, `sqlite` (or `sqlite-unbundled`) | The backends, and the driver options `samavaya-db` documents (`tls`, `mysql-rsa`, `mysql-compression`, the optional SQLite features). |
+| `json`, `chrono`, `time`, `uuid`, `rust_decimal`, `bigdecimal`, `ipnet`, `ipnetwork`, `mac_address`, `bit-vec` | Type integrations, forwarded to `samavaya-db`. |
+| `schema` | The schema builder, `samavaya::schema`. |
+| `migrate` | The migration runner and `migrations!`, `samavaya::migrate`; turns on `schema`. |
+| `crypt` | Encrypted columns, `samavaya::crypt`. |
+| `hash` | Password hashes, `samavaya::hash`. |
 
 ## License
 

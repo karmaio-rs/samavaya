@@ -1,4 +1,5 @@
-//! Procedural macros for samavaya: `query!`, `raw!` and `#[derive(FromRow)]`.
+//! Procedural macros for samavaya: `#[model]`, `create!`, `update!`, `query!`, `raw!`,
+//! `migrations!`, and the derives `FromRow`, `Table`, `Enum`, `Json`, `Embed`, `Morph` and `Fill`.
 //!
 //! Use them through `samavaya`, which re-exports and documents them.
 
