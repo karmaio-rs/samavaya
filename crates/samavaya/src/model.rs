@@ -35,6 +35,11 @@
 //! `#[samavaya(db_default)]` marks a column with a database default, which `create!` may omit.
 //! Fields named `created_at` and `updated_at` are managed timestamps.
 //!
+//! The key's type says where a new row's key comes from ([`ModelKey`]): the database assigns an
+//! integer key, a `Uuid` key is generated (version 7) when a create leaves it out, and a create
+//! must set a `String` key. A [`Newtype`](crate::db::Newtype) over one of these, such as
+//! `struct UserId(i64)`, is a key of the same kind.
+//!
 //! The struct attribute takes, comma-separated: `table = ".."`, `connection = ".."`,
 //! `db = Postgres` (a backend for the model's queries instead of `Any`), `hooks` (the model
 //! implements [`Hooks`]), `soft_deletes` (see below), `morph = ".."` (its name in polymorphic
@@ -527,6 +532,20 @@ database_keys!(i8, i16, i32, i64, u8, u16, u32, u64);
 
 impl ModelKey for String {
     const SOURCE: KeySource = KeySource::Input;
+}
+
+/// A newtype over a key type is a key of the same kind, wrapping the keys it generates.
+#[diagnostic::do_not_recommend]
+impl<T> ModelKey for T
+where
+    T: crate::db::Newtype + Clone + fmt::Debug + Eq + Hash + 'static,
+    T::Inner: ModelKey,
+{
+    const SOURCE: KeySource = <T::Inner as ModelKey>::SOURCE;
+
+    fn generate() -> Option<Self> {
+        <T::Inner as ModelKey>::generate().map(T::from_inner)
+    }
 }
 
 #[cfg(feature = "uuid")]

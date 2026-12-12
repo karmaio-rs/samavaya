@@ -900,6 +900,15 @@ pub trait Extreme {
 /// A type that is a column value of its own, for [`Extreme`].
 pub trait Scalar: Clone + 'static {}
 
+/// A newtype over a value is a value (decision 0018).
+#[diagnostic::do_not_recommend]
+impl<T> Scalar for T
+where
+    T: crate::db::Newtype + Clone + 'static,
+    T::Inner: Scalar,
+{
+}
+
 impl<T: Scalar> Extreme for T {
     type Value = T;
 }

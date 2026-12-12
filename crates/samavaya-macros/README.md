@@ -1,6 +1,6 @@
 # samavaya-macros
 
-Procedural macros for [samavaya](../samavaya): `#[model]`, `create!`, `update!`, `query!`, `raw!`, `migrations!`, and the derives `FromRow`, `Table`, `Enum`, `Json`, `Embed`, `Morph` and `Fill`.
+Procedural macros for [samavaya](../samavaya): `#[model]`, `create!`, `update!`, `query!`, `raw!`, `migrations!`, and the derives `FromRow`, `Table`, `Enum`, `Json`, `Embed`, `Morph`, `Newtype` and `Fill`.
 
 Use them through `samavaya`, which re-exports and documents them; this crate is released with it at the same version.
 

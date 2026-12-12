@@ -58,8 +58,8 @@ pub use crate::query::{
     not_exists, now, raw, sub, table, union, union_all, val,
 };
 pub use crate::query::{
-    Column, ColumnOf, DateLike, Embed, JsonColumn, Numeric, Operand, OperandList, Record, SumOf, Table, TextColumn,
-    TimeLike, Typed,
+    Column, ColumnOf, DateLike, Embed, JsonColumn, Newtype, Numeric, Operand, OperandList, Record, SumOf, Table,
+    TextColumn, TimeLike, Typed,
 };
 pub use crate::query::{MySqlSearch, PostgresSearch, Search, search};
 #[doc(inline)]
@@ -76,12 +76,17 @@ pub use samavaya_macros::Embed;
 #[doc(inline)]
 pub use samavaya_macros::Json;
 #[doc(inline)]
+pub use samavaya_macros::Newtype;
+#[doc(inline)]
 pub use samavaya_macros::Table;
 
 /// What the macros expand to. Not public API.
 #[doc(hidden)]
 pub mod __private {
     pub use crate::query::{JoinStamps, Prefixed, RawBuilder, Reader, TargetRef};
+
+    /// A value bound to a query, as `IntoExpr`'s hidden key-array method returns it.
+    pub type BoundValue<DB> = crate::sql::Value<DB>;
 }
 
 use crate::error::Result;

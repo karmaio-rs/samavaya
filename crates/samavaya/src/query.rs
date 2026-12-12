@@ -6,6 +6,7 @@ mod builder;
 mod computed;
 mod execute;
 mod expr;
+mod newtype;
 #[cfg(feature = "postgres")]
 mod postgres;
 mod raw;
@@ -28,6 +29,7 @@ pub use expr::{
     Condition, Expr, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoOrder, IntoSelection, IntoSelections,
     IntoSource, Order, Selection, Source, all, any, coalesce, col, exists, not_exists, now, raw, sub, val,
 };
+pub use newtype::Newtype;
 pub use raw::{RawBuilder, RawQuery};
 pub use search::{MySqlSearch, PostgresSearch, Search, search};
 pub(crate) use target::On;

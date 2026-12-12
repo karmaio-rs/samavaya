@@ -10,6 +10,7 @@ use samavaya_db::any::Any;
 use super::expr::{
     Condition, Expr, IntoColumn, IntoExpr, IntoOrder, IntoSelections, Known, Order, Selection, SelectionItem,
 };
+use super::newtype::Newtype;
 use super::typed::{Column, ColumnOf, Operand, OperandList, TextColumn};
 use crate::backend::Backend;
 use crate::model::{Extreme, Scalar};
@@ -110,6 +111,53 @@ pub trait Numeric: Scalar + sealed::Numeric {
     /// The type of a sum, which can't overflow the column's type: `i64` for integers, `f64` for
     /// floats, and the decimal type itself.
     type Sum: Clone + 'static;
+}
+
+// A newtype over a number is a number, and over a date or time is one too (decision 0018).
+
+#[diagnostic::do_not_recommend]
+impl<T> sealed::Numeric for T
+where
+    T: Newtype,
+    T::Inner: Numeric,
+{
+    const SUM: Option<Cast> = <T::Inner as sealed::Numeric>::SUM;
+    const INTEGER: bool = <T::Inner as sealed::Numeric>::INTEGER;
+}
+
+#[diagnostic::do_not_recommend]
+impl<T> Numeric for T
+where
+    T: Newtype + Clone + 'static,
+    T::Inner: Numeric,
+{
+    type Sum = <T::Inner as Numeric>::Sum;
+}
+
+#[diagnostic::do_not_recommend]
+impl<T> sealed::Temporal for T
+where
+    T: Newtype,
+    T::Inner: sealed::Temporal,
+{
+}
+
+#[diagnostic::do_not_recommend]
+impl<T> DateLike for T
+where
+    T: Newtype + Clone + 'static,
+    T::Inner: DateLike,
+{
+    type Date = <T::Inner as DateLike>::Date;
+}
+
+#[diagnostic::do_not_recommend]
+impl<T> TimeLike for T
+where
+    T: Newtype + Clone + 'static,
+    T::Inner: TimeLike,
+{
+    type Time = <T::Inner as TimeLike>::Time;
 }
 
 /// The SQL type a widened sum of `T`s is converted to, if any.

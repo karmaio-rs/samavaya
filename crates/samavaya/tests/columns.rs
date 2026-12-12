@@ -1,5 +1,5 @@
 //! Field types that act as casts: enum columns, structs stored as JSON, embedded values,
-//! encrypted values and password hashes.
+//! newtypes, encrypted values and password hashes.
 //!
 //! One scenario runs against SQLite, and against Postgres and MySQL (or MariaDB) when
 //! `SAMAVAYA_POSTGRES_URL` and `SAMAVAYA_MYSQL_URL` are set.
@@ -95,6 +95,63 @@ pub struct User {
     pub tags: db::Json<Vec<String>>,
 }
 
+/// Newtypes: an integer key the database assigns, a generated `Uuid` key, and newtypes over
+/// text, a number and a date.
+#[cfg(all(feature = "uuid", feature = "chrono"))]
+mod newtypes {
+    use std::ops::Add;
+
+    use samavaya::db;
+    use samavaya::driver::types::Uuid;
+    use samavaya::driver::types::chrono::NaiveDate;
+    use samavaya::model::{BelongsTo, HasMany, model};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)]
+    pub struct AuthorId(pub i64);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)]
+    pub struct BookId(pub Uuid);
+
+    /// A newtype with a named field.
+    #[derive(Clone, Debug, PartialEq, db::Newtype)]
+    pub struct Handle {
+        pub value: String,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, db::Newtype)]
+    pub struct Points(pub i32);
+
+    impl Add for Points {
+        type Output = Points;
+
+        fn add(self, other: Points) -> Points {
+            Points(self.0 + other.0)
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, db::Newtype)]
+    pub struct Day(pub NaiveDate);
+
+    #[model(table = "col_authors")]
+    pub struct Author {
+        pub id: AuthorId,
+        pub handle: Handle,
+        pub points: Points,
+        pub joined_on: Option<Day>,
+
+        pub books: HasMany<Book>,
+    }
+
+    #[model(table = "col_books")]
+    pub struct Book {
+        pub id: BookId,
+        pub author_id: AuthorId,
+        pub title: String,
+
+        pub author: BelongsTo<Author>,
+    }
+}
+
 /// Secrets: a password hash and encrypted values.
 #[cfg(all(feature = "crypt", feature = "hash"))]
 #[model(table = "col_accounts")]
@@ -146,6 +203,27 @@ fn enums_are_named_as_serde_names_them() {
     assert_eq!(Priority::NAMES, ["Low", "High"]);
 }
 
+#[cfg(all(feature = "uuid", feature = "chrono"))]
+#[test]
+fn newtype_keys_bind_as_postgres_arrays() {
+    use newtypes::{AuthorId, BookId, Day, Handle};
+    use samavaya::db::IntoExpr;
+    use samavaya::driver::postgres::{PgHasArrayType, Postgres};
+    use samavaya::driver::types::chrono::NaiveDate;
+
+    fn has_array_type<T: PgHasArrayType>() {}
+    has_array_type::<AuthorId>();
+    has_array_type::<BookId>();
+    has_array_type::<Handle>();
+
+    // Batched loads bind integer, UUID and text keys as one array, newtypes over them too.
+    assert!(<AuthorId as IntoExpr<Postgres>>::__key_array(&[AuthorId(1), AuthorId(2)]).is_some());
+    assert!(<BookId as IntoExpr<Postgres>>::__key_array(&[]).is_some());
+    // Other types keep `IN` lists.
+    let day = Day(NaiveDate::from_ymd_opt(2026, 3, 1).unwrap());
+    assert!(<Day as IntoExpr<Postgres>>::__key_array(&[day]).is_none());
+}
+
 fn run<F: Future>(future: F) -> F::Output {
     karmaio::Runtime::new().expect("runtime").block_on(future)
 }
@@ -163,13 +241,19 @@ fn targets() -> Vec<(&'static str, String)> {
     targets
 }
 
-const DROP: &str = "DROP TABLE IF EXISTS col_customers; DROP TABLE IF EXISTS col_users; DROP TABLE IF EXISTS col_orders; DROP TABLE IF EXISTS col_accounts";
+const DROP: &str = "DROP TABLE IF EXISTS col_customers; DROP TABLE IF EXISTS col_users; DROP TABLE IF EXISTS col_orders; DROP TABLE IF EXISTS col_accounts; DROP TABLE IF EXISTS col_books; DROP TABLE IF EXISTS col_authors";
 
 async fn create_tables() -> Result<()> {
-    let (id, text, json) = match db::default_connection()?.kind() {
-        AnyKind::Postgres => ("BIGSERIAL PRIMARY KEY", "TEXT", "JSONB"),
-        AnyKind::MySql => ("BIGINT AUTO_INCREMENT PRIMARY KEY", "VARCHAR(100)", "JSON"),
-        _ => ("INTEGER PRIMARY KEY AUTOINCREMENT", "TEXT", "TEXT"),
+    let (id, text, json, uuid, date) = match db::default_connection()?.kind() {
+        AnyKind::Postgres => ("BIGSERIAL PRIMARY KEY", "TEXT", "JSONB", "UUID", "DATE"),
+        AnyKind::MySql => (
+            "BIGINT AUTO_INCREMENT PRIMARY KEY",
+            "VARCHAR(100)",
+            "JSON",
+            "BINARY(16)",
+            "DATE",
+        ),
+        _ => ("INTEGER PRIMARY KEY AUTOINCREMENT", "TEXT", "TEXT", "BLOB", "TEXT"),
     };
     let sql = format!(
         "{DROP}; \
@@ -180,7 +264,9 @@ async fn create_tables() -> Result<()> {
          total_currency {text} NOT NULL, refunded_amount BIGINT NOT NULL, refunded_currency {text} NOT NULL, \
          city {text} NOT NULL, postcode {text}); \
          CREATE TABLE col_accounts (id {id}, email {text} NOT NULL, password {text} NOT NULL, token TEXT, \
-         backup_codes TEXT NOT NULL)"
+         backup_codes TEXT NOT NULL); \
+         CREATE TABLE col_authors (id {id}, handle {text} NOT NULL, points INTEGER NOT NULL, joined_on {date}); \
+         CREATE TABLE col_books (id {uuid} PRIMARY KEY, author_id BIGINT NOT NULL, title {text} NOT NULL)"
     );
     samavaya::driver::raw_sql(samavaya::driver::AssertSqlSafe(sql))
         .execute(&db::default_connection()?)
@@ -199,6 +285,8 @@ fn field_types_read_write_and_filter() {
                 enums().await?;
                 json().await?;
                 embedded().await?;
+                #[cfg(all(feature = "uuid", feature = "chrono"))]
+                newtype_columns().await?;
                 #[cfg(all(feature = "crypt", feature = "hash"))]
                 secrets().await?;
                 Ok::<_, samavaya::Error>(())
@@ -438,6 +526,91 @@ async fn embedded() -> Result<()> {
     assert_eq!(ada.orders.len(), 2);
     assert_eq!(ada.latest_order.as_ref().map(|o| o.total.clone()), Some(usd(250)));
     assert_eq!(ada.latest_order.as_ref().map(|o| o.address.city.as_str()), Some("Lyon"));
+    Ok(())
+}
+
+#[cfg(all(feature = "uuid", feature = "chrono"))]
+async fn newtype_columns() -> Result<()> {
+    use newtypes::{Author, AuthorId, Book, Day, Handle, Points};
+    use samavaya::driver::types::chrono::NaiveDate;
+    use samavaya::model::Load;
+
+    let handle = |value: &str| Handle {
+        value: value.to_owned(),
+    };
+    let day = |d| Day(NaiveDate::from_ymd_opt(2026, 3, d).unwrap());
+
+    // The database assigns an integer newtype key, so `create!` may leave it out.
+    let mut ada = create!(Author {
+        handle: handle("ada"),
+        points: Points(5),
+        joined_on: day(1)
+    })
+    .await?;
+    let bob = create!(Author {
+        handle: handle("bob"),
+        points: Points(2_000_000_000)
+    })
+    .await?;
+    assert!(ada.id.0 > 0 && bob.id.0 > ada.id.0);
+    assert_eq!(Author::find(ada.id).await?.map(|a| a.handle), Some(handle("ada")));
+    assert_eq!(Author::find_or_fail(&bob.id).await?.joined_on, None);
+
+    // A `Uuid` newtype key is generated when left out.
+    let book = create!(Book {
+        author: &ada,
+        title: "Notes"
+    })
+    .await?;
+    assert_eq!(book.id.0.get_version_num(), 7);
+    assert_eq!(Book::find(book.id).await?.map(|b| b.author_id), Some(ada.id));
+
+    // `.inner()` compares with raw values; text conditions apply to a text newtype.
+    let ids: Vec<AuthorId> = Author::query()
+        .filter(Author::id.inner().ge(ada.id.0) & Author::handle.starts_with("a"))
+        .pluck(Author::id)
+        .await?;
+    assert_eq!(ids, [ada.id]);
+
+    // Sums widen to the wrapped type's sum; min and max read the newtype.
+    assert_eq!(Author::query().sum(Author::points).await?, Some(2_000_000_005_i64));
+    assert_eq!(Author::query().max(Author::points).await?, Some(Points(2_000_000_000)));
+    let totals: Vec<(AuthorId, Option<i64>)> = Author::query()
+        .select((Author::id, Author::points.sum()))
+        .group_by([Author::id])
+        .order_by(Author::id)
+        .get()
+        .await?;
+    assert_eq!(totals, [(ada.id, Some(5)), (bob.id, Some(2_000_000_000))]);
+
+    // Date parts apply to a date newtype, and arithmetic keeps the newtype.
+    let joined: Vec<Option<i32>> = Author::query()
+        .filter(Author::joined_on.inner().is_not_null())
+        .pluck(Author::joined_on.year())
+        .await?;
+    assert_eq!(joined, [Some(2026)]);
+    update!(ada { points += Points(1) }).await?;
+    assert_eq!(ada.points, Points(6));
+    Author::query()
+        .filter(Author::id.eq(ada.id))
+        .set(Author::points, Author::points.add(Points(4)))
+        .await?;
+    ada.refresh().await?;
+    assert_eq!(ada.points, Points(10));
+
+    // Relations over newtype keys load, batched and joined.
+    let mut authors = Author::query().order_by(Author::id).get().await?;
+    authors.load(Author::books).await?;
+    assert_eq!(authors.iter().map(|a| a.books.len()).collect::<Vec<_>>(), [1, 0]);
+    let with_author = Book::query().with(Book::author).first_or_fail().await?;
+    assert_eq!(with_author.author.handle, handle("ada"));
+    let counts = Author::query()
+        .with_count(Author::books)
+        .order_by(Author::id)
+        .get()
+        .await?;
+    assert_eq!(counts.iter().map(|a| a.books.count()).collect::<Vec<_>>(), [1, 0]);
+    assert_eq!(Author::query().has(Author::books).count().await?, 1);
     Ok(())
 }
 

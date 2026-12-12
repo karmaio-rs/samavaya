@@ -1,5 +1,6 @@
 //! Procedural macros for samavaya: `#[model]`, `create!`, `update!`, `query!`, `raw!`,
-//! `migrations!`, and the derives `FromRow`, `Table`, `Enum`, `Json`, `Embed`, `Morph` and `Fill`.
+//! `migrations!`, and the derives `FromRow`, `Table`, `Enum`, `Json`, `Embed`, `Morph`, `Newtype` and
+//! `Fill`.
 //!
 //! Use them through `samavaya`, which re-exports and documents them.
 
@@ -15,6 +16,7 @@ mod json;
 mod migrations;
 mod model;
 mod morph;
+mod newtype;
 mod relation;
 mod table;
 mod template;
@@ -235,6 +237,16 @@ pub fn derive_json(input: TokenStream) -> TokenStream {
 pub fn derive_embed(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     embed::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Derives `Newtype`: a struct that wraps one value and is stored as it. See
+/// `samavaya::db::Newtype`.
+#[proc_macro_derive(Newtype, attributes(samavaya))]
+pub fn derive_newtype(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    newtype::expand(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
