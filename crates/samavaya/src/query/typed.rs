@@ -243,6 +243,11 @@ impl<M, T> Column<M, T> {
         self.expr().between(low.into_operand(), high.into_operand())
     }
 
+    /// `self NOT BETWEEN low AND high`.
+    pub fn not_between<DB: Backend>(self, low: impl Operand<T, DB>, high: impl Operand<T, DB>) -> Condition<DB> {
+        self.expr().not_between(low.into_operand(), high.into_operand())
+    }
+
     /// `self IN (..)`: one of the values, or of the rows of a single-column subquery. An empty
     /// list matches nothing.
     pub fn is_in<DB: Backend>(self, list: impl OperandList<T, DB>) -> Condition<DB> {
@@ -330,8 +335,8 @@ impl<M, T: JsonColumn> Column<M, T> {
         self.expr::<DB>().json_contains(value)
     }
 
-    /// The JSON value has a value at `path`.
-    pub fn json_has<DB: Backend>(self, path: &str) -> Condition<DB> {
+    /// The JSON value has a value at `path`: `User::preferences.json_has_key("theme")`.
+    pub fn json_has_key<DB: Backend>(self, path: &str) -> Condition<DB> {
         self.path::<DB>(path).json_has_key()
     }
 

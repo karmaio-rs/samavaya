@@ -329,7 +329,7 @@ async fn json() -> Result<()> {
         ["Bob"]
     );
     assert_eq!(
-        names(User::query().filter(User::preferences.json_has("notifications->email"))).await?,
+        names(User::query().filter(User::preferences.json_has_key("notifications->email"))).await?,
         ["Ada", "Bob"]
     );
     // SQLite has no JSON containment.

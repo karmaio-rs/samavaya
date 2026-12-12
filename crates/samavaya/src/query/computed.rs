@@ -295,6 +295,11 @@ impl<T, DB: Backend> Typed<T, DB> {
         self.expr.between(low.into_operand(), high.into_operand())
     }
 
+    /// `self NOT BETWEEN low AND high`.
+    pub fn not_between(self, low: impl Operand<T, DB>, high: impl Operand<T, DB>) -> Condition<DB> {
+        self.expr.not_between(low.into_operand(), high.into_operand())
+    }
+
     /// `self IN (..)`: one of the values, or of the rows of a single-column subquery. An empty
     /// list matches nothing.
     pub fn is_in(self, list: impl OperandList<T, DB>) -> Condition<DB> {
@@ -520,6 +525,11 @@ impl<T: TextColumn + Nullable, DB: Backend> Typed<T, DB> {
     /// Doesn't match a `LIKE` pattern, case-insensitively.
     pub fn not_like(self, pattern: &str) -> Condition<DB> {
         self.like_with(pattern, LikeKind::Pattern, false, true)
+    }
+
+    /// Matches a `LIKE` pattern, case-sensitively.
+    pub fn like_case_sensitive(self, pattern: &str) -> Condition<DB> {
+        self.like_with(pattern, LikeKind::Pattern, true, false)
     }
 
     /// Starts with `text`, taken literally, case-insensitively.

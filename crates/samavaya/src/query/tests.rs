@@ -185,6 +185,18 @@ mod typed_expressions {
     }
 
     #[test]
+    fn negated_ranges_and_case_sensitive_matches() {
+        let query: Builder<()> = db::table("posts")
+            .filter(VOTES.not_between(1, 5) & VOTES.add(1).not_between(2, 3) & TITLE.lower().like_case_sensitive("a%"));
+        check(
+            query,
+            r#"SELECT * FROM "posts" WHERE "posts"."votes" NOT BETWEEN $1 AND $2 AND ("posts"."votes" + $3) NOT BETWEEN $4 AND $5 AND LOWER("posts"."title") LIKE $6"#,
+            "SELECT * FROM `posts` WHERE `posts`.`votes` NOT BETWEEN ? AND ? AND (`posts`.`votes` + ?) NOT BETWEEN ? AND ? AND CAST(LOWER(`posts`.`title`) AS BINARY) LIKE CAST(? AS BINARY)",
+            r#"SELECT * FROM "posts" WHERE "posts"."votes" NOT BETWEEN ? AND ? AND ("posts"."votes" + ?) NOT BETWEEN ? AND ? AND LOWER("posts"."title") GLOB ?"#,
+        );
+    }
+
+    #[test]
     fn tuples_with_an_untyped_element_are_untyped() {
         let query: Builder<()> = db::table("posts").select((USER_ID, "title", ID.count()));
         check(
