@@ -154,7 +154,6 @@ pub(crate) fn create(input: Create, krate: &TokenStream) -> TokenStream {
 
     // A missing required field fails to compile; with `..` the insert checks at run time.
     let check = checked.then(|| quote!(const _: () = #model::__samavaya_require(&[#(#given),*]);));
-    let _ = krate;
     quote! {{
         #check
         #model::create() #(#steps)*

@@ -228,6 +228,9 @@ pub(crate) struct Options {
     pub(crate) inits: Vec<(syn::Ident, TokenStream)>,
     /// Also implement `Prefixed`, which decodes the struct from columns with a name prefix.
     pub(crate) prefixed: bool,
+    /// The path to samavaya, when the caller knows it from its own attribute (`#[model(crate =
+    /// "..")]`); otherwise `#[samavaya(crate = "..")]` or `::samavaya`.
+    pub(crate) krate: Option<syn::Path>,
 }
 
 pub(crate) fn expand_with(input: &DeriveInput, options: &Options) -> syn::Result<TokenStream> {
@@ -239,7 +242,11 @@ pub(crate) fn expand_with(input: &DeriveInput, options: &Options) -> syn::Result
         ));
     };
 
-    let krate = container.krate.clone().unwrap_or_else(|| parse_quote!(::samavaya));
+    let krate = options
+        .krate
+        .clone()
+        .or_else(|| container.krate.clone())
+        .unwrap_or_else(|| parse_quote!(::samavaya));
     let driver = quote!(#krate::driver);
     let name = &input.ident;
     let row = format_ident!("__R");

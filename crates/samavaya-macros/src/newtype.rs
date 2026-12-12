@@ -2,7 +2,7 @@
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, LitStr, Path, parse_quote};
+use syn::{Data, DeriveInput};
 
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let name = &input.ident;
@@ -23,17 +23,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         ));
     };
 
-    let mut krate: Path = parse_quote!(::samavaya);
-    for attr in input.attrs.iter().filter(|a| a.path().is_ident("samavaya")) {
-        attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("crate") {
-                krate = meta.value()?.parse::<LitStr>()?.parse()?;
-                Ok(())
-            } else {
-                Err(meta.error("expected `crate = \"..\"`"))
-            }
-        })?;
-    }
+    let krate = crate::krate::crate_path(&input.attrs)?;
     let driver = quote!(#krate::driver);
 
     let inner = &field.ty;

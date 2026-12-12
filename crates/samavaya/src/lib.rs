@@ -15,6 +15,7 @@ mod error;
 #[cfg(feature = "hash")]
 #[cfg_attr(docsrs, doc(cfg(feature = "hash")))]
 pub mod hash;
+mod macros;
 #[cfg(all(
     feature = "migrate",
     any(feature = "postgres", feature = "mysql", feature = "_sqlite")
@@ -43,6 +44,8 @@ mod sql;
 pub use backend::{Backend, Dialect, FullText, Returning};
 pub use error::{Error, Result};
 
+#[doc(inline)]
+pub use crate::{__samavaya_query as query, __samavaya_raw as raw};
 /// Decoding a row into a type, and its derive: `#[derive(FromRow)]` reads each field from the
 /// column of the same name, on any backend.
 ///
@@ -77,7 +80,13 @@ pub use error::{Error, Result};
 /// under another name. Tuple structs read columns by position.
 pub use samavaya_db::FromRow;
 pub use samavaya_macros::FromRow;
-pub use samavaya_macros::{Table, query, raw};
+pub use samavaya_macros::Table;
+
+/// The procedural macros the public `macro_rules!` wrappers expand to. Not public API.
+#[doc(hidden)]
+pub mod __macros {
+    pub use samavaya_macros::{create, migrations, query, raw, update};
+}
 
 // `#[macro_export]` places these at the root; their documented homes are `db::values!` and
 // `model::joined!`.

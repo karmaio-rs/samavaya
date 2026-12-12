@@ -13,7 +13,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         ));
     }
     let name = &input.ident;
-    let krate = quote!(::samavaya);
+    let krate = crate::krate::crate_path(&input.attrs)?;
     let driver = quote!(#krate::driver);
     let json = quote!(#driver::types::Json);
     Ok(quote! {

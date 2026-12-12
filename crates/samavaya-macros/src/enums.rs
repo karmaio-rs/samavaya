@@ -116,7 +116,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     let name = &input.ident;
     let name_str = name.to_string();
-    let krate = quote!(::samavaya);
+    let krate = crate::krate::crate_path(&input.attrs)?;
     let driver = quote!(#krate::driver);
     Ok(quote! {
         impl #krate::model::Enum for #name {

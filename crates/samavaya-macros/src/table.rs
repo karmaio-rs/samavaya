@@ -123,6 +123,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         &decoded,
         &from_row::Options {
             prefixed: true,
+            krate: Some(krate.clone()),
             ..Default::default()
         },
     )?;

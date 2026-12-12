@@ -64,6 +64,14 @@ db::transaction(async |tx| {
 
 `samavaya::prelude` imports what most code uses. The driver layer, [`samavaya-db`](../samavaya-db), is re-exported as `samavaya::driver`.
 
+## Re-exporting samavaya
+
+A crate that builds on samavaya can re-export it, so its users don't depend on samavaya
+themselves. The function-like macros (`query!`, `raw!`, `create!`, `update!`, `migrations!`,
+`values!`, `joined!`) find samavaya through any re-export or renamed dependency on their own. The
+derives and `#[model]` name `::samavaya` unless told otherwise: give them the path with
+`#[samavaya(crate = "my_framework::samavaya")]` (or `#[model(crate = "..")]`).
+
 ## Feature flags
 
 No features are enabled by default. Enable at least one backend.

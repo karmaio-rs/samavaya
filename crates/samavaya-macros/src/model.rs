@@ -2,6 +2,7 @@
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
+use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, Ident, LitStr, Path, Token, Type, parse_quote};
@@ -26,7 +27,8 @@ impl Parse for Args {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let mut args = Self::default();
         while !input.is_empty() {
-            let name: Ident = input.parse()?;
+            // `parse_any` also reads keywords, for `crate`.
+            let name = Ident::parse_any(input)?;
             match name.to_string().as_str() {
                 "hooks" => args.hooks = true,
                 "soft_deletes" => args.soft_deletes = true,
@@ -329,7 +331,14 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             (relation.ident.clone(), quote!(<#ty>::__unloaded(#full_name)))
         })
         .collect();
-    let from_row = from_row::expand_with(&input, &from_row::Options { inits, prefixed: true })?;
+    let from_row = from_row::expand_with(
+        &input,
+        &from_row::Options {
+            inits,
+            prefixed: true,
+            krate: Some(krate.clone()),
+        },
+    )?;
 
     let relation_columns: Vec<relation::Column<'_>> = columns
         .iter()

@@ -223,7 +223,9 @@ fn capture_part(capture: &str, literal: &LitStr) -> syn::Result<Part> {
             )));
         }
         let mut expr: Expr = syn::parse_str(text)?;
-        set_span(&mut expr, literal.span());
+        // A capture names a variable where the macro is called, so it resolves at the literal,
+        // which comes from the caller even through samavaya's `macro_rules!` wrapper.
+        set_span(&mut expr, literal.span(), literal.span());
         Ok(expr)
     };
 
@@ -237,7 +239,8 @@ fn capture_part(capture: &str, literal: &LitStr) -> syn::Result<Part> {
                 .iter()
                 .map(|f| {
                     let mut field: Expr = syn::parse_str(&format!("__item.{f}"))?;
-                    set_span(&mut field, literal.span());
+                    // `__item` is the macro's own binding, in `steps`.
+                    set_span(&mut field, Span::mixed_site(), literal.span());
                     Ok(field)
                 })
                 .collect::<syn::Result<_>>()?,
@@ -245,12 +248,13 @@ fn capture_part(capture: &str, literal: &LitStr) -> syn::Result<Part> {
     })
 }
 
-/// Points a parsed capture at the literal, so errors about it land on the macro's SQL.
-fn set_span(expr: &mut Expr, span: Span) {
+/// Resolves a parsed capture's names at `resolve` and points it at the literal (`locate`), so
+/// errors about it land on the macro's SQL.
+fn set_span(expr: &mut Expr, resolve: Span, locate: Span) {
     let tokens: TokenStream = quote!(#expr)
         .into_iter()
         .map(|mut token| {
-            token.set_span(token.span().resolved_at(Span::call_site()).located_at(span));
+            token.set_span(token.span().resolved_at(resolve).located_at(locate));
             token
         })
         .collect();
@@ -261,7 +265,7 @@ fn set_span(expr: &mut Expr, span: Span) {
 
 /// Statements that add the parts to the builder `raw`.
 pub(crate) fn steps(parts: &[Part], raw: &syn::Ident) -> TokenStream {
-    let item = syn::Ident::new("__item", Span::call_site());
+    let item = syn::Ident::new("__item", Span::mixed_site());
     let count = syn::Ident::new("__samavaya_count", Span::mixed_site());
 
     let steps = parts.iter().map(|part| match part {

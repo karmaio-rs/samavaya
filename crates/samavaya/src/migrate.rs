@@ -93,14 +93,8 @@ use std::rc::Rc;
 use samavaya_db::any::{Any, AnyConnection, AnyRow};
 use samavaya_db::sql_str::SqlSafeStr;
 
-/// Embeds the migrations in a directory, relative to the crate's `Cargo.toml`, and returns a
-/// [`Migrator`] for them: `migrations!("migrations")`.
-///
-/// Each `.rs` file directly inside the directory is a migration named after the file. It defines
-/// `pub async fn up` and optionally `pub async fn down`, each taking `&mut Transaction<'_>` or
-/// `&Connection` and returning `samavaya::Result<()>`. Each migration's checksum is a hash of its
-/// tokens, so formatting, comments, trailing commas and the order of imports don't change it.
-pub use samavaya_macros::migrations;
+#[doc(inline)]
+pub use crate::__samavaya_migrations as migrations;
 
 use crate::backend::Dialect;
 use crate::backend::sealed::Sealed;

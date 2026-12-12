@@ -12,7 +12,7 @@ enum Mode {
     Connection,
 }
 
-pub(crate) fn expand(dir: LitStr) -> syn::Result<TokenStream> {
+pub(crate) fn expand(krate: &TokenStream, dir: LitStr) -> syn::Result<TokenStream> {
     let root = std::env::var("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
         .map_err(|_| syn::Error::new(dir.span(), "`migrations!` needs CARGO_MANIFEST_DIR, which cargo sets"))?;
@@ -67,13 +67,13 @@ pub(crate) fn expand(dir: LitStr) -> syn::Result<TokenStream> {
             None => quote!(),
         };
         migrations.push(quote! {
-            .add(::samavaya::migrate::Migration::new(#name).checksum(#checksum) #up #down)
+            .add(#krate::migrate::Migration::new(#name).checksum(#checksum) #up #down)
         });
     }
 
     Ok(quote! {{
         #(#modules)*
-        ::samavaya::migrate::Migrator::new() #(#migrations)*
+        #krate::migrate::Migrator::new() #(#migrations)*
     }})
 }
 

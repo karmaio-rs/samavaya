@@ -1,0 +1,10 @@
+# Apps that reach samavaya only through another crate's re-export (`app`, through `facade`) or
+# under a renamed dependency (`renamed`). `tests/reexport.rs` runs `cargo check` on them, so a
+# macro that names `::samavaya` instead of the path it was given fails to compile (decision
+# 0019). Not part of samavaya's workspace.
+[workspace]
+resolver = "3"
+members = ["facade", "app", "renamed"]
+
+[patch.crates-io]
+karmaio = { path = "../../../../../karmaio/karmaio" }

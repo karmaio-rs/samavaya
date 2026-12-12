@@ -54,6 +54,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         &from_row::Options {
             inits: Vec::new(),
             prefixed: true,
+            krate: Some(krate.clone()),
         },
     )?;
     let doc = format!("The columns of a `{name}` a model embeds.");

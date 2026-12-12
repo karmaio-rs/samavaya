@@ -271,6 +271,8 @@ use samavaya_db::Database;
 
 #[doc(inline)]
 pub use crate::__samavaya_joined as joined;
+#[doc(inline)]
+pub use crate::{__samavaya_create as create, __samavaya_update as update};
 pub use events::{
     Created, Deleted, Event, EventKind, EventSink, ForceDeleted, Restored, Updated, set_event_sink, without_events,
 };
@@ -283,7 +285,7 @@ pub use relation::{
     IntoExists, IntoRelation, JoinItem, Joined, Load, MorphMany, MorphOne, MorphToMany, MorphedByMany, ParentValue,
     Relation, RelationCount, RelationQuery, Scalar,
 };
-pub use samavaya_macros::{Enum, Fill, Morph, create, model, update};
+pub use samavaya_macros::{Enum, Fill, Morph, model};
 pub use write::{Changes, CreateBuilder, Draft, FieldValue, Fill, Setter, UpdateBuilder, Updater};
 
 use crate::backend::Backend;
