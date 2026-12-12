@@ -713,7 +713,9 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             }
 
             /// The model with this key, or `Error::ModelNotFound`.
-            #vis async fn find_or_fail(key: #key_ty) -> #krate::Result<Self> {
+            #vis async fn find_or_fail(
+                key: impl #krate::db::Operand<#key_ty, #db> + ::core::fmt::Debug,
+            ) -> #krate::Result<Self> {
                 #krate::model::find_or_fail::<Self>(key).await
             }
 

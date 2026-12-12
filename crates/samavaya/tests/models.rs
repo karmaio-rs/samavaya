@@ -223,6 +223,12 @@ async fn reads() -> Result<()> {
     assert_eq!(Post::all().await?.len(), 4);
     let hello = Post::first_where(Post::title.eq("Hello")).await?.expect("hello");
     assert_eq!(Post::find_or_fail(hello.id).await?.title, "Hello");
+    // It takes the keys `find` takes, a borrowed one included.
+    assert_eq!(Post::find_or_fail(&hello.id).await?.title, "Hello");
+    assert_eq!(
+        Post::query().find(hello.id).await?.map(|p| p.title).as_deref(),
+        Some("Hello")
+    );
     assert!(matches!(
         Post::find_or_fail(9999).await,
         Err(Error::ModelNotFound { model: "Post", key: Some(ref key) }) if key == "9999"

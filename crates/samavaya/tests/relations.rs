@@ -740,7 +740,7 @@ async fn assigning_parents() -> Result<()> {
         (post.user_id, post.user.name.as_str(), post.votes),
         (carol.id, "Carol", 6)
     );
-    let stored = Post::query().with(Post::user).find_key(post.id).await?.expect("post");
+    let stored = Post::query().with(Post::user).find(post.id).await?.expect("post");
     assert_eq!((stored.user.name.as_str(), stored.votes), ("Carol", 6));
 
     let mut bob = User::first_where(User::name.eq("Bob")).await?.expect("bob");

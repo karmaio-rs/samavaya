@@ -627,10 +627,14 @@ pub async fn find<M: Model>(key: impl Operand<M::Key, M::Db>) -> Result<Option<M
 /// # Errors
 ///
 /// Returns [`Error::ModelNotFound`] if there is none, or an error if the query fails.
-pub async fn find_or_fail<M: Model>(key: M::Key) -> Result<M> {
-    match find::<M>(key.clone()).await? {
+pub async fn find_or_fail<M: Model>(key: impl Operand<M::Key, M::Db> + fmt::Debug) -> Result<M> {
+    let shown = format!("{key:?}");
+    match find::<M>(key).await? {
         Some(model) => Ok(model),
-        None => Err(not_found::<M>(Some(&key))),
+        None => Err(Error::ModelNotFound {
+            model: M::NAME,
+            key: Some(shown),
+        }),
     }
 }
 
@@ -1006,12 +1010,12 @@ impl<M: Model> Builder<M, M::Db> {
         first_model(self.clone()).await?.ok_or_else(|| not_found::<M>(None))
     }
 
-    /// The matching model with key `key`, if any.
+    /// The matching model with key `key`, if any: `Post::query().with(Post::user).find(5)`.
     ///
     /// # Errors
     ///
     /// Returns an error if the query fails or the row doesn't decode.
-    pub async fn find_key(&self, key: impl Operand<M::Key, M::Db>) -> Result<Option<M>> {
+    pub async fn find(&self, key: impl Operand<M::Key, M::Db>) -> Result<Option<M>> {
         first_model(self.clone().filter(key_column::<M>().eq(key))).await
     }
 

@@ -197,6 +197,9 @@ async fn scenario() -> Result<()> {
         .await?
         .expect("a lead role");
     assert_eq!((lead.name.as_str(), lead.join.role_id), ("editor", editor.id));
+    let found = user.roles().joined().find(editor.id).await?.expect("the editor role");
+    assert_eq!((found.name.as_str(), found.join.level.as_str()), ("editor", "lead"));
+    assert!(user.roles().joined().find(-1).await?.is_none());
     assert_eq!(user.roles().get().await?.len(), 2);
 
     // The inverse relation reads and writes the same rows.

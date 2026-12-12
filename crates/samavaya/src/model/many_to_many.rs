@@ -16,7 +16,7 @@ use crate::backend::sealed::Sealed;
 use crate::db::{Builder, Column, Table as TableRow, Values};
 use crate::error::{Error, Result};
 use crate::model::relation::keys_in;
-use crate::query::{IntoExpr, execute};
+use crate::query::{IntoExpr, Operand, execute};
 use crate::sql::Value;
 use crate::sql::ast::{self, Assignment, Compare, Insert, InsertSource, Name, Statement, Table, Update};
 
@@ -502,7 +502,7 @@ impl<P: Model, N: Model, J> ManyToMany<P, N, J> {
     /// let roles = user.roles().joined()
     ///     .order_by(Membership::created_at.desc())
     ///     .paginate(15).page(2).await?;
-    /// let role = user.roles().joined().filter(Role::id.eq(2)).first().await?;
+    /// let role = user.roles().joined().find(2).await?;
     /// let expires_at = role.and_then(|role| role.join.expires_at);
     /// ```
     ///
@@ -802,4 +802,19 @@ macro_rules! __joined_value {
     ($field:ident : $value:expr) => {
         $value
     };
+}
+
+impl<N: Model, J> Builder<Joined<N, J>, N::Db> {
+    /// The related model with key `key`, with its join row, if any:
+    /// `user.roles().joined().find(2)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query fails or the row doesn't decode.
+    pub async fn find(&self, key: impl Operand<N::Key, N::Db>) -> Result<Option<Joined<N, J>>>
+    where
+        Joined<N, J>: for<'r> samavaya_db::FromRow<'r, <N::Db as samavaya_db::Database>::Row>,
+    {
+        self.clone().filter(super::key_column::<N>().eq(key)).first().await
+    }
 }

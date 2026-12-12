@@ -213,7 +213,7 @@ async fn single_models() -> Result<()> {
     assert_eq!(db::table("sd_articles").count().await?, 4);
 
     // A trashed model can still be reloaded and updated.
-    let mut three = Article::query().with_trashed().find_key(id).await?.expect("trashed");
+    let mut three = Article::query().with_trashed().find(id).await?.expect("trashed");
     assert!(three.trashed());
     assert!(three.fresh().await?.is_some_and(|fresh| fresh.trashed()));
     update!(three { votes: 31 }).await?;
@@ -233,13 +233,13 @@ async fn single_models() -> Result<()> {
     .await?;
     let spam_id = spam.id;
     spam.delete().await?;
-    let mut spam = Article::query().with_trashed().find_key(spam_id).await?.expect("spam");
+    let mut spam = Article::query().with_trashed().find(spam_id).await?.expect("spam");
     assert!(spam.restore().await.is_err());
     assert!(spam.trashed());
 
     // A force delete removes the row, even a trashed one.
     spam.force_delete().await?;
-    assert!(Article::query().with_trashed().find_key(spam_id).await?.is_none());
+    assert!(Article::query().with_trashed().find(spam_id).await?.is_none());
 
     // `deleting` runs before soft and force deletes alike.
     let pinned = Article::first_where(Article::title.eq("Pinned"))
