@@ -32,36 +32,6 @@ impl MySqlTypeInfo {
         }
     }
 
-    #[doc(hidden)]
-    pub const fn __enum() -> Self {
-        // Newer versions of MySQL seem to expect that a parameter binding of `MYSQL_TYPE_ENUM`
-        // means that the value is encoded as an integer.
-        //
-        // For "strong" enums inputted as strings, we need to specify this type instead
-        // for wider compatibility. This works on all covered versions of MySQL and MariaDB.
-        //
-        // Annoyingly, MySQL's developer documentation doesn't really explain this anywhere;
-        // this had to be determined experimentally.
-        Self {
-            r#type: ColumnType::String,
-            flags: ColumnFlags::ENUM,
-            collation: Collation::UTF8MB4_GENERAL_CI,
-            max_size: None,
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn __type_feature_gate(&self) -> Option<&'static str> {
-        match self.r#type {
-            ColumnType::Date | ColumnType::Time | ColumnType::Timestamp | ColumnType::Datetime => Some("time"),
-
-            ColumnType::Json => Some("json"),
-            ColumnType::NewDecimal => Some("bigdecimal"),
-
-            _ => None,
-        }
-    }
-
     pub(crate) fn from_column(column: &ColumnDefinition) -> Self {
         Self {
             r#type: column.r#type,

@@ -73,29 +73,25 @@ impl<T> AsMut<T> for Json<T> {
     }
 }
 
-// UNSTABLE: for driver use only!
-#[doc(hidden)]
 impl<T: Serialize> Json<T> {
-    pub fn encode_to_string(&self) -> Result<String, serde_json::Error> {
+    pub(crate) fn encode_to_string(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string(self)
     }
 
-    pub fn encode_to(&self, buf: &mut Vec<u8>) -> Result<(), serde_json::Error> {
+    pub(crate) fn encode_to(&self, buf: &mut Vec<u8>) -> Result<(), serde_json::Error> {
         serde_json::to_writer(buf, self)
     }
 }
 
-// UNSTABLE: for driver use only!
-#[doc(hidden)]
 impl<'a, T: 'a> Json<T>
 where
     T: Deserialize<'a>,
 {
-    pub fn decode_from_string(s: &'a str) -> Result<Self, BoxDynError> {
+    pub(crate) fn decode_from_string(s: &'a str) -> Result<Self, BoxDynError> {
         serde_json::from_str(s).map_err(Into::into)
     }
 
-    pub fn decode_from_bytes(bytes: &'a [u8]) -> Result<Self, BoxDynError> {
+    pub(crate) fn decode_from_bytes(bytes: &'a [u8]) -> Result<Self, BoxDynError> {
         serde_json::from_slice(bytes).map_err(Into::into)
     }
 }

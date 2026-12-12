@@ -102,22 +102,6 @@ impl PgLTree {
         Self { labels }
     }
 
-    /// creates ltree from an iterator with checking labels
-    // TODO: this should just be removed but I didn't want to bury it in a massive diff
-    #[deprecated = "renamed to `try_from_iter()`"]
-    #[allow(clippy::should_implement_trait)]
-    pub fn from_iter<I, S>(labels: I) -> Result<Self, PgLTreeParseError>
-    where
-        String: From<S>,
-        I: IntoIterator<Item = S>,
-    {
-        let mut ltree = Self::default();
-        for label in labels {
-            ltree.push(PgLTreeLabel::new(label)?);
-        }
-        Ok(ltree)
-    }
-
     /// Create an `LTREE` from an iterator of label strings.
     ///
     /// Returns an error if any label fails to parse according to [`PgLTreeLabel::new()`].

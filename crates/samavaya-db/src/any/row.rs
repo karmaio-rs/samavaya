@@ -141,6 +141,7 @@ impl Column for AnyColumn {
 }
 
 /// An owned, not yet decoded value from the run-time backend.
+#[non_exhaustive]
 pub enum AnyValue {
     #[cfg(feature = "postgres")]
     Postgres(PgValue),
@@ -151,6 +152,7 @@ pub enum AnyValue {
 }
 
 /// A borrowed, not yet decoded value from the run-time backend.
+#[non_exhaustive]
 pub enum AnyValueRef<'r> {
     #[cfg(feature = "postgres")]
     Postgres(PgValueRef<'r>),
@@ -172,7 +174,7 @@ impl Value for AnyValue {
         dispatch_map!(self, AnyValue => AnyValueRef, v => v.as_ref())
     }
 
-    // SPIKE FINDING: the concrete type info has to be converted (and cloned) on each call,
+    // The concrete type info has to be converted (and cloned) on each call,
     // because `AnyTypeInfo` is not stored in the concrete value. Decoding through `Row::try_get`
     // calls this once per column.
     fn type_info(&self) -> Cow<'_, AnyTypeInfo> {

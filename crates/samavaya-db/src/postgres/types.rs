@@ -147,7 +147,46 @@
 //! # [Composite types](https://www.postgresql.org/docs/current/rowtypes.html)
 //!
 //! User-defined composite types are supported by implementing [`Type`], `Encode` and `Decode`
-//! for a Rust struct, using [`PgRecordEncoder`] and [`PgRecordDecoder`] for the fields.
+//! for a Rust struct, using [`PgRecordEncoder`] and [`PgRecordDecoder`] for the fields:
+//!
+//! ```
+//! use samavaya_db::encode::IsNull;
+//! use samavaya_db::error::BoxDynError;
+//! use samavaya_db::postgres::types::{PgRecordDecoder, PgRecordEncoder};
+//! use samavaya_db::postgres::{PgArgumentBuffer, PgTypeInfo, PgValueRef, Postgres};
+//! use samavaya_db::{Decode, Encode, Type};
+//!
+//! // CREATE TYPE inventory_item AS (name TEXT, price BIGINT);
+//! struct InventoryItem {
+//!     name: String,
+//!     price: i64,
+//! }
+//!
+//! impl Type<Postgres> for InventoryItem {
+//!     fn type_info() -> PgTypeInfo {
+//!         PgTypeInfo::with_name("inventory_item")
+//!     }
+//! }
+//!
+//! impl Encode<Postgres> for InventoryItem {
+//!     fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+//!         let mut record = PgRecordEncoder::new(buf);
+//!         record.encode(&self.name)?.encode(self.price)?;
+//!         record.finish();
+//!         Ok(IsNull::No)
+//!     }
+//! }
+//!
+//! impl<'r> Decode<'r, Postgres> for InventoryItem {
+//!     fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
+//!         let mut record = PgRecordDecoder::new(value)?;
+//!         Ok(Self {
+//!             name: record.try_decode()?,
+//!             price: record.try_decode()?,
+//!         })
+//!     }
+//! }
+//! ```
 //!
 //! Anonymous composite types are represented as tuples. Note that anonymous composites may only
 //! be returned and not sent to Postgres (this is a limitation of postgres).
@@ -159,10 +198,8 @@
 //! # [Enumerations](https://www.postgresql.org/docs/current/datatype-enum.html)
 //!
 //! User-defined enumerations are supported by implementing [`Type`] with
-//! [`PgTypeInfo::with_name`], and `Encode` and `Decode` through the enum's text form.
-//!
-//! Derives for composite types and enumerations will come with samavaya's macros.
-//!
+//! [`PgTypeInfo::with_name`], and `Encode` and `Decode` through the enum's text form. (The ORM's
+//! `#[derive(Enum)]` stores an enum in a text column instead.)
 
 use crate::postgres::type_info::PgTypeKind;
 use crate::postgres::{PgTypeInfo, Postgres};
@@ -241,6 +278,7 @@ pub use hstore::PgHstore;
 pub use interval::PgInterval;
 pub use lquery::PgLQuery;
 pub use lquery::PgLQueryLevel;
+pub use lquery::PgLQueryParseError;
 pub use lquery::PgLQueryVariant;
 pub use lquery::PgLQueryVariantFlag;
 pub use ltree::PgLTree;
@@ -253,9 +291,6 @@ pub use range::PgRange;
 #[cfg(any(feature = "chrono", feature = "time"))]
 pub use time_tz::PgTimeTz;
 
-// used in derive(Type) for `struct`
-// but the interface is not considered part of the public API
-#[doc(hidden)]
 pub use record::{PgRecordDecoder, PgRecordEncoder};
 
 // Type::compatible impl appropriate for arrays

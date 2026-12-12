@@ -405,11 +405,6 @@ impl MySqlConnectOptions {
         self
     }
 
-    #[deprecated = "renamed to .no_engine_substitution()"]
-    pub fn no_engine_subsitution(self, flag_val: bool) -> Self {
-        self.no_engine_substitution(flag_val)
-    }
-
     /// Flag that enables or disables the `NO_ENGINE_SUBSTITUTION` sql_mode setting after
     /// connection.
     ///

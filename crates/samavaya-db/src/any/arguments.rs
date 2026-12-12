@@ -154,7 +154,7 @@ impl Arguments for AnyArguments {
         // `Encode<Any>` impls add the value to each concrete backend's arguments themselves. A
         // `None` goes through the generic `Option` impl, which writes nothing and reports
         // `IsNull::Yes`, so the typed `NULL` is added here.
-        // SPIKE FINDING: this is why `AnyTypeInfo` carries every backend's type at once.
+        // This is why `AnyTypeInfo` carries every backend's type at once.
         let checkpoint = self.checkpoint();
         let before = self.len();
         let result = match value.encode_by_ref(self) {

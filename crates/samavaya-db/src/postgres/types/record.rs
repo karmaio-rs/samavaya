@@ -11,7 +11,9 @@ use crate::postgres::types::Oid;
 use crate::postgres::types::Type;
 use crate::postgres::{PgArgumentBuffer, PgTypeInfo, PgValueFormat, PgValueRef, Postgres};
 
-#[doc(hidden)]
+/// Writes a composite (record) value field by field, for an `Encode<Postgres>` impl of a
+/// user-defined composite type. Encode each field in declaration order, then call
+/// [`finish`](Self::finish). See the [module documentation](super) for an example.
 pub struct PgRecordEncoder<'a> {
     buf: &'a mut PgArgumentBuffer,
     off: usize,
@@ -19,7 +21,7 @@ pub struct PgRecordEncoder<'a> {
 }
 
 impl<'a> PgRecordEncoder<'a> {
-    #[doc(hidden)]
+    /// Starts a record in `buf`.
     pub fn new(buf: &'a mut PgArgumentBuffer) -> Self {
         let off = buf.len();
 
@@ -29,13 +31,17 @@ impl<'a> PgRecordEncoder<'a> {
         Self { buf, off, num: 0 }
     }
 
-    #[doc(hidden)]
+    /// Ends the record, writing its field count.
     pub fn finish(&mut self) {
         // fill in the record length
         self.buf[self.off..(self.off + 4)].copy_from_slice(&self.num.to_be_bytes());
     }
 
-    #[doc(hidden)]
+    /// Writes the next field.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the value fails to encode.
     pub fn encode<'q, T>(&mut self, value: T) -> Result<&mut Self, BoxDynError>
     where
         'a: 'q,
@@ -56,7 +62,9 @@ impl<'a> PgRecordEncoder<'a> {
     }
 }
 
-#[doc(hidden)]
+/// Reads a composite (record) value field by field, for a `Decode<Postgres>` impl of a
+/// user-defined composite type. Decode each field in declaration order. See the
+/// [module documentation](super) for an example.
 pub struct PgRecordDecoder<'r> {
     buf: &'r [u8],
     typ: PgTypeInfo,
@@ -65,7 +73,11 @@ pub struct PgRecordDecoder<'r> {
 }
 
 impl<'r> PgRecordDecoder<'r> {
-    #[doc(hidden)]
+    /// Starts reading the record in `value`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the value is SQL `NULL`.
     pub fn new(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
         let fmt = value.format();
         let mut buf = value.as_bytes()?;
@@ -85,7 +97,11 @@ impl<'r> PgRecordDecoder<'r> {
         Ok(Self { buf, fmt, typ, ind: 0 })
     }
 
-    #[doc(hidden)]
+    /// Reads the next field.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the record has no more fields, or the field doesn't decode as `T`.
     pub fn try_decode<T>(&mut self) -> Result<T, BoxDynError>
     where
         T: for<'a> Decode<'a, Postgres> + Type<Postgres>,
