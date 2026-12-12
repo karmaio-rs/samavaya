@@ -10,7 +10,7 @@ use samavaya_db::{Decode, FromRow, Type};
 use super::Builder;
 use super::expr::{Expr, IntoColumn, IntoExpr, col};
 use super::target::{On, Resolved};
-use super::typed::{ColumnOf, Reader};
+use super::typed::{ColumnOf, Reader, SumOf};
 use super::values::{IntoRows, Values};
 
 use crate::backend::{Backend, Dialect};
@@ -23,35 +23,6 @@ use crate::sql::ast::{
 use crate::sql::{Value, compile};
 
 type Tree<DB> = Value<DB>;
-
-/// A number type [`Builder::sum`] can return: the sum is converted to it in SQL, so it decodes
-/// the same way on every backend.
-pub trait Number: number::Sealed {}
-
-mod number {
-    use crate::sql::ast::Cast;
-
-    pub trait Sealed {
-        const CAST: Cast;
-    }
-}
-
-macro_rules! numbers {
-    ($($ty:ty => $cast:ident),*) => {$(
-        impl Number for $ty {}
-
-        impl number::Sealed for $ty {
-            const CAST: Cast = Cast::$cast;
-        }
-    )*};
-}
-
-numbers!(i16 => SmallInt, i32 => Integer, i64 => BigInt, f32 => Real, f64 => Double);
-
-/// The SQL type a sum of `T`s is converted to.
-pub(crate) fn number_cast<T: Number>() -> Cast {
-    T::CAST
-}
 
 /// Compiles `statement` for `conn`.
 pub(crate) fn compile_for<DB: Backend>(
@@ -322,19 +293,20 @@ impl<M, DB: Backend> Builder<M, DB> {
         self.aggregate_value(Aggregate::Max, column.column_of(), None).await
     }
 
-    /// The sum of `column`, converted to `T`, or `None` when no row matches:
-    /// `sum::<i64>("votes")`. For a decimal sum, use
-    /// [`value`](Self::value)`(col("price").sum())` on a narrowed query.
+    /// The sum of `column`, or `None` when no row matches. A typed column's sum widens so it
+    /// can't overflow: `sum(Post::votes)` is an `i64` for an integer column, an `f64` for a float
+    /// column and the decimal type itself for a decimal column. An untyped column's sum is
+    /// converted to the type named: `sum::<i64>("votes")`, which can also be narrower.
     ///
     /// # Errors
     ///
-    /// Returns an error if the query fails, or the sum doesn't fit `T`.
-    pub async fn sum<T>(&self, column: impl ColumnOf<DB, T>) -> Result<Option<T>>
+    /// Returns an error if the query fails, or the sum doesn't fit its type.
+    pub async fn sum<S>(&self, column: impl SumOf<DB, S>) -> Result<Option<S>>
     where
-        T: Number + for<'r> Decode<'r, DB> + Type<DB>,
+        S: for<'r> Decode<'r, DB> + Type<DB>,
     {
-        self.aggregate_value(Aggregate::Sum, column.column_of(), Some(T::CAST))
-            .await
+        let row = self.fetch_optional(self.aggregating(column.__sum().0)).await?;
+        Ok(row.map(|row| DB::first::<Option<S>>(&row)).transpose()?.flatten())
     }
 
     /// The average of `column` as a float, or `None` when no row matches.

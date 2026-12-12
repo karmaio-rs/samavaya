@@ -13,6 +13,7 @@ use samavaya_db::FromRow;
 use samavaya_db::any::Any;
 
 use super::Builder;
+use super::computed::{Nullable, Numeric, Typed};
 use super::expr::{
     Condition, Expr, IntoColumn, IntoExpr, IntoList, IntoOrder, IntoSelections, Known, Order, Selection, SelectionItem,
     parse_column,
@@ -492,6 +493,92 @@ impl<DB: Backend, T> ColumnOf<DB, T> for String {
 impl<DB: Backend, T> ColumnOf<DB, T> for Expr<DB> {
     fn column_of(self) -> Expr<DB> {
         self
+    }
+}
+
+/// A column [`Builder::sum`](crate::db::Builder::sum) adds up, read as `S`: a typed
+/// [`Column`] or [`Typed`] expression of numbers, whose sum widens as [`Typed::sum`] does
+/// (`i64` for integers, `f64` for floats, the decimal type itself), or an untyped name or
+/// expression, whose sum is converted to the type the caller names: `sum::<i64>("votes")`,
+/// `i16`, `i32`, `i64`, `f32`, `f64` or a decimal type.
+pub trait SumOf<DB: Backend, S> {
+    #[doc(hidden)]
+    fn __sum(self) -> Expr<DB>;
+}
+
+impl<M, T, DB: Backend> SumOf<DB, <T::Inner as Numeric>::Sum> for Column<M, T>
+where
+    T: Nullable,
+    T::Inner: Numeric,
+{
+    fn __sum(self) -> Expr<DB> {
+        self.sum::<DB>().expr()
+    }
+}
+
+impl<T, DB: Backend> SumOf<DB, <T::Inner as Numeric>::Sum> for Typed<T, DB>
+where
+    T: Nullable,
+    T::Inner: Numeric,
+{
+    fn __sum(self) -> Expr<DB> {
+        self.sum().expr()
+    }
+}
+
+mod sum_target {
+    use crate::sql::ast::Cast;
+
+    /// A type an untyped sum is converted to.
+    pub trait SumTarget {
+        const CAST: Option<Cast>;
+    }
+
+    macro_rules! sum_targets {
+        ($($(#[$cfg:meta])* $ty:ty => $cast:expr;)*) => {$(
+            $(#[$cfg])*
+            impl SumTarget for $ty {
+                const CAST: Option<Cast> = $cast;
+            }
+        )*};
+    }
+
+    sum_targets! {
+        i16 => Some(Cast::SmallInt);
+        i32 => Some(Cast::Integer);
+        i64 => Some(Cast::BigInt);
+        f32 => Some(Cast::Real);
+        f64 => Some(Cast::Double);
+        #[cfg(feature = "rust_decimal")]
+        samavaya_db::types::Decimal => None;
+        #[cfg(feature = "bigdecimal")]
+        samavaya_db::types::BigDecimal => None;
+    }
+}
+
+fn untyped_sum<DB: Backend, S: sum_target::SumTarget>(column: ast::Expr<Value<DB>>) -> Expr<DB> {
+    let sum = ast::Expr::Aggregate(ast::Aggregate::Sum, Box::new(column));
+    Expr(match S::CAST {
+        Some(cast) => ast::Expr::Cast(Box::new(sum), cast),
+        None => sum,
+    })
+}
+
+impl<DB: Backend, S: sum_target::SumTarget> SumOf<DB, S> for &str {
+    fn __sum(self) -> Expr<DB> {
+        untyped_sum::<DB, S>(parse_column(self))
+    }
+}
+
+impl<DB: Backend, S: sum_target::SumTarget> SumOf<DB, S> for String {
+    fn __sum(self) -> Expr<DB> {
+        untyped_sum::<DB, S>(parse_column(&self))
+    }
+}
+
+impl<DB: Backend, S: sum_target::SumTarget> SumOf<DB, S> for Expr<DB> {
+    fn __sum(self) -> Expr<DB> {
+        untyped_sum::<DB, S>(self.0)
     }
 }
 

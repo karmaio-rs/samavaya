@@ -354,6 +354,18 @@ async fn expressions() -> Result<()> {
         Some(None)
     );
     assert_eq!(Event::query().value(Event::score.sum()).await?, Some(Some(3.75)));
+    // The builder's `sum` widens a typed column the same way, while a name sums into the type
+    // it is given, narrower if asked.
+    let total: Option<i64> = Event::query().sum(Event::votes).await?;
+    assert_eq!(total, Some(4_000_000_007));
+    let score: Option<f64> = Event::query().sum(Event::score).await?;
+    assert_eq!(score, Some(3.75));
+    assert_eq!(Event::query().sum(Event::votes.add(1)).await?, Some(4_000_000_010));
+    assert_eq!(
+        Event::query().filter(Event::id.eq(1)).sum::<i32>("votes").await?,
+        Some(7)
+    );
+    assert_eq!(Event::query().filter(Event::id.gt(9)).sum(Event::votes).await?, None);
     assert_eq!(Event::query().value(Event::subtitle.count()).await?, Some(2));
     assert_eq!(Event::query().value(Event::user_id.count_distinct()).await?, Some(2));
 

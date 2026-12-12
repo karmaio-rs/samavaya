@@ -19,7 +19,8 @@ use crate::backend::sealed::Sealed;
 use crate::db::{Builder, Column, Table};
 use crate::error::{Error, Result};
 use crate::query::{
-    Boxed, Condition, Expr, IntoCondition, IntoExpr, IntoOrder, JoinStamps, Number, Order, Prefixed, number_cast,
+    Boxed, Condition, Expr, IntoCondition, IntoExpr, IntoOrder, JoinStamps, Nullable, Numeric, Order, Prefixed,
+    sum_cast,
 };
 use crate::sql::Value;
 use crate::sql::ast::{self, Aggregate, Cast, Compare, Distinct, InList, JoinKind, Name, Select};
@@ -194,7 +195,11 @@ macro_rules! aggregates {
         ///
         /// Panics if the query didn't request it.
         #[track_caller]
-        pub fn sum<C, V: Number + Clone + 'static>(&self, column: Column<C, V>) -> V {
+        pub fn sum<C, V>(&self, column: Column<C, V>) -> <V::Inner as Numeric>::Sum
+        where
+            V: Nullable,
+            V::Inner: Numeric,
+        {
             self.0
                 .require(&aggregate_key("sum", column), "with_sum", &column_note(column))
         }
@@ -2755,25 +2760,34 @@ impl<M: Model> Builder<M, M::Db> {
     }
 
     /// Sums `column` over each model's related rows, read with `sum(column)` on the relation
-    /// field: zero when there are none.
+    /// field: zero when there are none. The sum widens as [`Typed::sum`](crate::db::Typed::sum)
+    /// does: an `i64` for an integer column, an `f64` for a float column and the decimal type
+    /// itself for a decimal column.
     #[track_caller]
     pub fn with_sum<R, C, T>(self, relation: R, column: Column<C, T>) -> Self
     where
         R: IntoRelation<M>,
         R::Related: Model<Db = M::Db>,
-        T: Number + for<'r> Decode<'r, M::Db> + Type<M::Db> + 'static,
+        T: Nullable,
+        T::Inner: Numeric,
+        <T::Inner as Numeric>::Sum: for<'r> Decode<'r, M::Db> + Type<M::Db>,
     {
-        let sum = ast::Expr::Cast(
-            Box::new(ast::Expr::Function(
-                ast::Function::Coalesce,
-                vec![
-                    ast::Expr::Aggregate(Aggregate::Sum, Box::new(column.expr::<M::Db>().0)),
-                    ast::Expr::Value(M::Db::int(0)),
-                ],
-            )),
-            number_cast::<T>(),
+        let mut sum = ast::Expr::Function(
+            ast::Function::Coalesce,
+            vec![
+                ast::Expr::Aggregate(Aggregate::Sum, Box::new(column.expr::<M::Db>().0)),
+                ast::Expr::Value(M::Db::int(0)),
+            ],
         );
-        self.with_aggregate(relation, sum, aggregate_key("sum", column), decode_value::<M::Db, T>)
+        if let Some(cast) = sum_cast::<T::Inner>() {
+            sum = ast::Expr::Cast(Box::new(sum), cast);
+        }
+        self.with_aggregate(
+            relation,
+            sum,
+            aggregate_key("sum", column),
+            decode_value::<M::Db, <T::Inner as Numeric>::Sum>,
+        )
     }
 
     /// Averages `column` over each model's related rows, read with `avg(column)` on the
@@ -2960,7 +2974,9 @@ pub trait Load<M: Model> {
     where
         R: IntoRelation<M>,
         R::Related: Model<Db = M::Db>,
-        T: Number + for<'r> Decode<'r, M::Db> + Type<M::Db> + 'static,
+        T: Nullable,
+        T::Inner: Numeric,
+        <T::Inner as Numeric>::Sum: for<'r> Decode<'r, M::Db> + Type<M::Db>,
     {
         let query = with_trashed::<M>().with_sum(relation, column);
         run(self.__models(), &loaders(&query), false).await

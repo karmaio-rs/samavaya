@@ -109,7 +109,12 @@ mod sealed {
 pub trait Numeric: Scalar + sealed::Numeric {
     /// The type of a sum, which can't overflow the column's type: `i64` for integers, `f64` for
     /// floats, and the decimal type itself.
-    type Sum;
+    type Sum: Clone + 'static;
+}
+
+/// The SQL type a widened sum of `T`s is converted to, if any.
+pub(crate) fn sum_cast<T: Numeric>() -> Option<Cast> {
+    <T as sealed::Numeric>::SUM
 }
 
 macro_rules! numerics {

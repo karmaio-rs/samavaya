@@ -52,12 +52,12 @@ pub use transaction::Transaction;
 
 pub use crate::query::{
     Builder, Condition, Expr, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoOrder, IntoRows, IntoSelection,
-    IntoSelections, IntoSource, Number, Order, RawQuery, Selection, Source, Target, Values, all, any, coalesce, col,
-    exists, not_exists, now, raw, sub, table, union, union_all, val,
+    IntoSelections, IntoSource, Order, RawQuery, Selection, Source, Target, Values, all, any, coalesce, col, exists,
+    not_exists, now, raw, sub, table, union, union_all, val,
 };
 pub use crate::query::{
-    Column, ColumnOf, DateLike, Embed, JsonColumn, Numeric, Operand, OperandList, Record, Table, TextColumn, TimeLike,
-    Typed,
+    Column, ColumnOf, DateLike, Embed, JsonColumn, Numeric, Operand, OperandList, Record, SumOf, Table, TextColumn,
+    TimeLike, Typed,
 };
 pub use crate::query::{MySqlSearch, PostgresSearch, Search, search};
 #[doc(inline)]
