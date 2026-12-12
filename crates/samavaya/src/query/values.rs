@@ -122,8 +122,10 @@ impl<DB: Backend> IntoRows<DB> for Vec<Values<DB>> {
 /// Keys are column names, as identifiers or string literals (`"first-name": name`, or a JSON
 /// path such as `"options->theme": "dark"` in an update). Values are anything that converts into
 /// an expression, including other columns: `values! { votes: db::col("votes") + 1 }`.
+// Exported under a hidden name, and re-exported as `db::values!` and `samavaya::values!`.
+#[doc(hidden)]
 #[macro_export]
-macro_rules! values {
+macro_rules! __samavaya_values {
     () => {
         $crate::db::Values::new()
     };

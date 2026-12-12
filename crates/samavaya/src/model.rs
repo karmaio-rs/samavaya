@@ -245,7 +245,7 @@ use std::sync::Arc;
 use samavaya_db::Database;
 
 #[doc(inline)]
-pub use crate::joined;
+pub use crate::__samavaya_joined as joined;
 pub use events::{
     Created, Deleted, Event, EventKind, EventSink, ForceDeleted, Restored, Updated, set_event_sink, without_events,
 };

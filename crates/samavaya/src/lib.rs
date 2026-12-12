@@ -28,6 +28,9 @@ pub mod model;
 #[cfg_attr(docsrs, doc(cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))))]
 pub mod pagination;
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))))]
+pub mod prelude;
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
 mod query;
 #[cfg(all(
     feature = "schema",
@@ -75,3 +78,9 @@ pub use error::{Error, Result};
 pub use samavaya_db::FromRow;
 pub use samavaya_macros::FromRow;
 pub use samavaya_macros::{Table, query, raw};
+
+// `#[macro_export]` places these at the root; their documented homes are `db::values!` and
+// `model::joined!`.
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[doc(hidden)]
+pub use crate::{__samavaya_joined as joined, __samavaya_values as values};

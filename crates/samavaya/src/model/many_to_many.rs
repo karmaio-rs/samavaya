@@ -789,8 +789,10 @@ impl<P: Model, N: Model, J> fmt::Debug for ManyToMany<P, N, J> {
 /// Inserting a join row checks its required columns first: every column that isn't an `Option`,
 /// a timestamp or marked `#[samavaya(db_default)]` (and isn't a key the relation sets), returning
 /// [`Error::MissingColumns`](crate::Error::MissingColumns) before any query runs.
+// Exported under a hidden name, and re-exported as `model::joined!` and `samavaya::joined!`.
+#[doc(hidden)]
 #[macro_export]
-macro_rules! joined {
+macro_rules! __samavaya_joined {
     ($join:path { $($field:ident $(: $value:expr)?),* $(,)? }) => {
         $crate::model::JoinValues::<$join, _>::__new()
             $(.__set(<$join>::$field, $crate::__joined_value!($field $(: $value)?)))*

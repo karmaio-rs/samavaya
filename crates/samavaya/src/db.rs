@@ -50,6 +50,8 @@ pub use connection::Connection;
 pub use registry::{register, set_default, unregister};
 pub use transaction::Transaction;
 
+#[doc(inline)]
+pub use crate::__samavaya_values as values;
 pub use crate::query::{
     Builder, Condition, Expr, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoOrder, IntoRows, IntoSelection,
     IntoSelections, IntoSource, Order, RawQuery, Selection, Source, Target, Values, all, any, coalesce, col, exists,
@@ -60,8 +62,6 @@ pub use crate::query::{
     TimeLike, Typed,
 };
 pub use crate::query::{MySqlSearch, PostgresSearch, Search, search};
-#[doc(inline)]
-pub use crate::values;
 #[doc(inline)]
 pub use crate::{FromRow, query, raw};
 /// The JSON wrapper type, and the derive that makes a struct a JSON field.
