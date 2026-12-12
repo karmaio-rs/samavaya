@@ -147,19 +147,6 @@ const SOFT_DELETE_RESERVED: &[&str] = &[
     "force_delete_quietly",
 ];
 
-fn is_integer(ty: &Type) -> bool {
-    matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|s| {
-        matches!(
-            s.ident.to_string().as_str(),
-            "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "isize" | "usize"
-        )
-    }))
-}
-
-fn is_uuid(ty: &Type) -> bool {
-    matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == "Uuid"))
-}
-
 /// Removes `#[samavaya(..)]` attributes, which only the macro reads.
 fn strip(attrs: &mut Vec<syn::Attribute>) {
     attrs.retain(|attr| !attr.path().is_ident("samavaya"));
@@ -205,6 +192,8 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         ty: Type,
         column: String,
         required: bool,
+        /// The model's key, required only when its `ModelKey` source is `Input`.
+        key: bool,
         /// An embedded field's prefix.
         embed: Option<String>,
     }
@@ -267,6 +256,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
                 ty,
                 column: field_name.clone(),
                 required: !attrs.db_default,
+                key: false,
                 embed: Some(prefix.clone().unwrap_or(field_name)),
             });
             continue;
@@ -278,20 +268,17 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             return Err(syn::Error::new(field.span(), "a model has one key"));
         }
         let managed = field_name == "created_at" || field_name == "updated_at";
-        let generated = is_key && (is_integer(&ty) || is_uuid(&ty));
         if is_key {
             key = Some((ident.clone(), ty.clone(), column.clone()));
-            if is_uuid(&ty) {
-                generated_key = quote! {
-                    if !draft.contains(#column) {
-                        draft.insert(#column, #krate::model::__private::draft_value::<#db, _>(
-                            #krate::model::__private::new_uuid(),
-                        ));
+            // A key the application generates (`ModelKey::generate`) is filled in when a create
+            // leaves it out.
+            generated_key = quote! {
+                if !draft.contains(#column) {
+                    if let ::core::option::Option::Some(key) = <#ty as #krate::model::ModelKey>::generate() {
+                        draft.insert(#column, #krate::model::__private::draft_value::<#db, _>(key));
                     }
-                };
-            } else {
-                generated_key = quote!();
-            }
+                }
+            };
         }
         if field_name == "created_at" {
             created_at = Some((ty.clone(), column.clone()));
@@ -308,12 +295,13 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             }
             deleted_at = Some((ty.clone(), column.clone()));
         }
-        let required = option_inner(&ty).is_none() && !attrs.db_default && !generated && !managed;
+        let required = option_inner(&ty).is_none() && !attrs.db_default && !managed;
         columns.push(Column {
             ident,
             ty,
             column,
             required,
+            key: is_key,
             embed: None,
         });
     }
@@ -502,8 +490,13 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             Some(parent) => format!("can't create a `{name}` without `{field}` or `{parent}`"),
             None => format!("can't create a `{name}` without `{field}`"),
         };
+        // The key is required only when its type's `ModelKey` source is `Input`.
+        let key_required = c.key.then(|| {
+            let ty = &c.ty;
+            quote!(#krate::model::__private::key_required::<#ty>() &&)
+        });
         quote! {
-            if !#krate::model::__private::has(given, #field)
+            if #key_required !#krate::model::__private::has(given, #field)
                 #(&& !#krate::model::__private::has(given, #parents))*
             {
                 panic!(#message);

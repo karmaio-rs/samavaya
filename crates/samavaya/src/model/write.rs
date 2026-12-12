@@ -517,6 +517,8 @@ impl<M: Model> CreateBuilder<M> {
 
         let missing: Vec<&'static str> = M::__required()
             .iter()
+            // A key the database assigns may be left out; a generated one was filled in above.
+            .filter(|(_, column)| *column != M::KEY || super::__private::key_required::<M::Key>())
             .filter(|(_, column)| !draft.contains(column))
             .map(|(field, _)| *field)
             .collect();

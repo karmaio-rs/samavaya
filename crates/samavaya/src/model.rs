@@ -296,7 +296,7 @@ pub trait Model: Record + Clone + PartialEq + fmt::Debug + Sized + 'static {
     type Db: Backend;
 
     /// The key's type.
-    type Key: Clone + fmt::Debug + Eq + Hash + IntoExpr<Self::Db> + 'static;
+    type Key: ModelKey + IntoExpr<Self::Db>;
 
     /// The struct of the model's columns, for macros.
     #[doc(hidden)]
@@ -467,6 +467,74 @@ pub trait Hooks: Model {
     /// Before a soft-deleted model is restored.
     async fn restoring(&self) -> Result<()> {
         Ok(())
+    }
+}
+
+/// Where a create gets a new row's key when it doesn't set one: [`ModelKey::SOURCE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySource {
+    /// The database assigns the key, such as an auto-incrementing integer.
+    Database,
+    /// The application generates it with [`ModelKey::generate`], such as a version 7 UUID.
+    Generated,
+    /// The create must set the key.
+    Input,
+}
+
+/// A type that can be a model's key, and where a new row's key comes from.
+///
+/// The database assigns integer keys, a version 7 [`Uuid`](samavaya_db::types::Uuid) is
+/// generated when a create leaves it out, and a create must set a `String` key. A
+/// [`Newtype`](crate::db::Newtype) over one of these is a key of the same kind. `create!`
+/// requires the key at compile time only when its source is [`KeySource::Input`] (and the key
+/// has no `#[samavaya(db_default)]`).
+///
+/// Implement it for another key type, such as a ULID:
+///
+/// ```rust,ignore
+/// impl ModelKey for Ulid {
+///     const SOURCE: KeySource = KeySource::Generated;
+///
+///     fn generate() -> Option<Self> {
+///         Some(Ulid::new())
+///     }
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be a model key",
+    label = "expected an integer, `Uuid` or `String` key",
+    note = "a `Newtype` over one of these is a key too; implement `samavaya::model::ModelKey` for another key type"
+)]
+pub trait ModelKey: Clone + fmt::Debug + Eq + Hash + 'static {
+    /// Where a create gets the key when it doesn't set one.
+    const SOURCE: KeySource;
+
+    /// A new key, for [`KeySource::Generated`] keys; `None` for the others.
+    fn generate() -> Option<Self> {
+        None
+    }
+}
+
+macro_rules! database_keys {
+    ($($ty:ty),*) => {$(
+        impl ModelKey for $ty {
+            const SOURCE: KeySource = KeySource::Database;
+        }
+    )*};
+}
+
+database_keys!(i8, i16, i32, i64, u8, u16, u32, u64);
+
+impl ModelKey for String {
+    const SOURCE: KeySource = KeySource::Input;
+}
+
+#[cfg(feature = "uuid")]
+impl ModelKey for samavaya_db::types::Uuid {
+    const SOURCE: KeySource = KeySource::Generated;
+
+    fn generate() -> Option<Self> {
+        Some(uuid::Uuid::now_v7())
     }
 }
 
@@ -818,10 +886,9 @@ pub mod __private {
         }
     }
 
-    /// A version 7 UUID, for a `Uuid` key `create!` leaves out.
-    #[cfg(feature = "uuid")]
-    pub fn new_uuid() -> samavaya_db::types::Uuid {
-        uuid::Uuid::now_v7()
+    /// Whether `create!` must be given a key of type `K`.
+    pub const fn key_required<K: super::ModelKey>() -> bool {
+        matches!(K::SOURCE, super::KeySource::Input)
     }
 
     /// The value of a field as a draft value.
