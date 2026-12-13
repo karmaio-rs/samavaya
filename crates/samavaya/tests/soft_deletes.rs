@@ -5,11 +5,11 @@
 //! `SAMAVAYA_POSTGRES_URL` and `SAMAVAYA_MYSQL_URL` are set. The events soft deletes report are
 //! covered in `tests/model_events.rs`.
 
-#![cfg(all(feature = "postgres", feature = "mysql", feature = "_sqlite", feature = "chrono"))]
+#![cfg(all(feature = "postgres", feature = "mysql", feature = "_sqlite", feature = "jiff"))]
 
 use samavaya::db::{self, Builder, Condition};
 use samavaya::driver::any::{AnyKind, AnyPool};
-use samavaya::driver::types::chrono::{DateTime, Utc};
+use samavaya::driver::types::jiff::Timestamp;
 use samavaya::model::{BelongsTo, HasMany, HasOne, Hooks, create, model, update};
 use samavaya::{Dialect, Error, Result};
 
@@ -31,9 +31,9 @@ pub struct Article {
     pub author_id: i64,
     pub title: String,
     pub votes: i64,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub deleted_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub deleted_at: Option<Timestamp>,
 
     pub author: BelongsTo<Author>,
     pub comments: HasMany<Comment>,

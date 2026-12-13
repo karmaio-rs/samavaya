@@ -198,16 +198,16 @@ numerics! {
 }
 
 /// A date or timestamp column type, for [`year`](Typed::year), [`month`](Typed::month),
-/// [`day`](Typed::day) and [`date`](Typed::date): the date and date-time types of the `chrono`
-/// and `time` features.
+/// [`day`](Typed::day) and [`date`](Typed::date): jiff's `civil::Date`,
+/// `civil::DateTime` and `Timestamp`, with the `jiff` feature.
 #[diagnostic::on_unimplemented(message = "`{Self}` isn't a date or timestamp column type")]
 pub trait DateLike: Scalar + sealed::Temporal {
     /// The type of the date part.
     type Date;
 }
 
-/// A time or timestamp column type, for [`time`](Typed::time): the time and date-time types of
-/// the `chrono` and `time` features.
+/// A time or timestamp column type, for [`time`](Typed::time): jiff's `civil::Time`,
+/// `civil::DateTime` and `Timestamp`, with the `jiff` feature.
 #[diagnostic::on_unimplemented(message = "`{Self}` isn't a time or timestamp column type")]
 pub trait TimeLike: Scalar + sealed::Temporal {
     /// The type of the time part.
@@ -235,26 +235,14 @@ macro_rules! temporals {
     )*};
 }
 
-#[cfg(feature = "chrono")]
-use samavaya_db::types::chrono;
+#[cfg(feature = "jiff")]
+use samavaya_db::types::jiff::{Timestamp, civil};
 
-temporals! { "chrono":
-    chrono::NaiveDate => date chrono::NaiveDate;
-    chrono::NaiveTime => , time chrono::NaiveTime;
-    chrono::NaiveDateTime => date chrono::NaiveDate, time chrono::NaiveTime;
-    chrono::DateTime<chrono::Utc> => date chrono::NaiveDate, time chrono::NaiveTime;
-    chrono::DateTime<chrono::Local> => date chrono::NaiveDate, time chrono::NaiveTime;
-    chrono::DateTime<chrono::FixedOffset> => date chrono::NaiveDate, time chrono::NaiveTime;
-}
-
-#[cfg(feature = "time")]
-use samavaya_db::types::time;
-
-temporals! { "time":
-    time::Date => date time::Date;
-    time::Time => , time time::Time;
-    time::PrimitiveDateTime => date time::Date, time time::Time;
-    time::OffsetDateTime => date time::Date, time time::Time;
+temporals! { "jiff":
+    civil::Date => date civil::Date;
+    civil::Time => , time civil::Time;
+    civil::DateTime => date civil::Date, time civil::Time;
+    Timestamp => date civil::Date, time civil::Time;
 }
 
 impl<T, DB: Backend> Typed<T, DB> {

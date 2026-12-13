@@ -58,9 +58,9 @@ No features are enabled by default.
 | `sqlite-deserialize`, `sqlite-load-extension`, `sqlite-preupdate-hook`, `sqlite-regexp`, `sqlite-unlock-notify` | Optional SQLite features: serializing databases to memory, loading extensions, the preupdate hook, a `REGEXP` function, and waiting on shared-cache locks. The bundled SQLite supports all of them; a system SQLite may be built without some, as macOS's is without extension loading, the preupdate hook and unlock notification. |
 | `tls`      | TLS for the network drivers, with Rustls. No crypto provider is selected: install a process-wide default provider, or pass your own client configuration. |
 
-Type integrations, each mapping a crate's types to SQL types: `json` (`serde_json`), `chrono`, `time`, `uuid`, `rust_decimal`, `bigdecimal`, `ipnet`, `ipnetwork`, `mac_address` and `bit-vec`. Postgres supports all of them; MySQL supports `json`, `chrono`, `time`, `uuid`, `rust_decimal` and `bigdecimal`; SQLite supports `json`, `chrono`, `time` and `uuid`.
+Type integrations, each mapping a crate's types to SQL types: `json` (`serde_json`), `jiff`, `uuid`, `rust_decimal`, `bigdecimal`, `ipnet`, `ipnetwork`, `mac_address` and `bit-vec`. Postgres supports all of them; MySQL supports `json`, `jiff`, `uuid`, `rust_decimal` and `bigdecimal`; SQLite supports `json`, `jiff` and `uuid`.
 
-The `Any` backend exists whenever a driver is enabled. It supports the types all three drivers support, whichever are enabled, so enabling another driver never removes one: `bool`, `i8` to `i64`, `f32`, `f64`, strings, bytes, `Text<T>`, and with their features `Json<T>`, chrono's `NaiveDate`, `NaiveTime`, `NaiveDateTime`, `DateTime<Utc>` and `DateTime<Local>`, time's `Date`, `Time`, `PrimitiveDateTime` and `OffsetDateTime`, and `Uuid`. Use a driver's own types, such as decimals or Postgres arrays, with that driver directly.
+The `Any` backend exists whenever a driver is enabled. It supports the types all three drivers support, whichever are enabled, so enabling another driver never removes one: `bool`, `i8` to `i64`, `f32`, `f64`, strings, bytes, `Text<T>`, and with their features `Json<T>`, jiff's `civil::Date`, `civil::Time`, `civil::DateTime` and `Timestamp`, and `Uuid`. Use a driver's own types, such as decimals or Postgres arrays, with that driver directly.
 
 ## Logging
 

@@ -48,54 +48,25 @@
 //!
 //! Decoding a [`std::time::Duration`] returns an error if the `TIME` value is negative.
 //!
-//! ### [`chrono`](https://crates.io/crates/chrono)
+//! ### [`jiff`](https://crates.io/crates/jiff)
 //!
-//! Requires the `chrono` Cargo feature flag.
-//!
-//! | Rust type                             | MySQL/MariaDB type(s)                                |
-//! |---------------------------------------|------------------------------------------------------|
-//! | `chrono::DateTime<Utc>`               | TIMESTAMP                                            |
-//! | `chrono::DateTime<Local>`             | TIMESTAMP                                            |
-//! | `chrono::NaiveDateTime`               | DATETIME                                             |
-//! | `chrono::NaiveDate`                   | DATE                                                 |
-//! | `chrono::NaiveTime`                   | TIME (time-of-day only)                              |
-//! | `chrono::TimeDelta`                   | TIME (decodes full range; see note for encoding)     |
-//!
-//! ### NOTE: MySQL's `TIME` type is dual-purpose
-//! MySQL's `TIME` type can be used as either a time-of-day value, or an interval.
-//! However, `chrono::NaiveTime` is designed only to represent a time-of-day.
-//!
-//! Decoding a `TIME` value as `chrono::NaiveTime` will return an error if the value is out of range.
-//!
-//! The [`MySqlTime`] type supports the full range and it also implements `TryInto<chrono::NaiveTime>`.
-//!
-//! Decoding a `chrono::TimeDelta` also supports the full range.
-//!
-//! To encode a `chrono::TimeDelta`, convert it to [`MySqlTime`] first using `TryFrom`/`TryInto`.
-//!
-//! ### [`time`](https://crates.io/crates/time)
-//!
-//! Requires the `time` Cargo feature flag.
+//! Requires the `jiff` Cargo feature flag.
 //!
 //! | Rust type                             | MySQL/MariaDB type(s)                                |
 //! |---------------------------------------|------------------------------------------------------|
-//! | `time::PrimitiveDateTime`             | DATETIME                                             |
-//! | `time::OffsetDateTime`                | TIMESTAMP                                            |
-//! | `time::Date`                          | DATE                                                 |
-//! | `time::Time`                          | TIME (time-of-day only)                              |
-//! | `time::Duration`                      | TIME (decodes full range; see note for encoding)     |
+//! | `jiff::Timestamp`                     | TIMESTAMP                                            |
+//! | `jiff::civil::DateTime`               | DATETIME                                             |
+//! | `jiff::civil::Date`                   | DATE                                                 |
+//! | `jiff::civil::Time`                   | TIME (time-of-day only)                              |
+//! | `jiff::SignedDuration`                | TIME (full range)                                    |
 //!
 //! ### NOTE: MySQL's `TIME` type is dual-purpose
 //! MySQL's `TIME` type can be used as either a time-of-day value, or an interval.
-//! However, `time::Time` is designed only to represent a time-of-day.
+//! However, `jiff::civil::Time` is designed only to represent a time-of-day.
 //!
-//! Decoding a `TIME` value as `time::Time` will return an error if the value is out of range.
-//!
-//! The [`MySqlTime`] type supports the full range, and it also implements `TryInto<time::Time>`.
-//!
-//! Decoding a `time::Duration` also supports the full range.
-//!
-//! To encode a `time::Duration`, convert it to [`MySqlTime`] first using `TryFrom`/`TryInto`.
+//! Decoding a `TIME` value as `jiff::civil::Time` will return an error if the value is out of
+//! range. [`MySqlTime`] and `jiff::SignedDuration` support the full range, negative values
+//! included.
 //!
 //! ### [`bigdecimal`](https://crates.io/crates/bigdecimal)
 //! Requires the `bigdecimal` Cargo feature flag.
@@ -183,11 +154,8 @@ mod bigdecimal;
 #[cfg(feature = "rust_decimal")]
 mod rust_decimal;
 
-#[cfg(feature = "chrono")]
-mod chrono;
-
-#[cfg(feature = "time")]
-mod time;
+#[cfg(feature = "jiff")]
+mod jiff;
 
 #[cfg(feature = "uuid")]
 mod uuid;

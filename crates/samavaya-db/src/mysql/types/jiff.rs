@@ -1,10 +1,14 @@
-// Ported from SQLx: sqlx-mysql/src/types/time.rs
+//! `DATE`, `TIME`, `DATETIME` and `TIMESTAMP` as jiff's civil types, [`Timestamp`] and
+//! [`SignedDuration`].
+//!
+//! Adapted from SQLx's `time` integration (sqlx-mysql/src/types/time.rs).
+
+use bytes::Buf;
+use jiff::civil::{Date, DateTime, Time};
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::database::Database;
-use bytes::Buf;
-use time::macros::format_description;
-use time::{Date, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
-
 use crate::decode::Decode;
 use crate::encode::{Encode, IsNull};
 use crate::mysql::error::{BoxDynError, UnexpectedNullError};
@@ -13,7 +17,7 @@ use crate::mysql::type_info::MySqlTypeInfo;
 use crate::mysql::types::{MySqlTime, MySqlTimeSign, Type};
 use crate::mysql::{MySql, MySqlValueFormat, MySqlValueRef};
 
-impl Type<MySql> for OffsetDateTime {
+impl Type<MySql> for Timestamp {
     fn type_info() -> MySqlTypeInfo {
         MySqlTypeInfo::binary(ColumnType::Timestamp)
     }
@@ -23,20 +27,17 @@ impl Type<MySql> for OffsetDateTime {
     }
 }
 
-impl Encode<MySql> for OffsetDateTime {
+impl Encode<MySql> for Timestamp {
     fn encode_by_ref(&self, buf: &mut Vec<u8>) -> Result<IsNull, BoxDynError> {
-        let utc_dt = self.to_offset(UtcOffset::UTC);
-        let primitive_dt = PrimitiveDateTime::new(utc_dt.date(), utc_dt.time());
-
-        Encode::<MySql>::encode(primitive_dt, buf)
+        // Written as the date and time in UTC.
+        Encode::<MySql>::encode(Offset::UTC.to_datetime(*self), buf)
     }
 }
 
-impl<'r> Decode<'r, MySql> for OffsetDateTime {
+impl<'r> Decode<'r, MySql> for Timestamp {
     fn decode(value: MySqlValueRef<'r>) -> Result<Self, BoxDynError> {
-        let primitive: PrimitiveDateTime = Decode::<MySql>::decode(value)?;
-
-        Ok(primitive.assume_utc())
+        let datetime: DateTime = Decode::<MySql>::decode(value)?;
+        Ok(Offset::UTC.to_timestamp(datetime)?)
     }
 }
 
@@ -48,7 +49,7 @@ impl Type<MySql> for Time {
 
 impl Encode<MySql> for Time {
     fn encode_by_ref(&self, buf: &mut Vec<u8>) -> Result<IsNull, BoxDynError> {
-        let len = time_encoded_len(self);
+        let len = time_encoded_len(*self);
         buf.push(len);
 
         // sign byte: Time is never negative
@@ -58,30 +59,21 @@ impl Encode<MySql> for Time {
         // https://mariadb.com/kb/en/resultset-row/#teimstamp-binary-encoding
         buf.extend_from_slice(&[0_u8; 4]);
 
-        encode_time(self, len > 8, buf);
+        encode_time(*self, len > 8, buf);
 
         Ok(IsNull::No)
     }
 
     fn size_hint(&self) -> usize {
-        time_encoded_len(self) as usize + 1 // plus length byte
+        time_encoded_len(*self) as usize + 1 // plus length byte
     }
 }
 
 impl<'r> Decode<'r, MySql> for Time {
     fn decode(value: MySqlValueRef<'r>) -> Result<Self, BoxDynError> {
         match value.format() {
-            MySqlValueFormat::Binary => {
-                // Should never panic.
-                MySqlTime::decode(value)?.try_into()
-            }
-
-            // Retaining this parsing for now as it allows us to cross-check our impl.
-            MySqlValueFormat::Text => Time::parse(
-                value.as_str()?,
-                &format_description!("[hour]:[minute]:[second].[subsecond]"),
-            )
-            .map_err(Into::into),
+            MySqlValueFormat::Binary => MySqlTime::decode(value)?.try_into(),
+            MySqlValueFormat::Text => Ok(value.as_str()?.parse()?),
         }
     }
 }
@@ -91,50 +83,56 @@ impl TryFrom<MySqlTime> for Time {
 
     fn try_from(time: MySqlTime) -> Result<Self, Self::Error> {
         if !time.is_valid_time_of_day() {
-            return Err(format!("MySqlTime value out of range for `time::Time`: {time}").into());
+            return Err(format!("MySqlTime value out of range for `jiff::civil::Time`: {time}").into());
         }
 
-        #[allow(clippy::cast_possible_truncation)]
-        Ok(Time::from_hms_micro(
-            // `is_valid_time_of_day()` ensures this won't overflow
-            time.hours() as u8,
-            time.minutes(),
-            time.seconds(),
-            time.microseconds(),
+        // `is_valid_time_of_day()` ensures each field fits.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+        Ok(Time::new(
+            time.hours() as i8,
+            time.minutes() as i8,
+            time.seconds() as i8,
+            time.microseconds() as i32 * 1000,
         )?)
     }
 }
 
-impl From<MySqlTime> for time::Duration {
+impl From<MySqlTime> for SignedDuration {
     fn from(time: MySqlTime) -> Self {
-        // `subsec_nanos()` is guaranteed to be between 0 and 10^9
+        // `subsec_nanos()` is below 10^9, so it fits in an `i32`.
         #[allow(clippy::cast_possible_wrap)]
-        time::Duration::new(time.whole_seconds_signed(), time.subsec_nanos() as i32)
+        let magnitude = SignedDuration::new(i64::from(time.whole_seconds()), time.subsec_nanos() as i32);
+        if time.is_negative() { -magnitude } else { magnitude }
     }
 }
 
-impl TryFrom<time::Duration> for MySqlTime {
+impl TryFrom<SignedDuration> for MySqlTime {
     type Error = BoxDynError;
 
-    fn try_from(value: time::Duration) -> Result<Self, Self::Error> {
+    fn try_from(value: SignedDuration) -> Result<Self, Self::Error> {
         let sign = if value.is_negative() {
             MySqlTimeSign::Negative
         } else {
             MySqlTimeSign::Positive
         };
 
-        // Similar to `TryFrom<chrono::TimeDelta>`, use `std::time::Duration` as an intermediate.
-        Ok(MySqlTime::try_from(std::time::Duration::try_from(value.abs())?)?.with_sign(sign))
+        Ok(MySqlTime::try_from(value.unsigned_abs())?.with_sign(sign))
     }
 }
 
-impl Type<MySql> for time::Duration {
+impl Type<MySql> for SignedDuration {
     fn type_info() -> MySqlTypeInfo {
         MySqlTime::type_info()
     }
 }
 
-impl<'r> Decode<'r, MySql> for time::Duration {
+impl Encode<MySql> for SignedDuration {
+    fn encode_by_ref(&self, buf: &mut Vec<u8>) -> Result<IsNull, BoxDynError> {
+        MySqlTime::try_from(*self)?.encode_by_ref(buf)
+    }
+}
+
+impl<'r> Decode<'r, MySql> for SignedDuration {
     fn decode(value: <MySql as Database>::ValueRef<'r>) -> Result<Self, BoxDynError> {
         Ok(MySqlTime::decode(value)?.into())
     }
@@ -150,7 +148,7 @@ impl Encode<MySql> for Date {
     fn encode_by_ref(&self, buf: &mut Vec<u8>) -> Result<IsNull, BoxDynError> {
         buf.push(4);
 
-        encode_date(self, buf)?;
+        encode_date(*self, buf)?;
 
         Ok(IsNull::No)
     }
@@ -173,40 +171,37 @@ impl<'r> Decode<'r, MySql> for Date {
 
                 Ok(decode_date(&buf[1..])?.ok_or(UnexpectedNullError)?)
             }
-            MySqlValueFormat::Text => {
-                let s = value.as_str()?;
-                Date::parse(s, &format_description!("[year]-[month]-[day]")).map_err(Into::into)
-            }
+            MySqlValueFormat::Text => Ok(value.as_str()?.parse()?),
         }
     }
 }
 
-impl Type<MySql> for PrimitiveDateTime {
+impl Type<MySql> for DateTime {
     fn type_info() -> MySqlTypeInfo {
         MySqlTypeInfo::binary(ColumnType::Datetime)
     }
 }
 
-impl Encode<MySql> for PrimitiveDateTime {
+impl Encode<MySql> for DateTime {
     fn encode_by_ref(&self, buf: &mut Vec<u8>) -> Result<IsNull, BoxDynError> {
-        let len = primitive_dt_encoded_len(self);
+        let len = datetime_encoded_len(*self);
         buf.push(len);
 
-        encode_date(&self.date(), buf)?;
+        encode_date(self.date(), buf)?;
 
         if len > 4 {
-            encode_time(&self.time(), len > 7, buf);
+            encode_time(self.time(), len > 7, buf);
         }
 
         Ok(IsNull::No)
     }
 
     fn size_hint(&self) -> usize {
-        primitive_dt_encoded_len(self) as usize + 1 // plus length byte
+        datetime_encoded_len(*self) as usize + 1 // plus length byte
     }
 }
 
-impl<'r> Decode<'r, MySql> for PrimitiveDateTime {
+impl<'r> Decode<'r, MySql> for DateTime {
     fn decode(value: MySqlValueRef<'r>) -> Result<Self, BoxDynError> {
         match value.format() {
             MySqlValueFormat::Binary => {
@@ -220,41 +215,28 @@ impl<'r> Decode<'r, MySql> for PrimitiveDateTime {
 
                 let date = decode_date(buf)?.ok_or(UnexpectedNullError)?;
 
-                let dt = if len > 4 {
-                    date.with_time(decode_time(&buf[4..])?)
+                let time = if len > 4 {
+                    decode_time(&buf[4..])?
                 } else {
-                    date.midnight()
+                    Time::midnight()
                 };
 
-                Ok(dt)
+                Ok(date.to_datetime(time))
             }
 
-            MySqlValueFormat::Text => {
-                let s = value.as_str()?;
-
-                // If there are no nanoseconds parse without them
-                if s.contains('.') {
-                    PrimitiveDateTime::parse(
-                        s,
-                        &format_description!("[year]-[month]-[day] [hour]:[minute]:[second].[subsecond]"),
-                    )
-                    .map_err(Into::into)
-                } else {
-                    PrimitiveDateTime::parse(s, &format_description!("[year]-[month]-[day] [hour]:[minute]:[second]"))
-                        .map_err(Into::into)
-                }
-            }
+            MySqlValueFormat::Text => Ok(value.as_str()?.parse()?),
         }
     }
 }
 
-fn encode_date(date: &Date, buf: &mut Vec<u8>) -> Result<(), BoxDynError> {
+fn encode_date(date: Date, buf: &mut Vec<u8>) -> Result<(), BoxDynError> {
     // MySQL supports years from 1000 - 9999
     let year = u16::try_from(date.year()).map_err(|_| format!("Date out of range for Mysql: {date}"))?;
 
     buf.extend_from_slice(&year.to_le_bytes());
-    buf.push(date.month().into());
-    buf.push(date.day());
+    // Months and days are always positive.
+    #[allow(clippy::cast_sign_loss)]
+    buf.extend_from_slice(&[date.month() as u8, date.day() as u8]);
 
     Ok(())
 }
@@ -265,18 +247,19 @@ fn decode_date(buf: &[u8]) -> Result<Option<Date>, BoxDynError> {
         return Ok(None);
     }
 
-    Date::from_calendar_date({ buf }.get_u16_le() as i32, time::Month::try_from(buf[2])?, buf[3])
-        .map_err(Into::into)
-        .map(Some)
+    let year = i16::try_from({ buf }.get_u16_le())?;
+    let (month, day) = (i8::try_from(buf[2])?, i8::try_from(buf[3])?);
+    Ok(Some(Date::new(year, month, day)?))
 }
 
-fn encode_time(time: &Time, include_micros: bool, buf: &mut Vec<u8>) {
-    buf.push(time.hour());
-    buf.push(time.minute());
-    buf.push(time.second());
+fn encode_time(time: Time, include_micros: bool, buf: &mut Vec<u8>) {
+    // Each field is always positive.
+    #[allow(clippy::cast_sign_loss)]
+    buf.extend_from_slice(&[time.hour() as u8, time.minute() as u8, time.second() as u8]);
 
     if include_micros {
-        buf.extend(&(time.nanosecond() / 1000).to_le_bytes());
+        #[allow(clippy::cast_sign_loss)]
+        buf.extend(&(time.subsec_nanosecond() as u32 / 1000).to_le_bytes());
     }
 }
 
@@ -292,15 +275,26 @@ fn decode_time(mut buf: &[u8]) -> Result<Time, BoxDynError> {
         0
     };
 
-    let micros = u32::try_from(micros).map_err(|_| format!("MySQL returned microseconds out of range: {micros}"))?;
+    let nanos = u32::try_from(micros)
+        .ok()
+        .filter(|micros| *micros < 1_000_000)
+        .ok_or_else(|| format!("MySQL returned microseconds out of range: {micros}"))?
+        * 1000;
 
-    Time::from_hms_micro(hour, minute, seconds, micros).map_err(|e| format!("Time out of range for MySQL: {e}").into())
+    let field = |value: u8| i8::try_from(value).map_err(|_| format!("Time out of range for MySQL: {value}"));
+    #[allow(clippy::cast_possible_wrap)]
+    Ok(Time::new(field(hour)?, field(minute)?, field(seconds)?, nanos as i32)?)
 }
 
 #[inline(always)]
-fn primitive_dt_encoded_len(time: &PrimitiveDateTime) -> u8 {
+fn datetime_encoded_len(datetime: DateTime) -> u8 {
     // to save space the packet can be compressed:
-    match (time.hour(), time.minute(), time.second(), time.nanosecond()) {
+    match (
+        datetime.hour(),
+        datetime.minute(),
+        datetime.second(),
+        datetime.subsec_nanosecond(),
+    ) {
         // if hour, minutes, seconds and micro_seconds are all 0,
         // length is 4 and no other field is sent
         (0, 0, 0, 0) => 4,
@@ -315,12 +309,34 @@ fn primitive_dt_encoded_len(time: &PrimitiveDateTime) -> u8 {
 }
 
 #[inline(always)]
-fn time_encoded_len(time: &Time) -> u8 {
-    if time.nanosecond() == 0 {
+fn time_encoded_len(time: Time) -> u8 {
+    if time.subsec_nanosecond() == 0 {
         // if micro_seconds is 0, length is 8 and micro_seconds is not sent
         8
     } else {
         // otherwise length is 12
         12
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_negative_time_keeps_its_fraction() {
+        let time = MySqlTime::new(MySqlTimeSign::Negative, 0, 0, 5, 500_000).unwrap();
+        assert_eq!(SignedDuration::from(time), SignedDuration::from_millis(-5_500));
+
+        let back = MySqlTime::try_from(SignedDuration::from_millis(-5_500)).unwrap();
+        assert_eq!(back, time);
+    }
+
+    #[test]
+    fn test_date_round_trips_through_the_binary_form() {
+        let date = jiff::civil::date(2024, 2, 29);
+        let mut buf = Vec::new();
+        encode_date(date, &mut buf).unwrap();
+        assert_eq!(decode_date(&buf).unwrap(), Some(date));
     }
 }

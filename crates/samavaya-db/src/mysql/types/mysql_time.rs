@@ -253,11 +253,6 @@ impl MySqlTime {
         self.hours() * 3600 + self.minutes() as u32 * 60 + self.seconds() as u32
     }
 
-    #[cfg_attr(not(any(feature = "time", feature = "chrono")), allow(dead_code))]
-    pub(crate) fn whole_seconds_signed(&self) -> i64 {
-        self.whole_seconds() as i64 * self.sign.signum() as i64
-    }
-
     pub(crate) fn subsec_nanos(&self) -> u32 {
         self.microseconds() * 1000
     }
@@ -482,13 +477,6 @@ impl MySqlTimeSign {
             // We can't use `#[repr(u8)]` because this is opposite of the ordering we want from `Ord`
             Self::Negative => 1,
             Self::Positive => 0,
-        }
-    }
-
-    fn signum(&self) -> i32 {
-        match self {
-            Self::Negative => -1,
-            Self::Positive => 1,
         }
     }
 

@@ -10,7 +10,7 @@ Its API is expressive, typed Rust: typed columns, values and projections over on
 
 ```rust,ignore
 use samavaya::driver::any::AnyPool;
-use samavaya::driver::types::chrono::{DateTime, Utc};
+use samavaya::driver::types::jiff::Timestamp;
 use samavaya::prelude::*;
 
 #[model]
@@ -22,8 +22,8 @@ pub struct Post {
     pub user_id: i64,
     pub user: BelongsTo<User>,
     pub comments: HasMany<Comment>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 // Connections are named; the first one registered is the default.
@@ -79,7 +79,7 @@ No features are enabled by default. Enable at least one backend.
 | Feature | Enables |
 |---|---|
 | `postgres`, `mysql`, `sqlite` (or `sqlite-unbundled`) | The backends, and the driver options `samavaya-db` documents (`tls`, `mysql-rsa`, `mysql-compression`, the optional SQLite features). |
-| `json`, `chrono`, `time`, `uuid`, `rust_decimal`, `bigdecimal`, `ipnet`, `ipnetwork`, `mac_address`, `bit-vec` | Type integrations, forwarded to `samavaya-db`. |
+| `json`, `jiff`, `uuid`, `rust_decimal`, `bigdecimal`, `ipnet`, `ipnetwork`, `mac_address`, `bit-vec` | Type integrations, forwarded to `samavaya-db`. |
 | `schema` | The schema builder, `samavaya::schema`. |
 | `migrate` | The migration runner and `migrations!`, `samavaya::migrate`; turns on `schema`. |
 | `crypt` | Encrypted columns, `samavaya::crypt`. |

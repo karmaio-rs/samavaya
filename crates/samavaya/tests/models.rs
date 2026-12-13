@@ -8,14 +8,14 @@
     feature = "postgres",
     feature = "mysql",
     feature = "_sqlite",
-    feature = "chrono",
+    feature = "jiff",
     feature = "uuid"
 ))]
 
 use samavaya::db::{self, col};
 use samavaya::driver::any::{AnyKind, AnyPool};
 use samavaya::driver::types::Uuid;
-use samavaya::driver::types::chrono::{DateTime, Utc};
+use samavaya::driver::types::jiff::Timestamp;
 use samavaya::model::{Changes, Draft, Fill, Hooks, Keys, create, model, update};
 use samavaya::{Error, Result};
 
@@ -26,9 +26,9 @@ pub struct Post {
     pub body: Option<String>,
     #[samavaya(db_default)]
     pub views: i64,
-    pub published_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub published_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 /// A string key, a renamed column, and hooks.
@@ -277,7 +277,7 @@ async fn updates() -> Result<()> {
         tags: Vec::new(),
     };
     update!(post { ..edit }).await?;
-    post.update().set(Post::published_at, Utc::now()).await?;
+    post.update().set(Post::published_at, Timestamp::now()).await?;
     post.increment(Post::views, 10).await?;
     post.decrement(Post::views, 1).await?;
     let stored = post.fresh().await?.expect("stored");

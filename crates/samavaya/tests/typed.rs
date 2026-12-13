@@ -260,7 +260,7 @@ async fn scenario() -> Result<()> {
 
 // Typed expressions.
 
-#[cfg(feature = "chrono")]
+#[cfg(feature = "jiff")]
 #[derive(Debug, Clone, PartialEq, Table)]
 #[samavaya(table = "tt_events")]
 struct Event {
@@ -270,10 +270,10 @@ struct Event {
     score: f32,
     title: String,
     subtitle: Option<String>,
-    at: samavaya::driver::types::chrono::NaiveDateTime,
+    at: samavaya::driver::types::jiff::civil::DateTime,
 }
 
-#[cfg(feature = "chrono")]
+#[cfg(feature = "jiff")]
 #[test]
 fn typed_expressions_read_alike_on_every_backend() {
     for (kind, url) in targets("typed-expr") {
@@ -293,9 +293,9 @@ fn typed_expressions_read_alike_on_every_backend() {
     }
 }
 
-#[cfg(feature = "chrono")]
+#[cfg(feature = "jiff")]
 async fn expressions() -> Result<()> {
-    use samavaya::driver::types::chrono::{NaiveDate, NaiveTime};
+    use samavaya::driver::types::jiff::civil::{date, time};
 
     let conn = db::default_connection()?;
     let (score, at) = match conn.kind() {
@@ -311,12 +311,7 @@ async fn expressions() -> Result<()> {
     .execute(&conn)
     .await?;
 
-    let day = |d, h| {
-        NaiveDate::from_ymd_opt(2026, 3, d)
-            .unwrap()
-            .and_hms_opt(h, 30, 0)
-            .unwrap()
-    };
+    let day = |d, h| date(2026, 3, d).at(h, 30, 0, 0);
     let rows = [
         (1, 1, 7, 1.5, "Alpha", Some("one"), day(1, 9)),
         (2, 1, 2_000_000_000, 2.0, "Beta", None, day(2, 10)),
@@ -400,16 +395,7 @@ async fn expressions() -> Result<()> {
         ))
         .sole()
         .await?;
-    assert_eq!(
-        parts,
-        (
-            2026,
-            3,
-            15,
-            NaiveDate::from_ymd_opt(2026, 3, 15).unwrap(),
-            NaiveTime::from_hms_opt(23, 30, 0).unwrap()
-        )
-    );
+    assert_eq!(parts, (2026, 3, 15, date(2026, 3, 15), time(23, 30, 0, 0)));
     let early = Event::query()
         .filter(Event::at.day().lt(10))
         .order_by(Event::at.day().desc())

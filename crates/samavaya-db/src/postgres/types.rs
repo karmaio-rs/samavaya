@@ -54,30 +54,19 @@
 //!
 #![doc=include_str!("types/rust_decimal-range.md")]
 //!
-//! ### [`chrono`](https://crates.io/crates/chrono)
+//! ### [`jiff`](https://crates.io/crates/jiff)
 //!
-//! Requires the `chrono` Cargo feature flag.
-//!
-//! | Rust type                             | Postgres type(s)                                     |
-//! |---------------------------------------|------------------------------------------------------|
-//! | `chrono::DateTime<Utc>`               | TIMESTAMPTZ                                          |
-//! | `chrono::DateTime<Local>`             | TIMESTAMPTZ                                          |
-//! | `chrono::NaiveDateTime`               | TIMESTAMP                                            |
-//! | `chrono::NaiveDate`                   | DATE                                                 |
-//! | `chrono::NaiveTime`                   | TIME                                                 |
-//! | `PgTimeTz`                          | TIMETZ                                               |
-//!
-//! ### [`time`](https://crates.io/crates/time)
-//!
-//! Requires the `time` Cargo feature flag.
+//! Requires the `jiff` Cargo feature flag.
 //!
 //! | Rust type                             | Postgres type(s)                                     |
 //! |---------------------------------------|------------------------------------------------------|
-//! | `time::PrimitiveDateTime`             | TIMESTAMP                                            |
-//! | `time::OffsetDateTime`                | TIMESTAMPTZ                                          |
-//! | `time::Date`                          | DATE                                                 |
-//! | `time::Time`                          | TIME                                                 |
-//! | `PgTimeTz`                          | TIMETZ                                               |
+//! | `jiff::Timestamp`                     | TIMESTAMPTZ                                          |
+//! | `jiff::civil::DateTime`               | TIMESTAMP                                            |
+//! | `jiff::civil::Date`                   | DATE                                                 |
+//! | `jiff::civil::Time`                   | TIME                                                 |
+//! | `jiff::SignedDuration`                | INTERVAL (encode only)                               |
+//! | `jiff::Span`                          | INTERVAL                                             |
+//! | `PgTimeTz`                            | TIMETZ                                               |
 //!
 //! ### [`uuid`](https://crates.io/crates/uuid)
 //!
@@ -227,7 +216,7 @@ mod text;
 mod tuple;
 mod void;
 
-#[cfg(any(feature = "chrono", feature = "time"))]
+#[cfg(feature = "jiff")]
 mod time_tz;
 
 #[cfg(feature = "bigdecimal")]
@@ -243,11 +232,8 @@ mod numeric;
 #[cfg(feature = "rust_decimal")]
 mod rust_decimal;
 
-#[cfg(feature = "chrono")]
-mod chrono;
-
-#[cfg(feature = "time")]
-mod time;
+#[cfg(feature = "jiff")]
+mod jiff;
 
 #[cfg(feature = "uuid")]
 mod uuid;
@@ -288,7 +274,7 @@ pub use money::PgMoney;
 pub use oid::Oid;
 pub use range::PgRange;
 
-#[cfg(any(feature = "chrono", feature = "time"))]
+#[cfg(feature = "jiff")]
 pub use time_tz::PgTimeTz;
 
 pub use record::{PgRecordDecoder, PgRecordEncoder};

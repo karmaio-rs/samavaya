@@ -191,20 +191,13 @@ impl<'r, T: 'r + Deserialize<'r>> Decode<'r, Any> for Json<T> {
     any_decode_body!(Json<T>);
 }
 
-#[cfg(feature = "chrono")]
-mod chrono_types {
+#[cfg(feature = "jiff")]
+mod jiff_types {
     use super::*;
-    use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+    use jiff::Timestamp;
+    use jiff::civil::{Date, DateTime, Time};
 
-    impl_any!(NaiveDate, NaiveTime, NaiveDateTime, DateTime<Utc>, DateTime<Local>);
-}
-
-#[cfg(feature = "time")]
-mod time_types {
-    use super::*;
-    use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
-
-    impl_any!(Date, Time, PrimitiveDateTime, OffsetDateTime);
+    impl_any!(Date, Time, DateTime, Timestamp);
 }
 
 #[cfg(feature = "uuid")]

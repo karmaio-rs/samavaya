@@ -1,24 +1,17 @@
 // Ported from SQLx: sqlx-postgres/src/types/time_tz.rs
 
+use std::mem;
+
+use bytes::Buf;
+use jiff::civil::Time;
+use jiff::tz::Offset;
+
 use crate::decode::Decode;
 use crate::encode::{Encode, IsNull};
 use crate::postgres::error::BoxDynError;
 use crate::postgres::types::Type;
+use crate::postgres::types::jiff::{micros_since_midnight, time_from_micros};
 use crate::postgres::{PgArgumentBuffer, PgHasArrayType, PgTypeInfo, PgValueFormat, PgValueRef, Postgres};
-use bytes::Buf;
-use std::mem;
-
-#[cfg(feature = "time")]
-type DefaultTime = ::time::Time;
-
-#[cfg(all(not(feature = "time"), feature = "chrono"))]
-type DefaultTime = ::chrono::NaiveTime;
-
-#[cfg(feature = "time")]
-type DefaultOffset = ::time::UtcOffset;
-
-#[cfg(all(not(feature = "time"), feature = "chrono"))]
-type DefaultOffset = ::chrono::FixedOffset;
 
 /// Represents a moment of time, in a specified timezone.
 ///
@@ -29,162 +22,91 @@ type DefaultOffset = ::chrono::FixedOffset;
 ///
 /// [PostgreSQL recommends]: https://wiki.postgresql.org/wiki/Don't_Do_This#Don.27t_use_timetz
 #[derive(Debug, PartialEq, Clone, Copy)]
-pub struct PgTimeTz<Time = DefaultTime, Offset = DefaultOffset> {
+pub struct PgTimeTz {
     pub time: Time,
     pub offset: Offset,
 }
 
-impl<Time, Offset> PgHasArrayType for PgTimeTz<Time, Offset> {
+impl Type<Postgres> for PgTimeTz {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::TIMETZ
+    }
+}
+
+impl PgHasArrayType for PgTimeTz {
     fn array_type_info() -> PgTypeInfo {
         PgTypeInfo::TIMETZ_ARRAY
     }
 }
 
-#[cfg(feature = "chrono")]
-mod chrono {
-    use super::*;
-    use ::chrono::{DateTime, Duration, FixedOffset, NaiveTime};
+impl Encode<Postgres> for PgTimeTz {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        let _: IsNull = <i64 as Encode<Postgres>>::encode(micros_since_midnight(self.time), buf)?;
+        // Postgres stores the offset as seconds west of UTC.
+        let _: IsNull = <i32 as Encode<Postgres>>::encode(-self.offset.seconds(), buf)?;
 
-    impl Type<Postgres> for PgTimeTz<NaiveTime, FixedOffset> {
-        fn type_info() -> PgTypeInfo {
-            PgTypeInfo::TIMETZ
-        }
+        Ok(IsNull::No)
     }
 
-    impl Encode<Postgres> for PgTimeTz<NaiveTime, FixedOffset> {
-        fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
-            let _: IsNull = <NaiveTime as Encode<Postgres>>::encode(self.time, buf)?;
-            let _: IsNull = <i32 as Encode<Postgres>>::encode(self.offset.utc_minus_local(), buf)?;
-
-            Ok(IsNull::No)
-        }
-
-        fn size_hint(&self) -> usize {
-            mem::size_of::<i64>() + mem::size_of::<i32>()
-        }
-    }
-
-    impl<'r> Decode<'r, Postgres> for PgTimeTz<NaiveTime, FixedOffset> {
-        fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
-            match value.format() {
-                PgValueFormat::Binary => {
-                    let mut buf = value.as_bytes()?;
-
-                    // TIME is encoded as the microseconds since midnight
-                    let us = buf.try_get_i64()?;
-                    // default is midnight, there is a canary test for this
-                    // in `sqlx-postgres/src/types/chrono/time.rs`
-                    let (time, overflow) = NaiveTime::default().overflowing_add_signed(Duration::microseconds(us));
-
-                    // Postgres allows `24:00:00`, which would otherwise wrap around to midnight
-                    if overflow != 0 {
-                        return Err(format!(
-                            "Postgres TIMETZ out of range for NaiveTime: {us} microseconds from midnight"
-                        )
-                        .into());
-                    }
-
-                    // OFFSET is encoded as seconds from UTC
-                    let offset_seconds = buf.try_get_i32()?;
-
-                    let offset = FixedOffset::west_opt(offset_seconds).ok_or_else(|| {
-                        format!("server returned out-of-range offset for `TIMETZ`: {offset_seconds} seconds")
-                    })?;
-
-                    Ok(PgTimeTz { time, offset })
-                }
-
-                PgValueFormat::Text => try_parse_timetz(value.as_str()?),
-            }
-        }
-    }
-
-    fn try_parse_timetz(s: &str) -> Result<PgTimeTz<NaiveTime, FixedOffset>, BoxDynError> {
-        let mut tmp = String::with_capacity(11 + s.len());
-        tmp.push_str("2001-07-08 ");
-        tmp.push_str(s);
-
-        let mut err = None;
-
-        for fmt in &["%Y-%m-%d %H:%M:%S%.f%#z", "%Y-%m-%d %H:%M:%S%.f"] {
-            match DateTime::parse_from_str(&tmp, fmt) {
-                Ok(dt) => {
-                    let time = dt.time();
-                    let offset = *dt.offset();
-
-                    return Ok(PgTimeTz { time, offset });
-                }
-
-                Err(error) => {
-                    err = Some(error);
-                }
-            }
-        }
-
-        Err(err
-            .expect("BUG: loop should have set `err` to `Some()` before exiting")
-            .into())
+    fn size_hint(&self) -> usize {
+        mem::size_of::<i64>() + mem::size_of::<i32>()
     }
 }
 
-#[cfg(feature = "time")]
-mod time {
-    use super::*;
-    use ::time::{Duration, Time, UtcOffset};
+impl<'r> Decode<'r, Postgres> for PgTimeTz {
+    fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
+        match value.format() {
+            PgValueFormat::Binary => {
+                let mut buf = value.as_bytes()?;
 
-    impl Type<Postgres> for PgTimeTz<Time, UtcOffset> {
-        fn type_info() -> PgTypeInfo {
-            PgTypeInfo::TIMETZ
-        }
-    }
+                // TIME is encoded as the microseconds since midnight
+                let time = time_from_micros(buf.try_get_i64()?)?;
 
-    impl Encode<Postgres> for PgTimeTz<Time, UtcOffset> {
-        fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
-            let _: IsNull = <Time as Encode<Postgres>>::encode(self.time, buf)?;
-            let _: IsNull = <i32 as Encode<Postgres>>::encode(-self.offset.whole_seconds(), buf)?;
+                // OFFSET is encoded as seconds west of UTC
+                let offset = Offset::from_seconds(-buf.try_get_i32()?)?;
 
-            Ok(IsNull::No)
-        }
-
-        fn size_hint(&self) -> usize {
-            mem::size_of::<i64>() + mem::size_of::<i32>()
-        }
-    }
-
-    impl<'r> Decode<'r, Postgres> for PgTimeTz<Time, UtcOffset> {
-        fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
-            match value.format() {
-                PgValueFormat::Binary => {
-                    let mut buf = value.as_bytes()?;
-
-                    // TIME is encoded as the microseconds since midnight
-                    let us = buf.try_get_i64()?;
-                    let duration = Duration::microseconds(us);
-
-                    // Postgres allows `24:00:00`, which would otherwise wrap around to midnight
-                    if !(Duration::ZERO..Duration::DAY).contains(&duration) {
-                        return Err(
-                            format!("Postgres TIMETZ out of range for Time: {us} microseconds from midnight").into(),
-                        );
-                    }
-
-                    let time = Time::MIDNIGHT + duration;
-
-                    // OFFSET is encoded as seconds from UTC
-                    let seconds = buf.try_get_i32()?;
-
-                    Ok(PgTimeTz {
-                        time,
-                        offset: -UtcOffset::from_whole_seconds(seconds)?,
-                    })
-                }
-
-                PgValueFormat::Text => {
-                    // the `time` crate has a limited ability to parse and can't parse the
-                    // timezone format
-                    Err("reading a `TIMETZ` value in text format is not supported.".into())
-                }
+                Ok(PgTimeTz { time, offset })
             }
+
+            PgValueFormat::Text => parse_text(value.as_str()?),
         }
+    }
+}
+
+/// Parses `HH:MM:SS[.ffffff]±HH[:MM[:SS]]`, the text form of `TIMETZ`.
+fn parse_text(s: &str) -> Result<PgTimeTz, BoxDynError> {
+    let split = s
+        .rfind(['+', '-'])
+        .ok_or_else(|| format!("expected an offset in the TIMETZ value {s:?}"))?;
+    let (time, offset) = s.split_at(split);
+
+    let sign = if offset.starts_with('-') { -1 } else { 1 };
+    let mut seconds = 0;
+    for (part, scale) in offset[1..].split(':').zip([3600, 60, 1]) {
+        let value: i32 = part
+            .parse()
+            .map_err(|_| format!("invalid offset in the TIMETZ value {s:?}"))?;
+        seconds += value * scale;
+    }
+
+    Ok(PgTimeTz {
+        time: time.parse()?,
+        offset: Offset::from_seconds(sign * seconds)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_text_reads_the_offset_forms_postgres_writes() {
+        let tz = parse_text("13:45:01.5+05:30").unwrap();
+        assert_eq!(tz.time, jiff::civil::time(13, 45, 1, 500_000_000));
+        assert_eq!(tz.offset.seconds(), 5 * 3600 + 30 * 60);
+
+        assert_eq!(parse_text("00:00:00-08").unwrap().offset.seconds(), -8 * 3600);
+        assert_eq!(parse_text("00:00:00+00:00:15").unwrap().offset.seconds(), 15);
+        assert!(parse_text("00:00:00").is_err());
     }
 }

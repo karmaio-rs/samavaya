@@ -678,7 +678,7 @@ pub trait Prefixed<'r, R>: Sized {
 /// struct RoleUser {
 ///     user_id: i64,
 ///     role_id: i64,
-///     granted_at: Option<chrono::DateTime<chrono::Utc>>,
+///     granted_at: Option<jiff::Timestamp>,
 /// }
 ///
 /// let roles: Vec<i64> = RoleUser::query()

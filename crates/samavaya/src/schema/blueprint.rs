@@ -47,10 +47,10 @@ use crate::sql::ast::{Name, Table};
 /// | [`text`](Self::text) and its sizes | `String` | `TEXT` | `TINYTEXT` .. `LONGTEXT` | `TEXT` |
 /// | [`enumeration`](Self::enumeration) | `String` | `VARCHAR(255)` with a check | `ENUM(..)` | `VARCHAR(255)` with a check |
 /// | [`binary`](Self::binary) | `Vec<u8>` | `BYTEA` | `BLOB` | `BLOB` |
-/// | [`date`](Self::date) | `NaiveDate`, `Date` | `DATE` | `DATE` | `TEXT` |
-/// | [`time`](Self::time) | `NaiveTime`, `Time` | `TIME(6)` | `TIME(6)` | `TEXT` |
-/// | [`date_time`](Self::date_time) | `NaiveDateTime`, `PrimitiveDateTime` | `TIMESTAMP(6)` | `DATETIME(6)` | `TEXT` |
-/// | [`timestamp`](Self::timestamp) | `DateTime<Utc>`, `OffsetDateTime` | `TIMESTAMP(6) WITH TIME ZONE` | `DATETIME(6)` | `TEXT` |
+/// | [`date`](Self::date) | `civil::Date` | `DATE` | `DATE` | `TEXT` |
+/// | [`time`](Self::time) | `civil::Time` | `TIME(6)` | `TIME(6)` | `TEXT` |
+/// | [`date_time`](Self::date_time) | `civil::DateTime` | `TIMESTAMP(6)` | `DATETIME(6)` | `TEXT` |
+/// | [`timestamp`](Self::timestamp) | `Timestamp` | `TIMESTAMP(6) WITH TIME ZONE` | `DATETIME(6)` | `TEXT` |
 /// | [`json`](Self::json) | `serde_json::Value`, `Json<T>` | `JSONB` | `JSON` | `TEXT` |
 /// | [`uuid`](Self::uuid) | `Uuid` | `UUID` | `BINARY(16)` | `BLOB` |
 /// | [`ulid`](Self::ulid) | `String` | `CHAR(26)` | `CHAR(26)` | `CHAR(26)` |
@@ -270,7 +270,7 @@ impl Blueprint {
         time => ColumnType::Time;
         /// Adds a date and time column without a time zone, with microseconds.
         date_time => ColumnType::DateTime;
-        /// Adds a timestamp column, with microseconds, read as `DateTime<Utc>`: `TIMESTAMP WITH
+        /// Adds a timestamp column, with microseconds, read as jiff's `Timestamp`: `TIMESTAMP WITH
         /// TIME ZONE` on Postgres, and UTC by convention elsewhere.
         timestamp => ColumnType::Timestamp;
         /// Adds a JSON column (`JSONB` on Postgres).

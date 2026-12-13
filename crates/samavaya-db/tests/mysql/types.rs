@@ -101,33 +101,25 @@ fn uuids_round_trip() {
     });
 }
 
-#[cfg(feature = "chrono")]
+#[cfg(feature = "jiff")]
 #[test]
-fn chrono_values_round_trip() {
-    use samavaya_db::types::chrono::{DateTime, NaiveDate, Utc};
+fn jiff_values_round_trip() {
+    use samavaya_db::types::jiff::civil::{date, time};
+    use samavaya_db::types::jiff::{SignedDuration, Timestamp};
 
     with_conn(async |conn| {
-        let date = NaiveDate::from_ymd_opt(2024, 2, 29).expect("date");
-        round_trip(conn, "DATE", date).await;
-        round_trip(
-            conn,
-            "DATETIME(6)",
-            date.and_hms_micro_opt(13, 14, 15, 16).expect("time"),
-        )
-        .await;
+        let day = date(2024, 2, 29);
+        round_trip(conn, "DATE", day).await;
+        round_trip(conn, "TIME(6)", time(13, 14, 15, 16_000)).await;
+        round_trip(conn, "DATETIME(6)", day.at(13, 14, 15, 16_000)).await;
 
-        let stamp: DateTime<Utc> = select(conn, "TIMESTAMP('2024-02-29 13:14:15')").await;
-        assert_eq!(stamp.to_rfc3339(), "2024-02-29T13:14:15+00:00");
-    });
-}
+        let stamp: Timestamp = select(conn, "TIMESTAMP('2024-02-29 13:14:15')").await;
+        assert_eq!(stamp.to_string(), "2024-02-29T13:14:15Z");
 
-#[cfg(feature = "time")]
-#[test]
-fn time_values_decode() {
-    with_conn(async |conn| {
-        let date: samavaya_db::types::time::Date = select(conn, "DATE('2024-02-29')").await;
-        assert_eq!((date.year(), u8::from(date.month()), date.day()), (2024, 2, 29));
-        round_trip(conn, "DATE", date).await;
+        // `TIME` holds signed intervals too.
+        let interval: SignedDuration = select(conn, "CAST('-01:02:03.5' AS TIME(1))").await;
+        assert_eq!(interval, -SignedDuration::from_millis(3_723_500));
+        round_trip(conn, "TIME(6)", SignedDuration::from_secs(-90)).await;
     });
 }
 

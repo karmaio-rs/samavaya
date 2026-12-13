@@ -124,9 +124,9 @@ fn narrowed_queries_compile_for_their_backend() {
     );
 }
 
-#[cfg(feature = "chrono")]
+#[cfg(feature = "jiff")]
 mod typed_expressions {
-    use samavaya_db::types::chrono::{DateTime, Utc};
+    use samavaya_db::types::jiff::Timestamp;
 
     use super::check;
     use crate::db::{self, Builder, Column};
@@ -138,7 +138,7 @@ mod typed_expressions {
     const VOTES: Column<Post, i32> = Column::new("posts", "votes");
     const TITLE: Column<Post, String> = Column::new("posts", "title");
     const SUBTITLE: Column<Post, Option<String>> = Column::new("posts", "subtitle");
-    const CREATED_AT: Column<Post, DateTime<Utc>> = Column::new("posts", "created_at");
+    const CREATED_AT: Column<Post, Timestamp> = Column::new("posts", "created_at");
 
     /// A user's id, post count, vote sum, average and maximum.
     type Totals = (i64, i64, Option<i64>, Option<f64>, Option<i32>);

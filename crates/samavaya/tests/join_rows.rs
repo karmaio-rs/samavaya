@@ -3,11 +3,11 @@
 //! One scenario runs against SQLite, and against Postgres and MySQL (or MariaDB) when
 //! `SAMAVAYA_POSTGRES_URL` and `SAMAVAYA_MYSQL_URL` are set.
 
-#![cfg(all(feature = "postgres", feature = "mysql", feature = "_sqlite", feature = "chrono"))]
+#![cfg(all(feature = "postgres", feature = "mysql", feature = "_sqlite", feature = "jiff"))]
 
 use samavaya::db::{self, Table};
 use samavaya::driver::any::{AnyKind, AnyPool};
-use samavaya::driver::types::chrono::{DateTime, Utc};
+use samavaya::driver::types::jiff::{SignedDuration, Timestamp};
 use samavaya::model::{BelongsToMany, Load, Relation, create, joined, model};
 use samavaya::{Error, Result};
 
@@ -36,9 +36,9 @@ pub struct Membership {
     pub user_id: i64,
     pub role_id: i64,
     pub level: String,
-    pub expires_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub expires_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 fn run<F: Future>(future: F) -> F::Output {
@@ -102,7 +102,7 @@ async fn scenario() -> Result<()> {
     let viewer = create!(Role { name: "viewer" }).await?;
 
     // Typed values, and the timestamps set to one instant.
-    let before = Utc::now() - std::time::Duration::from_secs(1);
+    let before = Timestamp::now() - SignedDuration::from_secs(1);
     user.roles()
         .attach((&admin, joined!(Membership { level: "owner" })))
         .await?;
@@ -116,7 +116,7 @@ async fn scenario() -> Result<()> {
     assert_eq!(user.roles().count().await?, 1);
 
     let level = String::from("viewer");
-    let expires = Utc::now() + std::time::Duration::from_secs(7 * 86_400);
+    let expires = Timestamp::now() + SignedDuration::from_hours(7 * 24);
     user.roles()
         .attach([
             (
@@ -141,7 +141,7 @@ async fn scenario() -> Result<()> {
         rows.iter()
             .all(|row| row.created_at == row.updated_at && row.created_at > before)
     );
-    assert_eq!(rows[1].expires_at.map(|at| at.timestamp()), Some(expires.timestamp()));
+    assert_eq!(rows[1].expires_at.map(|at| at.as_second()), Some(expires.as_second()));
     assert_eq!(rows[2].expires_at, None);
     let granted = rows[0].created_at;
 

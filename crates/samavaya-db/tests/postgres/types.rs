@@ -116,28 +116,57 @@ fn uuids_round_trip() {
     });
 }
 
-#[cfg(feature = "chrono")]
+#[cfg(feature = "jiff")]
 #[test]
-fn chrono_values_round_trip() {
-    use samavaya_db::types::chrono::{DateTime, NaiveDate, Utc};
+fn jiff_values_round_trip() {
+    use samavaya_db::postgres::types::{PgInterval, PgTimeTz};
+    use samavaya_db::types::jiff::civil::{date, time};
+    use samavaya_db::types::jiff::tz::Offset;
+    use samavaya_db::types::jiff::{SignedDuration, Span, Timestamp};
 
     with_conn(async |conn| {
-        let date = NaiveDate::from_ymd_opt(2024, 2, 29).expect("date");
-        round_trip(conn, "date", date).await;
-        round_trip(conn, "timestamp", date.and_hms_micro_opt(13, 14, 15, 16).expect("time")).await;
+        let day = date(2024, 2, 29);
+        round_trip(conn, "date", day).await;
+        round_trip(conn, "time", time(13, 14, 15, 16_000)).await;
+        round_trip(conn, "timestamp", day.at(13, 14, 15, 16_000)).await;
 
-        let now: DateTime<Utc> = select(conn, "'2024-02-29 13:14:15+05:30'::timestamptz").await;
-        assert_eq!(now.to_rfc3339(), "2024-02-29T07:44:15+00:00");
-    });
-}
+        let stamp: Timestamp = select(conn, "'2024-02-29 13:14:15+05:30'::timestamptz").await;
+        assert_eq!(stamp.to_string(), "2024-02-29T07:44:15Z");
+        round_trip(conn, "timestamptz", stamp).await;
 
-#[cfg(feature = "time")]
-#[test]
-fn time_values_decode() {
-    with_conn(async |conn| {
-        let date: samavaya_db::types::time::Date = select(conn, "'2024-02-29'::date").await;
-        assert_eq!((date.year(), u8::from(date.month()), date.day()), (2024, 2, 29));
-        round_trip(conn, "date", date).await;
+        let tz = PgTimeTz {
+            time: time(13, 14, 15, 0),
+            offset: Offset::from_seconds(5 * 3600 + 1800).expect("offset"),
+        };
+        round_trip(conn, "timetz", tz).await;
+
+        let span: Span = select(conn, "'1 year 2 months 3 days 04:05:06.5'::interval").await;
+        assert_eq!(
+            PgInterval::try_from(span).expect("interval"),
+            PgInterval {
+                months: 14,
+                days: 3,
+                microseconds: 14_706_500_000,
+            }
+        );
+        let back: Span = query_scalar("SELECT $1::interval")
+            .bind(span)
+            .fetch_one(&mut *conn)
+            .await
+            .expect("query");
+        assert_eq!(PgInterval::try_from(back).ok(), PgInterval::try_from(span).ok());
+
+        let seconds: i64 = query_scalar("SELECT EXTRACT(EPOCH FROM $1::interval)::bigint")
+            .bind(SignedDuration::from_secs(90))
+            .fetch_one(&mut *conn)
+            .await
+            .expect("query");
+        assert_eq!(seconds, 90);
+
+        let infinity = query_scalar::<_, samavaya_db::types::jiff::civil::Date>("SELECT 'infinity'::date")
+            .fetch_one(&mut *conn)
+            .await;
+        assert!(infinity.is_err());
     });
 }
 

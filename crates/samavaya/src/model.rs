@@ -9,9 +9,9 @@
 //!     pub title: String,
 //!     #[samavaya(db_default)]
 //!     pub views: i64,
-//!     pub published_at: Option<DateTime<Utc>>,
-//!     pub created_at: DateTime<Utc>,
-//!     pub updated_at: DateTime<Utc>,
+//!     pub published_at: Option<Timestamp>,
+//!     pub created_at: Timestamp,
+//!     pub updated_at: Timestamp,
 //! }
 //!
 //! let mut post = create!(Post { title: "Hello" }).await?;
@@ -217,7 +217,7 @@
 //! pub struct Post {
 //!     pub id: i64,
 //!     pub title: String,
-//!     pub deleted_at: Option<DateTime<Utc>>,
+//!     pub deleted_at: Option<Timestamp>,
 //! }
 //!
 //! post.delete().await?;
@@ -572,55 +572,25 @@ impl<T: Timestamp> Timestamp for Option<T> {
     }
 }
 
-#[cfg(feature = "chrono")]
-mod chrono_timestamps {
-    use samavaya_db::types::chrono::{DateTime, Local, NaiveDateTime, Utc};
+#[cfg(feature = "jiff")]
+mod jiff_timestamps {
+    use samavaya_db::types::jiff::Timestamp as Instant;
+    use samavaya_db::types::jiff::civil::DateTime;
+    use samavaya_db::types::jiff::tz::Offset;
 
     use super::Timestamp;
 
-    fn micros(now: DateTime<Utc>) -> DateTime<Utc> {
-        DateTime::from_timestamp_micros(now.timestamp_micros()).unwrap_or(now)
-    }
-
-    impl Timestamp for DateTime<Utc> {
+    impl Timestamp for Instant {
         fn now() -> Self {
-            micros(Utc::now())
+            let now = Instant::now();
+            Instant::from_microsecond(now.as_microsecond()).unwrap_or(now)
         }
     }
 
-    impl Timestamp for DateTime<Local> {
+    /// The current date and time in UTC.
+    impl Timestamp for DateTime {
         fn now() -> Self {
-            micros(Utc::now()).with_timezone(&Local)
-        }
-    }
-
-    impl Timestamp for NaiveDateTime {
-        fn now() -> Self {
-            micros(Utc::now()).naive_utc()
-        }
-    }
-}
-
-#[cfg(feature = "time")]
-mod time_timestamps {
-    use samavaya_db::types::time::{OffsetDateTime, PrimitiveDateTime};
-
-    use super::Timestamp;
-
-    fn micros(now: OffsetDateTime) -> OffsetDateTime {
-        now.replace_nanosecond(now.nanosecond() / 1000 * 1000).unwrap_or(now)
-    }
-
-    impl Timestamp for OffsetDateTime {
-        fn now() -> Self {
-            micros(OffsetDateTime::now_utc())
-        }
-    }
-
-    impl Timestamp for PrimitiveDateTime {
-        fn now() -> Self {
-            let now = micros(OffsetDateTime::now_utc());
-            PrimitiveDateTime::new(now.date(), now.time())
+            Offset::UTC.to_datetime(<Instant as Timestamp>::now())
         }
     }
 }

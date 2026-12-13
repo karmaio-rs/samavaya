@@ -108,37 +108,26 @@ fn uuids_round_trip() {
     });
 }
 
-#[cfg(feature = "chrono")]
+#[cfg(feature = "jiff")]
 #[test]
-fn chrono_values_round_trip() {
-    use samavaya_db::types::chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+fn jiff_values_round_trip() {
+    use samavaya_db::types::jiff::Timestamp;
+    use samavaya_db::types::jiff::civil::{DateTime, date, time};
 
     with_conn(async |conn| {
-        let date = NaiveDate::from_ymd_opt(2024, 2, 29).expect("date");
-        round_trip(conn, date).await;
-        round_trip(conn, date.and_hms_micro_opt(13, 14, 15, 16).expect("time")).await;
-        round_trip(conn, NaiveTime::from_hms_opt(23, 59, 1).expect("time")).await;
+        let day = date(2024, 2, 29);
+        round_trip(conn, day).await;
+        round_trip(conn, time(23, 59, 1, 0)).await;
+        round_trip(conn, day.at(13, 14, 15, 16_000)).await;
 
-        let stamp: DateTime<Utc> = select(conn, "'2024-02-29 13:14:15'").await;
-        assert_eq!(stamp.to_rfc3339(), "2024-02-29T13:14:15+00:00");
+        let stamp: Timestamp = select(conn, "'2024-02-29 13:14:15'").await;
+        assert_eq!(stamp.to_string(), "2024-02-29T13:14:15Z");
         round_trip(conn, stamp).await;
-    });
-}
 
-#[cfg(feature = "time")]
-#[test]
-fn time_values_round_trip() {
-    use samavaya_db::types::time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
+        let shifted: Timestamp = select(conn, "'2024-02-29T13:14:15+02:00'").await;
+        assert_eq!(shifted.to_string(), "2024-02-29T11:14:15Z");
 
-    with_conn(async |conn| {
-        let date = Date::from_ordinal_date(2024, 60).expect("date");
-        round_trip(conn, date).await;
-        let time = Time::from_hms_micro(13, 14, 15, 16).expect("time");
-        round_trip(conn, time).await;
-        round_trip(conn, PrimitiveDateTime::new(date, time)).await;
-        round_trip(conn, PrimitiveDateTime::new(date, time).assume_utc()).await;
-
-        let stamp: OffsetDateTime = select(conn, "'2024-02-29T13:14:15+02:00'").await;
-        assert_eq!(stamp.offset().whole_hours(), 2);
+        let from_unix: DateTime = select(conn, "unixepoch('2024-02-29 13:14:15')").await;
+        assert_eq!(from_unix, day.at(13, 14, 15, 0));
     });
 }

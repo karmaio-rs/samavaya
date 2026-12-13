@@ -915,26 +915,14 @@ scalars!(
     f64,
     bool,
     String,
-    #[cfg(feature = "chrono")]
-    samavaya_db::types::chrono::NaiveDate,
-    #[cfg(feature = "chrono")]
-    samavaya_db::types::chrono::NaiveTime,
-    #[cfg(feature = "chrono")]
-    samavaya_db::types::chrono::NaiveDateTime,
-    #[cfg(feature = "chrono")]
-    samavaya_db::types::chrono::DateTime<samavaya_db::types::chrono::Utc>,
-    #[cfg(feature = "chrono")]
-    samavaya_db::types::chrono::DateTime<samavaya_db::types::chrono::Local>,
-    #[cfg(feature = "chrono")]
-    samavaya_db::types::chrono::DateTime<samavaya_db::types::chrono::FixedOffset>,
-    #[cfg(feature = "time")]
-    samavaya_db::types::time::Date,
-    #[cfg(feature = "time")]
-    samavaya_db::types::time::Time,
-    #[cfg(feature = "time")]
-    samavaya_db::types::time::PrimitiveDateTime,
-    #[cfg(feature = "time")]
-    samavaya_db::types::time::OffsetDateTime,
+    #[cfg(feature = "jiff")]
+    samavaya_db::types::jiff::civil::Date,
+    #[cfg(feature = "jiff")]
+    samavaya_db::types::jiff::civil::Time,
+    #[cfg(feature = "jiff")]
+    samavaya_db::types::jiff::civil::DateTime,
+    #[cfg(feature = "jiff")]
+    samavaya_db::types::jiff::Timestamp,
     #[cfg(feature = "rust_decimal")]
     samavaya_db::types::Decimal,
     #[cfg(feature = "bigdecimal")]

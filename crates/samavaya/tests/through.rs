@@ -5,11 +5,11 @@
 //! One scenario runs against SQLite, and against Postgres and MySQL (or MariaDB) when
 //! `SAMAVAYA_POSTGRES_URL` and `SAMAVAYA_MYSQL_URL` are set.
 
-#![cfg(all(feature = "postgres", feature = "mysql", feature = "_sqlite", feature = "chrono"))]
+#![cfg(all(feature = "postgres", feature = "mysql", feature = "_sqlite", feature = "jiff"))]
 
 use samavaya::db;
 use samavaya::driver::any::{AnyKind, AnyPool};
-use samavaya::driver::types::chrono::{DateTime, Utc};
+use samavaya::driver::types::jiff::Timestamp;
 use samavaya::model::{HasMany, HasManyThrough, HasOneThrough, Load, Relation, create, model};
 use samavaya::{Error, Result};
 
@@ -46,7 +46,7 @@ pub struct Environment {
     pub id: i64,
     pub project_id: i64,
     pub name: String,
-    pub deleted_at: Option<DateTime<Utc>>,
+    pub deleted_at: Option<Timestamp>,
 
     pub deployments: HasMany<Deployment>,
 }

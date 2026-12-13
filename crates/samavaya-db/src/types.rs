@@ -30,28 +30,15 @@ mod untyped;
 #[doc(no_inline)]
 pub use uuid::{self, Uuid};
 
-#[cfg(feature = "chrono")]
-#[cfg_attr(docsrs, doc(cfg(feature = "chrono")))]
-pub mod chrono {
-    //! Re-exports of the `chrono` types samavaya supports.
-
-    #[doc(no_inline)]
-    pub use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
-}
+#[cfg(feature = "jiff")]
+#[cfg_attr(docsrs, doc(cfg(feature = "jiff")))]
+#[doc(no_inline)]
+pub use jiff;
 
 #[cfg(feature = "bit-vec")]
 #[cfg_attr(docsrs, doc(cfg(feature = "bit-vec")))]
 #[doc(no_inline)]
 pub use bit_vec::BitVec;
-
-#[cfg(feature = "time")]
-#[cfg_attr(docsrs, doc(cfg(feature = "time")))]
-pub mod time {
-    //! Re-exports of the `time` types samavaya supports.
-
-    #[doc(no_inline)]
-    pub use time::{Date, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
-}
 
 #[cfg(feature = "bigdecimal")]
 #[cfg_attr(docsrs, doc(cfg(feature = "bigdecimal")))]

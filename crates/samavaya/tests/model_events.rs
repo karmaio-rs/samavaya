@@ -1,12 +1,12 @@
 //! Model events and the event sink. One test, since the sink is process-wide.
 
-#![cfg(all(feature = "_sqlite", feature = "chrono"))]
+#![cfg(all(feature = "_sqlite", feature = "jiff"))]
 
 use std::sync::Mutex;
 
 use samavaya::db;
 use samavaya::driver::any::AnyPool;
-use samavaya::driver::types::chrono::{DateTime, Utc};
+use samavaya::driver::types::jiff::Timestamp;
 use samavaya::model::{
     Created, Deleted, Event, EventSink, ForceDeleted, Restored, Updated, create, model, set_event_sink, update,
     without_events,
@@ -25,7 +25,7 @@ pub struct Note {
 pub struct Draft {
     pub id: i64,
     pub body: String,
-    pub deleted_at: Option<DateTime<Utc>>,
+    pub deleted_at: Option<Timestamp>,
 }
 
 /// What the sink saw: `dispatched` and `committed` calls, described.

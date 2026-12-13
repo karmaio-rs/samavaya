@@ -97,13 +97,13 @@ pub struct User {
 
 /// Newtypes: an integer key the database assigns, a generated `Uuid` key, and newtypes over
 /// text, a number and a date.
-#[cfg(all(feature = "uuid", feature = "chrono"))]
+#[cfg(all(feature = "uuid", feature = "jiff"))]
 mod newtypes {
     use std::ops::Add;
 
     use samavaya::db;
     use samavaya::driver::types::Uuid;
-    use samavaya::driver::types::chrono::NaiveDate;
+    use samavaya::driver::types::jiff::civil::Date;
     use samavaya::model::{BelongsTo, HasMany, model};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)]
@@ -130,7 +130,7 @@ mod newtypes {
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, db::Newtype)]
-    pub struct Day(pub NaiveDate);
+    pub struct Day(pub Date);
 
     #[model(table = "col_authors")]
     pub struct Author {
@@ -203,13 +203,13 @@ fn enums_are_named_as_serde_names_them() {
     assert_eq!(Priority::NAMES, ["Low", "High"]);
 }
 
-#[cfg(all(feature = "uuid", feature = "chrono"))]
+#[cfg(all(feature = "uuid", feature = "jiff"))]
 #[test]
 fn newtype_keys_bind_as_postgres_arrays() {
     use newtypes::{AuthorId, BookId, Day, Handle};
     use samavaya::db::IntoExpr;
     use samavaya::driver::postgres::{PgHasArrayType, Postgres};
-    use samavaya::driver::types::chrono::NaiveDate;
+    use samavaya::driver::types::jiff::civil::date;
 
     fn has_array_type<T: PgHasArrayType>() {}
     has_array_type::<AuthorId>();
@@ -220,7 +220,7 @@ fn newtype_keys_bind_as_postgres_arrays() {
     assert!(<AuthorId as IntoExpr<Postgres>>::__key_array(&[AuthorId(1), AuthorId(2)]).is_some());
     assert!(<BookId as IntoExpr<Postgres>>::__key_array(&[]).is_some());
     // Other types keep `IN` lists.
-    let day = Day(NaiveDate::from_ymd_opt(2026, 3, 1).unwrap());
+    let day = Day(date(2026, 3, 1));
     assert!(<Day as IntoExpr<Postgres>>::__key_array(&[day]).is_none());
 }
 
@@ -285,7 +285,7 @@ fn field_types_read_write_and_filter() {
                 enums().await?;
                 json().await?;
                 embedded().await?;
-                #[cfg(all(feature = "uuid", feature = "chrono"))]
+                #[cfg(all(feature = "uuid", feature = "jiff"))]
                 newtype_columns().await?;
                 #[cfg(all(feature = "crypt", feature = "hash"))]
                 secrets().await?;
@@ -529,16 +529,16 @@ async fn embedded() -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(feature = "uuid", feature = "chrono"))]
+#[cfg(all(feature = "uuid", feature = "jiff"))]
 async fn newtype_columns() -> Result<()> {
     use newtypes::{Author, AuthorId, Book, Day, Handle, Points};
-    use samavaya::driver::types::chrono::NaiveDate;
+    use samavaya::driver::types::jiff::civil::date;
     use samavaya::model::Load;
 
     let handle = |value: &str| Handle {
         value: value.to_owned(),
     };
-    let day = |d| Day(NaiveDate::from_ymd_opt(2026, 3, d).unwrap());
+    let day = |d| Day(date(2026, 3, d));
 
     // The database assigns an integer newtype key, so `create!` may leave it out.
     let mut ada = create!(Author {

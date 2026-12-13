@@ -292,7 +292,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             if option_inner(&ty).is_none() {
                 return Err(syn::Error::new(
                     ty.span(),
-                    "`deleted_at` must be an `Option` of a timestamp type, such as `Option<DateTime<Utc>>`",
+                    "`deleted_at` must be an `Option` of a timestamp type, such as `Option<Timestamp>`",
                 ));
             }
             deleted_at = Some((ty.clone(), column.clone()));

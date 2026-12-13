@@ -10,14 +10,16 @@
     feature = "mysql",
     feature = "_sqlite",
     feature = "json",
-    feature = "chrono",
+    feature = "jiff",
     feature = "uuid"
 ))]
 
 use samavaya::db::{self, col};
 use samavaya::driver::any::{AnyKind, AnyPool};
 use samavaya::driver::types::Uuid;
-use samavaya::driver::types::chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use samavaya::driver::types::jiff::Timestamp;
+use samavaya::driver::types::jiff::civil::{Date, DateTime, Time, date, time};
+use samavaya::driver::types::jiff::tz::Offset;
 use samavaya::schema::{self, Algorithm, AlterLock, ForeignAction};
 use samavaya::{Error, Result, values};
 
@@ -192,10 +194,10 @@ fn column_types_decode_the_same_everywhere() {
         })
         .await?;
 
-        let date = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
-        let time = NaiveTime::from_hms_micro_opt(12, 30, 15, 250_000).unwrap();
-        let local = NaiveDateTime::new(date, time);
-        let at: DateTime<Utc> = local.and_utc();
+        let date = date(2026, 12, 10);
+        let time = time(12, 30, 15, 250_000_000);
+        let local = date.to_datetime(time);
+        let at: Timestamp = Offset::UTC.to_timestamp(local).unwrap();
         let uuid = Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
         let json = serde_json::json!({ "a": [1, 2] });
         db::table(table)
@@ -235,15 +237,7 @@ fn column_types_decode_the_same_everywhere() {
             )
         );
 
-        let times: (
-            NaiveDate,
-            NaiveTime,
-            NaiveDateTime,
-            DateTime<Utc>,
-            serde_json::Value,
-            Uuid,
-            DateTime<Utc>,
-        ) = db::table(table)
+        let times: (Date, Time, DateTime, Timestamp, serde_json::Value, Uuid, Timestamp) = db::table(table)
             .select(["date", "time", "local", "at", "json", "uuid", "defaulted"])
             .first()
             .await?
@@ -251,7 +245,7 @@ fn column_types_decode_the_same_everywhere() {
         assert_eq!((times.0, times.1, times.2, times.3), (date, time, local, at));
         assert_eq!((&times.4, times.5), (&json, uuid));
         assert!(
-            (Utc::now() - times.6).num_minutes().abs() < 60,
+            Timestamp::now().duration_since(times.6).as_secs().abs() < 3600,
             "defaulted to now: {}",
             times.6
         );

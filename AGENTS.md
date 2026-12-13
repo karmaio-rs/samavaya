@@ -34,7 +34,7 @@ All crates are released together at the same version. `samavaya` depends on `sam
 This is a multi-package cargo workspace. The standard cargo commands work.
 
 - Format: `cargo fmt --all`
-- Lint every backend combination, with the type integrations and the optional SQLite features grouped: `cargo hack --feature-powerset --exclude-features _backend,_net,_sqlite,sqlite-unbundled --group-features json,chrono,time,uuid,rust_decimal,bigdecimal,ipnet,ipnetwork,mac_address,bit-vec --group-features sqlite-deserialize,sqlite-load-extension,sqlite-preupdate-hook,sqlite-regexp,sqlite-unlock-notify clippy --all-targets -- -D warnings`
+- Lint every backend combination, with the type integrations and the optional SQLite features grouped: `cargo hack --feature-powerset --exclude-features _backend,_net,_sqlite,sqlite-unbundled --group-features json,jiff,uuid,rust_decimal,bigdecimal,ipnet,ipnetwork,mac_address,bit-vec --group-features sqlite-deserialize,sqlite-load-extension,sqlite-preupdate-hook,sqlite-regexp,sqlite-unlock-notify clippy --all-targets -- -D warnings`
 - Lint each type integration with each backend: `cargo hack --each-feature --features postgres clippy --all-targets -- -D warnings`, and likewise with `mysql` and `sqlite`
 - Test: `cargo test --workspace --all-features`
 

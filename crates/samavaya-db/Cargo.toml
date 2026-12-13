@@ -80,13 +80,12 @@ tls = ["karmaio/tls", "dep:webpki-roots"]
 # Type integrations.
 bigdecimal = ["dep:bigdecimal"]
 bit-vec = ["dep:bit-vec"]
-chrono = ["dep:chrono"]
 ipnet = ["dep:ipnet"]
 ipnetwork = ["dep:ipnetwork"]
+jiff = ["dep:jiff"]
 json = ["dep:serde", "dep:serde_json"]
 mac_address = ["dep:mac_address"]
 rust_decimal = ["dep:rust_decimal", "rust_decimal/maths"]
-time = ["dep:time"]
 uuid = ["dep:uuid"]
 
 [dependencies]
@@ -121,14 +120,13 @@ whoami = { workspace = true, optional = true }
 # Type integrations
 bigdecimal = { workspace = true, optional = true }
 bit-vec = { workspace = true, optional = true }
-chrono = { workspace = true, optional = true }
 ipnet = { workspace = true, optional = true }
 ipnetwork = { workspace = true, optional = true }
 mac_address = { workspace = true, optional = true }
 rust_decimal = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-time = { workspace = true, optional = true }
+jiff = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]

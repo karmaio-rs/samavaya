@@ -3,11 +3,13 @@
 //! One scenario runs against SQLite, and against Postgres and MySQL (or MariaDB) when
 //! `SAMAVAYA_POSTGRES_URL` and `SAMAVAYA_MYSQL_URL` are set.
 
-#![cfg(all(feature = "postgres", feature = "mysql", feature = "_sqlite", feature = "chrono"))]
+#![cfg(all(feature = "postgres", feature = "mysql", feature = "_sqlite", feature = "jiff"))]
 
 use samavaya::db::{self, col};
 use samavaya::driver::any::{AnyKind, AnyPool};
-use samavaya::driver::types::chrono::{DateTime, TimeZone, Utc};
+use samavaya::driver::types::jiff::Timestamp;
+use samavaya::driver::types::jiff::civil::date;
+use samavaya::driver::types::jiff::tz::Offset;
 use samavaya::model::{BelongsTo, create, model};
 use samavaya::pagination::{Cursor, CursorPaginator};
 use samavaya::{Error, FromRow, Result};
@@ -24,7 +26,7 @@ pub struct Post {
     pub user_id: i64,
     pub title: String,
     pub votes: i64,
-    pub posted_at: DateTime<Utc>,
+    pub posted_at: Timestamp,
 
     pub user: BelongsTo<User>,
 }
@@ -103,10 +105,13 @@ fn pages_by_number_and_by_cursor() {
 async fn seed() -> Result<()> {
     let alice = create!(User { name: "Alice" }).await?;
     let bob = create!(User { name: "Bob" }).await?;
-    let start = Utc.with_ymd_and_hms(2026, 12, 10, 9, 0, 0).unwrap().timestamp_micros();
+    let start = Offset::UTC
+        .to_timestamp(date(2026, 12, 10).at(9, 0, 0, 0))
+        .unwrap()
+        .as_microsecond();
     for i in 0..23_i64 {
         let author = if i % 3 == 0 { &bob } else { &alice };
-        let posted_at: DateTime<Utc> = Utc.timestamp_micros(start + (i / 2) * 1_500_123).unwrap();
+        let posted_at = Timestamp::from_microsecond(start + (i / 2) * 1_500_123).unwrap();
         create!(Post {
             title: format!("post {:02}", (i * 7) % 23),
             votes: i % 5,

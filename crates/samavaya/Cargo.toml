@@ -45,13 +45,12 @@ migrate = ["schema", "karmaio/process"]
 # Type integrations, forwarded to `samavaya-db`.
 bigdecimal = ["samavaya-db/bigdecimal"]
 bit-vec = ["samavaya-db/bit-vec"]
-chrono = ["samavaya-db/chrono"]
 ipnet = ["samavaya-db/ipnet"]
 ipnetwork = ["samavaya-db/ipnetwork"]
+jiff = ["samavaya-db/jiff"]
 json = ["samavaya-db/json"]
 mac_address = ["samavaya-db/mac_address"]
 rust_decimal = ["samavaya-db/rust_decimal"]
-time = ["samavaya-db/time"]
 uuid = ["samavaya-db/uuid", "dep:uuid"]
 
 # Encrypted columns, `samavaya::crypt` (decision 0016).
