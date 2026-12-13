@@ -621,23 +621,24 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
                 /// Clears `deleted_at`, here and in the database, running the `restoring` hook and
                 /// reporting `Restored`.
                 #vis async fn restore(&mut self) -> #krate::Result<()> {
-                    #krate::model::__private::restore(self, false).await
+                    #krate::model::__private::restore(self).await
                 }
 
-                /// Restores this model without reporting `Restored`.
+                /// Restores this model without reporting events, as `model::without_events` does.
                 #vis async fn restore_quietly(&mut self) -> #krate::Result<()> {
-                    #krate::model::__private::restore(self, true).await
+                    #krate::model::without_events(#krate::model::__private::restore(self)).await
                 }
 
                 /// Deletes this model's row for good, running its `deleting` hook and reporting
                 /// `Deleted` and `ForceDeleted`.
                 #vis async fn force_delete(self) -> #krate::Result<()> {
-                    #krate::model::__private::force_delete(self, false).await
+                    #krate::model::__private::force_delete(self).await
                 }
 
-                /// Deletes this model's row for good without reporting events.
+                /// Deletes this model's row for good without reporting events, as `model::without_events`
+                /// does.
                 #vis async fn force_delete_quietly(self) -> #krate::Result<()> {
-                    #krate::model::__private::force_delete(self, true).await
+                    #krate::model::without_events(#krate::model::__private::force_delete(self)).await
                 }
             };
             let impl_trait = quote! {
@@ -765,12 +766,13 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
 
             #[doc = #delete_doc]
             #vis async fn delete(self) -> #krate::Result<()> {
-                #krate::model::__private::delete(self, false).await
+                #krate::model::__private::delete(self).await
             }
 
-            /// Deletes (or soft-deletes) this model without reporting `Deleted`.
+            /// Deletes (or soft-deletes) this model without reporting events, as
+            /// `model::without_events` does.
             #vis async fn delete_quietly(self) -> #krate::Result<()> {
-                #krate::model::__private::delete(self, true).await
+                #krate::model::without_events(#krate::model::__private::delete(self)).await
             }
 
             /// This model's row as it is now, if it still exists, even if soft-deleted.

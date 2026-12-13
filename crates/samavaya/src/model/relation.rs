@@ -1087,9 +1087,10 @@ fn all<V>(mut conditions: Vec<ast::Condition<V>>) -> ast::Condition<V> {
     }
 }
 
-/// A relation, as `#[model]` declares it for a relation field. Not public API.
+/// What a relation is, apart from its key type: what the code that erases the key reads. Not
+/// public API.
 #[doc(hidden)]
-pub struct Definition<P: Model, N: Model, K> {
+pub struct Meta<P: Model, N: Model> {
     /// `Post::comments`.
     pub name: &'static str,
     pub kind: Kind,
@@ -1098,8 +1099,6 @@ pub struct Definition<P: Model, N: Model, K> {
     /// The column of `N` that column matches: its key (owner key), or its foreign key. Unused
     /// through a join table.
     pub related_column: &'static str,
-    pub parent_key: fn(&P) -> Option<K>,
-    pub related_key: fn(&N) -> Option<K>,
     pub pivot: Option<Pivot<N>>,
     pub filter: Option<fn() -> Condition<N::Db>>,
     pub of_many: Option<OfMany>,
@@ -1109,6 +1108,29 @@ pub struct Definition<P: Model, N: Model, K> {
     pub with_trashed: bool,
     pub slot: for<'a> fn(&'a mut P) -> &'a mut dyn Slot<N>,
     pub slot_ref: for<'a> fn(&'a P) -> &'a dyn Slot<N>,
+}
+
+impl<P: Model, N: Model> Meta<P, N> {
+    /// `parent`'s field for the relation.
+    pub(crate) fn slot<'a>(&self, parent: &'a mut P) -> &'a mut dyn Slot<N> {
+        (self.slot)(parent)
+    }
+
+    /// For a through relation, the relation that creates its models.
+    pub(crate) fn read_only(&self) -> Option<&'static str> {
+        self.pivot
+            .as_ref()
+            .and_then(|pivot| pivot.through.as_ref())
+            .map(|through| through.second)
+    }
+}
+
+/// A relation, as `#[model]` declares it for a relation field. Not public API.
+#[doc(hidden)]
+pub struct Definition<P: Model, N: Model, K> {
+    pub meta: Meta<P, N>,
+    pub parent_key: fn(&P) -> Option<K>,
+    pub related_key: fn(&N) -> Option<K>,
     /// Sets the foreign key field of a `belongs_to`; false if it can't be `None`.
     pub assign: Option<fn(&mut P, Option<K>) -> bool>,
     /// The foreign key value of a `belongs_to`, for a create.
@@ -1118,13 +1140,8 @@ pub struct Definition<P: Model, N: Model, K> {
 /// A relation of `P` to `N`, its key type erased. Not public API.
 #[doc(hidden)]
 pub trait AnyRelation<P: Model, N: Model>: Sync + 'static {
-    fn name(&self) -> &'static str;
-
-    fn kind(&self) -> Kind;
-
-    fn slot<'a>(&self, parent: &'a mut P) -> &'a mut dyn Slot<N>;
-
-    fn slot_ref<'a>(&self, parent: &'a P) -> &'a dyn Slot<N>;
+    /// What the relation is, apart from its key type.
+    fn meta(&self) -> &Meta<P, N>;
 
     /// The query of `parent`'s related models.
     fn scoped(&self, parent: &P) -> Builder<N, N::Db>;
@@ -1155,34 +1172,11 @@ pub trait AnyRelation<P: Model, N: Model>: Sync + 'static {
     /// Loads the related models of `parents` (only of those that lack them, when `missing`).
     fn load<'a>(&'a self, parents: &'a mut [P], query: &'a Builder<N, N::Db>, missing: bool) -> Boxed<'a, Result<()>>;
 
-    fn pivot(&self) -> Option<&Pivot<N>>;
-
-    /// Whether the relation has a filter.
-    fn has_filter(&self) -> bool;
-
     /// The join-table columns the relation's filter compares with a value, for attaching.
     fn pivot_defaults(&self) -> Vec<(&'static str, ast::Expr<Value<N::Db>>)>;
 
     /// `parent`'s value of the column the relation matches.
     fn parent_value(&self, parent: &P) -> Option<ast::Expr<Value<N::Db>>>;
-
-    /// The column of `N` the relation matches.
-    fn related_column(&self) -> &'static str;
-
-    /// The column of `P` the relation matches.
-    fn parent_column(&self) -> &'static str;
-
-    /// The relation's filter, on `N`'s table.
-    fn filter(&self) -> Option<fn() -> Condition<N::Db>>;
-
-    /// Whether the relation includes soft-deleted related models.
-    fn with_trashed(&self) -> bool;
-
-    /// For a through relation, the relation that creates its models.
-    fn read_only(&self) -> Option<&'static str>;
-
-    /// A polymorphic relation's type condition.
-    fn morph(&self) -> Option<MorphCondition>;
 
     /// Assigns `related` to a `belongs_to`: the foreign key column and value, and what sets the
     /// field and the relation in memory.
@@ -1197,9 +1191,9 @@ where
 {
     /// The column of the related rows (or of the join table) the parent's column matches.
     fn link(&self) -> (&'static str, &'static str) {
-        match &self.pivot {
+        match &self.meta.pivot {
             Some(pivot) => (pivot.binding, pivot.parent),
-            None => (N::TABLE, self.related_column),
+            None => (N::TABLE, self.meta.related_column),
         }
     }
 
@@ -1207,12 +1201,19 @@ where
     /// relation's.
     fn related_filters(&self) -> Vec<ast::Condition<Value<N::Db>>> {
         let second = self
+            .meta
             .pivot
             .as_ref()
             .and_then(|pivot| pivot.through.as_ref())
             .and_then(|through| through.related_filter);
-        let mut filters: Vec<_> = self.filter.into_iter().chain(second).map(|filter| filter().0).collect();
-        if let Some(morph) = self.morph
+        let mut filters: Vec<_> = self
+            .meta
+            .filter
+            .into_iter()
+            .chain(second)
+            .map(|filter| filter().0)
+            .collect();
+        if let Some(morph) = self.meta.morph
             && !self.morph_on_pivot()
         {
             filters.push(morph_condition::<N::Db>(N::TABLE, morph));
@@ -1222,7 +1223,7 @@ where
 
     /// Whether the type condition is on the join table: a many-to-many relation's.
     fn morph_on_pivot(&self) -> bool {
-        self.pivot.as_ref().is_some_and(|pivot| pivot.through.is_none())
+        self.meta.pivot.as_ref().is_some_and(|pivot| pivot.through.is_none())
     }
 
     /// A through relation's conditions on its intermediate table, read under `binding`: the
@@ -1230,6 +1231,7 @@ where
     fn intermediate(&self, pivot: &Pivot<N>, binding: &str) -> Vec<ast::Condition<Value<N::Db>>> {
         let Some(through) = &pivot.through else {
             return self
+                .meta
                 .morph
                 .map(|morph| morph_condition::<N::Db>(binding, morph))
                 .into_iter()
@@ -1256,13 +1258,13 @@ where
 
     /// `query` with the join table, the relation's filter and its one-of-many restriction.
     fn related(&self, mut query: Builder<N, N::Db>) -> Builder<N, N::Db> {
-        if self.with_trashed {
+        if self.meta.with_trashed {
             remove_trashed_filter::<N, _>(&mut query.select.filter, false);
         }
-        if let Some(pivot) = &self.pivot {
+        if let Some(pivot) = &self.meta.pivot {
             let mut on = vec![eq(
                 column(pivot.binding, pivot.related),
-                column(N::TABLE, self.related_column),
+                column(N::TABLE, self.meta.related_column),
             )];
             on.extend(self.intermediate(pivot, pivot.binding));
             query.select.joins.insert(
@@ -1275,7 +1277,7 @@ where
             );
         }
         query.select.filter.extend(self.related_filters());
-        if let Some(of_many) = self.of_many {
+        if let Some(of_many) = self.meta.of_many {
             query.select.filter.push(self.restriction(of_many));
         }
         query
@@ -1289,7 +1291,7 @@ where
         inner.columns = vec![selection(column(N::TABLE, N::KEY), None)];
         inner.filter.extend(self.related_filters());
         if let Some(deleted_at) = N::__DELETED_AT
-            && !self.with_trashed
+            && !self.meta.with_trashed
         {
             inner.filter.push(trashed_filter(N::TABLE, deleted_at, false));
         }
@@ -1309,13 +1311,13 @@ where
         });
         inner.limit = Some(1);
         inner.rename_table(N::TABLE, &alias);
-        match self.pivot.as_ref().filter(|pivot| pivot.through.is_some()) {
+        match self.meta.pivot.as_ref().filter(|pivot| pivot.through.is_some()) {
             // Through relations pick among all of the parent's rows, across intermediate rows.
             Some(pivot) => {
                 let hop = format!("{}_of_many", pivot.binding);
                 let mut on = vec![eq(
                     column_in(&hop, pivot.related),
-                    column_in(&alias, self.related_column),
+                    column_in(&alias, self.meta.related_column),
                 )];
                 on.extend(self.intermediate(pivot, &hop));
                 inner.joins.push(ast::Join {
@@ -1328,8 +1330,8 @@ where
                     .push(eq(column_in(&hop, pivot.parent), column(pivot.binding, pivot.parent)));
             }
             None => inner.filter.push(eq(
-                column_in(&alias, self.related_column),
-                column(N::TABLE, self.related_column),
+                column_in(&alias, self.meta.related_column),
+                column(N::TABLE, self.meta.related_column),
             )),
         }
         eq(
@@ -1352,7 +1354,7 @@ where
         let (table, link) = self.link();
         let link = column(table, link);
         query.select.filter.push(keys_in(link.clone(), keys));
-        if let Some(pivot) = &self.pivot {
+        if let Some(pivot) = &self.meta.pivot {
             query
                 .select
                 .columns
@@ -1371,7 +1373,7 @@ where
             );
         }
 
-        let Some(pivot) = &self.pivot else {
+        let Some(pivot) = &self.meta.pivot else {
             let models = get_models(&query).await?;
             return Ok(models
                 .into_iter()
@@ -1379,7 +1381,7 @@ where
                 .collect());
         };
 
-        let nested = loaders(&query);
+        let nested = query.eager.clone();
         let mut plain = query;
         plain.eager = Vec::new();
         let rows = plain.rows().await?;
@@ -1451,20 +1453,8 @@ where
     N: Model,
     K: Clone + Eq + Hash + fmt::Debug + IntoExpr<N::Db> + for<'r> Decode<'r, N::Db> + Type<N::Db> + 'static,
 {
-    fn name(&self) -> &'static str {
-        self.name
-    }
-
-    fn kind(&self) -> Kind {
-        self.kind
-    }
-
-    fn slot<'a>(&self, parent: &'a mut P) -> &'a mut dyn Slot<N> {
-        (self.slot)(parent)
-    }
-
-    fn slot_ref<'a>(&self, parent: &'a P) -> &'a dyn Slot<N> {
-        (self.slot_ref)(parent)
+    fn meta(&self) -> &Meta<P, N> {
+        &self.meta
     }
 
     fn scoped(&self, parent: &P) -> Builder<N, N::Db> {
@@ -1476,17 +1466,17 @@ where
             None => ast::Condition::Any(Vec::new()),
         });
 
-        query.read_only = self.read_only().map(|through| (self.name, through));
-        if matches!(self.kind, Kind::HasOne | Kind::HasMany) {
+        query.read_only = self.meta.read_only().map(|through| (self.meta.name, through));
+        if matches!(self.meta.kind, Kind::HasOne | Kind::HasMany) {
             if let Some(key) = key {
-                query.defaults.push((self.related_column, key.into_expr().0));
+                query.defaults.push((self.meta.related_column, key.into_expr().0));
             }
-            if let Some(morph) = self.morph {
+            if let Some(morph) = self.meta.morph {
                 query
                     .defaults
                     .push((morph.column, ast::Expr::Value(N::Db::text(morph.name.to_owned()))));
             }
-            if let Some(filter) = self.filter {
+            if let Some(filter) = self.meta.filter {
                 defaults_from(&filter().0, N::TABLE, &mut query.defaults);
             }
         }
@@ -1499,7 +1489,7 @@ where
 
         // A relation to the parent's own table reads it under an alias.
         let mut link_table = table.to_owned();
-        if N::TABLE == parent && self.pivot.as_ref().is_none_or(|pivot| pivot.through.is_some()) {
+        if N::TABLE == parent && self.meta.pivot.as_ref().is_none_or(|pivot| pivot.through.is_some()) {
             let mut names = vec![parent.to_owned()];
             select.names(&mut names);
             let alias = (1..)
@@ -1510,13 +1500,14 @@ where
                 source.alias = Some(alias.clone().into());
             }
             select.rename_table(N::TABLE, &alias);
-            if self.pivot.is_none() {
+            if self.meta.pivot.is_none() {
                 link_table = alias;
             }
         }
-        select
-            .filter
-            .push(eq(column_in(&link_table, link), column_in(parent, self.parent_column)));
+        select.filter.push(eq(
+            column_in(&link_table, link),
+            column_in(parent, self.meta.parent_column),
+        ));
         select.order_by.clear();
         select
     }
@@ -1529,10 +1520,10 @@ where
         constraint: Option<&Builder<N, N::Db>>,
         parent: &str,
     ) {
-        if let Some(pivot) = &self.pivot {
+        if let Some(pivot) = &self.meta.pivot {
             let mut on = vec![eq(
                 column(pivot.binding, pivot.parent),
-                column_in(parent, self.parent_column),
+                column_in(parent, self.meta.parent_column),
             )];
             on.extend(self.intermediate(pivot, pivot.binding));
             select.joins.push(ast::Join {
@@ -1541,17 +1532,17 @@ where
                 on: Some(all(on)),
             });
             let mut on = vec![eq(
-                column(N::TABLE, self.related_column),
+                column(N::TABLE, self.meta.related_column),
                 column(pivot.binding, pivot.related),
             )];
             on.extend(self.related_filters());
-            if let Some(of_many) = self.of_many {
+            if let Some(of_many) = self.meta.of_many {
                 on.push(self.restriction(of_many));
             }
             if let Some(constraint) = constraint {
                 on.extend(constraint.select.filter.iter().cloned());
             }
-            if self.with_trashed {
+            if self.meta.with_trashed {
                 remove_trashed_filter::<N, _>(&mut on, false);
             }
             select.joins.push(ast::Join {
@@ -1563,13 +1554,13 @@ where
         }
 
         let mut on = self.related_filters();
-        if let Some(of_many) = self.of_many {
+        if let Some(of_many) = self.meta.of_many {
             on.push(self.restriction(of_many));
         }
         if let Some(constraint) = constraint {
             on.extend(constraint.select.filter.iter().cloned());
         }
-        if self.with_trashed {
+        if self.meta.with_trashed {
             remove_trashed_filter::<N, _>(&mut on, false);
         }
         let mut on = ast::Condition::All(on);
@@ -1583,8 +1574,8 @@ where
             None => N::TABLE,
         };
         let link = eq(
-            column_in(related, self.related_column),
-            column_in(parent, self.parent_column),
+            column_in(related, self.meta.related_column),
+            column_in(parent, self.meta.parent_column),
         );
         select.joins.push(ast::Join {
             kind,
@@ -1611,7 +1602,7 @@ where
                 });
             }
 
-            let nested = loaders(nested);
+            let nested = nested.eager.clone();
             if !nested.is_empty() {
                 let mut models: Vec<N> = found.iter_mut().filter_map(Option::take).collect();
                 run(&mut models, &nested, false).await?;
@@ -1625,7 +1616,7 @@ where
 
             for (parent, model) in parents.iter_mut().zip(found) {
                 let related = model.map(Related::new).into_iter().collect();
-                if !(self.slot)(parent).store(self.name, related) {
+                if !(self.meta.slot)(parent).store(self.meta.name, related) {
                     return Err(self.missing(parent));
                 }
             }
@@ -1636,16 +1627,16 @@ where
     fn load<'a>(&'a self, parents: &'a mut [P], query: &'a Builder<N, N::Db>, missing: bool) -> Boxed<'a, Result<()>> {
         Box::pin(async move {
             let (targets, loaded): (Vec<usize>, Vec<usize>) =
-                (0..parents.len()).partition(|&i| !missing || !(self.slot_ref)(&parents[i]).is_loaded());
+                (0..parents.len()).partition(|&i| !missing || !(self.meta.slot_ref)(&parents[i]).is_loaded());
 
             // Models loaded before get the nested relations they lack.
-            let nested = loaders(query);
+            let nested = query.eager.clone();
             if missing && !nested.is_empty() && !loaded.is_empty() {
                 let mut sizes = Vec::with_capacity(loaded.len());
                 let mut models = Vec::new();
                 let mut joins = Vec::new();
                 for &i in &loaded {
-                    let related = (self.slot)(&mut parents[i]).take().unwrap_or_default();
+                    let related = (self.meta.slot)(&mut parents[i]).take().unwrap_or_default();
                     sizes.push(related.len());
                     for item in related {
                         models.push(item.model);
@@ -1659,7 +1650,7 @@ where
                     .map(|(model, join)| Related { model, join });
                 for (&i, size) in loaded.iter().zip(sizes) {
                     let related = items.by_ref().take(size).collect();
-                    (self.slot)(&mut parents[i]).store(self.name, related);
+                    (self.meta.slot)(&mut parents[i]).store(self.meta.name, related);
                 }
             }
             if targets.is_empty() {
@@ -1688,10 +1679,10 @@ where
                     .and_then(|key| groups.get(&key))
                     .cloned()
                     .unwrap_or_default();
-                if self.kind.is_one() {
+                if self.meta.kind.is_one() {
                     related.truncate(1);
                 }
-                if !(self.slot)(&mut parents[i]).store(self.name, related) {
+                if !(self.meta.slot)(&mut parents[i]).store(self.meta.name, related) {
                     return Err(self.missing(&parents[i]));
                 }
             }
@@ -1699,20 +1690,12 @@ where
         })
     }
 
-    fn pivot(&self) -> Option<&Pivot<N>> {
-        self.pivot.as_ref()
-    }
-
-    fn has_filter(&self) -> bool {
-        self.filter.is_some()
-    }
-
     fn pivot_defaults(&self) -> Vec<(&'static str, ast::Expr<Value<N::Db>>)> {
         let mut defaults = Vec::new();
-        if let (Some(pivot), Some(filter)) = (&self.pivot, self.filter) {
+        if let (Some(pivot), Some(filter)) = (&self.meta.pivot, self.meta.filter) {
             defaults_from(&filter().0, pivot.table, &mut defaults);
         }
-        if let Some(morph) = self.morph
+        if let Some(morph) = self.meta.morph
             && self.morph_on_pivot()
         {
             defaults.push((morph.column, ast::Expr::Value(N::Db::text(morph.name.to_owned()))));
@@ -1724,54 +1707,27 @@ where
         (self.parent_key)(parent).map(|key| key.into_expr().0)
     }
 
-    fn related_column(&self) -> &'static str {
-        self.related_column
-    }
-
-    fn parent_column(&self) -> &'static str {
-        self.parent_column
-    }
-
-    fn filter(&self) -> Option<fn() -> Condition<N::Db>> {
-        self.filter
-    }
-
-    fn with_trashed(&self) -> bool {
-        self.with_trashed
-    }
-
-    fn morph(&self) -> Option<MorphCondition> {
-        self.morph
-    }
-
-    fn read_only(&self) -> Option<&'static str> {
-        self.pivot
-            .as_ref()
-            .and_then(|pivot| pivot.through.as_ref())
-            .map(|through| through.second)
-    }
-
     fn assignment(&self, related: Option<N>) -> Assignment<P> {
         let (Some(assign), Some(draft)) = (self.assign, self.draft) else {
             panic!(
                 "only a `belongs_to` relation can be assigned, and {} isn't one",
-                self.name
+                self.meta.name
             );
         };
         let key = related.as_ref().and_then(|model| (self.related_key)(model));
         let Some(value) = draft(key.clone()) else {
             panic!(
                 "{} can't be set to `None`: its foreign key isn't an `Option`",
-                self.name
+                self.meta.name
             );
         };
-        let slot = self.slot;
-        let name = self.name;
+        let slot = self.meta.slot;
+        let name = self.meta.name;
         let apply = Box::new(move |parent: &mut P| {
             assign(parent, key);
             slot(parent).store(name, related.into_iter().map(Related::new).collect());
         });
-        (self.parent_column, value, apply)
+        (self.meta.parent_column, value, apply)
     }
 }
 
@@ -1856,36 +1812,39 @@ where
     } else {
         I::TABLE
     };
+    let (first, second) = (first.meta(), second.meta());
     Box::leak(Box::new(Definition::<P, N, K> {
-        name: spec.name,
-        kind: spec.kind,
-        parent_column: first.parent_column(),
-        related_column: second.related_column(),
+        meta: Meta {
+            name: spec.name,
+            kind: spec.kind,
+            parent_column: first.parent_column,
+            related_column: second.related_column,
+            pivot: Some(Pivot {
+                table: I::TABLE,
+                binding,
+                parent: first.related_column,
+                related: second.parent_column,
+                columns: &[],
+                required: &[],
+                stamps: <() as JoinItem<N>>::stamps,
+                decode: <() as JoinItem<N>>::decode,
+                through: Some(Through {
+                    filter: first.filter,
+                    deleted_at: I::__DELETED_AT.filter(|_| !first.with_trashed),
+                    related_filter: second.filter,
+                    second: second.name,
+                    morph: first.morph,
+                }),
+            }),
+            filter: spec.filter,
+            of_many: spec.of_many,
+            morph: second.morph,
+            with_trashed: second.with_trashed,
+            slot: spec.slot,
+            slot_ref: spec.slot_ref,
+        },
         parent_key,
         related_key: none::<N, K>,
-        pivot: Some(Pivot {
-            table: I::TABLE,
-            binding,
-            parent: first.related_column(),
-            related: second.parent_column(),
-            columns: &[],
-            required: &[],
-            stamps: <() as JoinItem<N>>::stamps,
-            decode: <() as JoinItem<N>>::decode,
-            through: Some(Through {
-                filter: first.filter(),
-                deleted_at: I::__DELETED_AT.filter(|_| !first.with_trashed()),
-                related_filter: second.filter(),
-                second: second.name(),
-                morph: first.morph(),
-            }),
-        }),
-        filter: spec.filter,
-        of_many: spec.of_many,
-        morph: second.morph(),
-        with_trashed: second.with_trashed(),
-        slot: spec.slot,
-        slot_ref: spec.slot_ref,
         assign: None,
         draft: None,
     }))
@@ -2085,7 +2044,7 @@ impl<M: Model, N: Model> Eager<M, N> {
 impl<M: Model, N: Model> fmt::Debug for Eager<M, N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Eager")
-            .field("relation", &self.relation.name())
+            .field("relation", &self.relation.meta().name)
             .field("query", &self.query)
             .finish()
     }
@@ -2478,33 +2437,26 @@ impl<DB: Backend> IntoOrder<DB> for RelationCount<DB> {
 
 /// Loads relations or aggregates into models. Not public API.
 #[doc(hidden)]
-pub trait Loader<M: Model> {
+pub trait Loader<M> {
     /// Adds what this loader reads from the query's own rows to `select`; false if it loads
     /// with separate queries instead.
-    fn prepare(&self, select: &mut Select<Value<M::Db>>, index: usize) -> bool;
+    fn prepare(&self, select: &mut Select<Value<M::Db>>, index: usize) -> bool
+    where
+        M: Model;
 
     /// Reads what [`prepare`](Self::prepare) added from the query's rows.
     #[allow(
         clippy::ptr_arg,
         reason = "the rows are downcast to the related backend's, which needs a sized type"
     )]
-    fn read<'a>(&'a self, models: &'a mut [M], rows: &'a Vec<Row<M::Db>>, index: usize) -> Boxed<'a, Result<()>>;
+    fn read<'a>(&'a self, models: &'a mut [M], rows: &'a Vec<Row<M::Db>>, index: usize) -> Boxed<'a, Result<()>>
+    where
+        M: Model;
 
     /// Loads with separate queries (into the models that lack it, when `missing`).
-    fn load<'a>(&'a self, models: &'a mut [M], missing: bool) -> Boxed<'a, Result<()>>;
-}
-
-/// A loader as a builder holds it.
-pub(crate) struct LoaderBox<M: Model>(pub(crate) Rc<dyn Loader<M>>);
-
-/// The loaders of a model query.
-pub(crate) fn loaders<M: Model, DB: Backend>(query: &Builder<M, DB>) -> Vec<Rc<dyn Loader<M>>> {
-    query
-        .eager
-        .iter()
-        .filter_map(|loader| loader.downcast_ref::<LoaderBox<M>>())
-        .map(|loader| loader.0.clone())
-        .collect()
+    fn load<'a>(&'a self, models: &'a mut [M], missing: bool) -> Boxed<'a, Result<()>>
+    where
+        M: Model;
 }
 
 /// Runs `loaders` on `models` with separate queries.
@@ -2521,8 +2473,8 @@ async fn run<M: Model>(models: &mut [M], loaders: &[Rc<dyn Loader<M>>], missing:
 impl<M: Model, N: Model> Loader<M> for Eager<M, N> {
     fn prepare(&self, select: &mut Select<Value<M::Db>>, index: usize) -> bool {
         // One-to-one relations on the same connection and backend load through a join.
-        let joinable = self.relation.kind().is_one()
-            && self.relation.pivot().is_none()
+        let joinable = self.relation.meta().kind.is_one()
+            && self.relation.meta().pivot.as_ref().is_none()
             && TypeId::of::<N::Db>() == TypeId::of::<M::Db>()
             && N::CONNECTION == M::CONNECTION
             && select.group_by.is_empty()
@@ -2590,8 +2542,9 @@ impl<M: Model, N: Model> Loader<M> for Aggregated<M, N> {
             for (model, row) in models.iter_mut().zip(rows) {
                 let value = (self.decode)(row, &alias)?;
                 self.relation
+                    .meta()
                     .slot(model)
-                    .set_aggregate(self.relation.name(), self.key.clone(), value);
+                    .set_aggregate(self.relation.meta().name, self.key.clone(), value);
             }
             Ok(())
         })
@@ -2627,9 +2580,11 @@ impl<M: Model, N: Model> Loader<M> for Aggregated<M, N> {
 
             for model in models.iter_mut() {
                 if let Some(value) = values.get(&model.key()) {
-                    self.relation
-                        .slot(model)
-                        .set_aggregate(self.relation.name(), self.key.clone(), value.clone());
+                    self.relation.meta().slot(model).set_aggregate(
+                        self.relation.meta().name,
+                        self.key.clone(),
+                        value.clone(),
+                    );
                 }
             }
             Ok(())
@@ -2644,7 +2599,9 @@ struct Plan<M: Model> {
 
 fn prepare<M: Model, DB: Backend>(query: &Builder<M, DB>, select: Option<&mut Select<Value<DB>>>) -> Rc<dyn Any> {
     let mut select = select.and_then(|select| (select as &mut dyn Any).downcast_mut::<Select<Value<M::Db>>>());
-    let loaders = loaders(query)
+    let loaders = query
+        .eager
+        .clone()
         .into_iter()
         .enumerate()
         .map(|(index, loader)| {
@@ -2705,11 +2662,7 @@ pub(crate) async fn get_models<M: Model>(query: &Builder<M, M::Db>) -> Result<Ve
 
 impl<M: Model> Builder<M, M::Db> {
     fn push_loaders(mut self, loaders: Vec<Rc<dyn Loader<M>>>) -> Self {
-        self.eager.extend(
-            loaders
-                .into_iter()
-                .map(|loader| Rc::new(LoaderBox(loader)) as Rc<dyn Any>),
-        );
+        self.eager.extend(loaders);
         self
     }
 
@@ -2981,7 +2934,7 @@ pub trait Load<M: Model> {
         <T::Inner as Numeric>::Sum: for<'r> Decode<'r, M::Db> + Type<M::Db>,
     {
         let query = with_trashed::<M>().with_sum(relation, column);
-        run(self.__models(), &loaders(&query), false).await
+        run(self.__models(), &query.eager, false).await
     }
 
     /// Averages a column of the related rows, as [`with_avg`](Builder::with_avg) does.
@@ -2996,7 +2949,7 @@ pub trait Load<M: Model> {
         Option<f64>: for<'r> Decode<'r, M::Db> + Type<M::Db>,
     {
         let query = with_trashed::<M>().with_avg(relation, column);
-        run(self.__models(), &loaders(&query), false).await
+        run(self.__models(), &query.eager, false).await
     }
 
     /// The largest value of a column of the related rows, as [`with_max`](Builder::with_max)
@@ -3013,7 +2966,7 @@ pub trait Load<M: Model> {
         Option<T::Value>: for<'r> Decode<'r, M::Db> + Type<M::Db>,
     {
         let query = with_trashed::<M>().with_max(relation, column);
-        run(self.__models(), &loaders(&query), false).await
+        run(self.__models(), &query.eager, false).await
     }
 
     /// The smallest value of a column of the related rows, as [`with_min`](Builder::with_min)
@@ -3030,7 +2983,7 @@ pub trait Load<M: Model> {
         Option<T::Value>: for<'r> Decode<'r, M::Db> + Type<M::Db>,
     {
         let query = with_trashed::<M>().with_min(relation, column);
-        run(self.__models(), &loaders(&query), false).await
+        run(self.__models(), &query.eager, false).await
     }
 }
 

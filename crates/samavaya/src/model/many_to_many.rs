@@ -342,7 +342,11 @@ impl<N: Model> JoinRows<N> {
         relation: &'static dyn AnyRelation<P, N>,
         parent: Option<&ast::Expr<Value<N::Db>>>,
     ) -> Result<Self> {
-        let pivot = relation.pivot().expect("a many-to-many relation has a join table");
+        let pivot = relation
+            .meta()
+            .pivot
+            .as_ref()
+            .expect("a many-to-many relation has a join table");
         let parent = parent
             .cloned()
             .ok_or(Error::InvalidQuery("the parent model has no key to link"))?;
@@ -354,7 +358,7 @@ impl<N: Model> JoinRows<N> {
             defaults: relation.pivot_defaults(),
             required: pivot.required,
             stamps: pivot.stamps,
-            morph: relation.morph(),
+            morph: relation.meta().morph,
         })
     }
 
@@ -515,7 +519,12 @@ impl<P: Model, N: Model, J> ManyToMany<P, N, J> {
     where
         J: TableRow,
     {
-        let pivot = self.relation.pivot().expect("a many-to-many relation has a join table");
+        let pivot = self
+            .relation
+            .meta()
+            .pivot
+            .as_ref()
+            .expect("a many-to-many relation has a join table");
         let mut query = self.query.clone();
         for &column in pivot.columns {
             query.select.columns.push(ast::Selection {
@@ -601,7 +610,7 @@ impl<P: Model, N: Model, J> ManyToMany<P, N, J> {
         N::Key: for<'r> Decode<'r, N::Db> + Type<N::Db>,
     {
         let keys: Vec<N::Key> = items.__items().into_iter().map(|(key, _)| key).collect();
-        let keys = if self.relation.has_filter() {
+        let keys = if self.relation.meta().filter.is_some() {
             let current: HashSet<N::Key> = self.current().await?.into_iter().collect();
             keys.into_iter().filter(|key| current.contains(key)).collect()
         } else {
@@ -619,7 +628,7 @@ impl<P: Model, N: Model, J> ManyToMany<P, N, J> {
     where
         N::Key: for<'r> Decode<'r, N::Db> + Type<N::Db>,
     {
-        if self.relation.has_filter() {
+        if self.relation.meta().filter.is_some() {
             let current = self.current().await?;
             return self.rows()?.delete(Some(current)).await;
         }
@@ -766,7 +775,7 @@ impl<P: Model, N: Model, J> Clone for ManyToMany<P, N, J> {
 impl<P: Model, N: Model, J> fmt::Debug for ManyToMany<P, N, J> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ManyToMany")
-            .field("relation", &self.relation.name())
+            .field("relation", &self.relation.meta().name)
             .field("query", &self.query)
             .finish()
     }

@@ -935,3 +935,25 @@ fn truncate_is_a_delete_on_sqlite() {
         r#"DELETE FROM "users""#,
     );
 }
+
+#[test]
+fn names_include_subqueries_anywhere_in_the_tree() {
+    let aliased = |alias: &'static str| Select::from(Source::Table(Table::new("posts").alias(alias)));
+    let mut outer = select("users");
+    outer.columns.push(sel(Expr::Raw(Raw {
+        parts: vec![
+            RawPart::Sql("1 + ".into()),
+            RawPart::Expr(Box::new(Expr::Subquery(sub(aliased("in_raw"))))),
+        ],
+    })));
+    outer.filter.push(Condition::Between {
+        expr: Expr::Subquery(sub(aliased("in_between"))),
+        low: val(1_i64),
+        high: val(2_i64),
+        negated: false,
+    });
+
+    let mut names = Vec::new();
+    outer.names(&mut names);
+    assert_eq!(names, ["users", "in_raw", "in_between"]);
+}

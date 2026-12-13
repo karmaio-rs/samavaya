@@ -180,9 +180,9 @@ impl<M: Model> fmt::Debug for Draft<M> {
 
 /// What an update changes: the model before and after, and the columns that differ.
 pub struct Changes<M: Model> {
-    before: M,
-    after: M,
-    columns: Vec<&'static str>,
+    pub(super) before: M,
+    pub(super) after: M,
+    pub(super) columns: Vec<&'static str>,
 }
 
 impl<M: Model> Changes<M> {
@@ -463,7 +463,8 @@ impl<M: Model> CreateBuilder<M> {
         input.fill(self)
     }
 
-    /// Reports no `Created` event.
+    /// Reports no `Created` event, nor events of writes its hooks make, as
+    /// [`without_events`](crate::model::without_events) does.
     pub fn quietly(mut self) -> Self {
         self.quiet = true;
         self
@@ -481,7 +482,18 @@ impl<M: Model> CreateBuilder<M> {
     }
 
     /// Inserts the model and returns it as stored, with the relations assigned to it.
-    pub(crate) async fn run(mut self) -> Result<M>
+    pub(crate) async fn run(self) -> Result<M>
+    where
+        M: Hooks,
+    {
+        if self.quiet {
+            events::without_events(self.write()).await
+        } else {
+            self.write().await
+        }
+    }
+
+    async fn write(mut self) -> Result<M>
     where
         M: Hooks,
     {
@@ -507,7 +519,7 @@ impl<M: Model> CreateBuilder<M> {
     {
         let Self {
             mut draft,
-            quiet,
+            quiet: _,
             hydrate,
             after: _,
             refused: _,
@@ -590,9 +602,7 @@ impl<M: Model> CreateBuilder<M> {
         for apply in hydrate {
             apply(&mut model);
         }
-        if !quiet {
-            events::created(model.clone());
-        }
+        events::created(&model);
         Ok(model)
     }
 }
@@ -770,7 +780,8 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
         input.fill(self)
     }
 
-    /// Reports no `Updated` event.
+    /// Reports no `Updated` event, nor events of writes its hooks make, as
+    /// [`without_events`](crate::model::without_events) does.
     pub fn quietly(mut self) -> Self {
         self.quiet = true;
         self
@@ -802,12 +813,23 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
     where
         M: Hooks,
     {
+        if self.quiet {
+            events::without_events(self.write()).await
+        } else {
+            self.write().await
+        }
+    }
+
+    async fn write(self) -> Result<()>
+    where
+        M: Hooks,
+    {
         let Self {
             model,
             sets,
             increments,
             assigns,
-            quiet,
+            quiet: _,
         } = self;
         let before = model.clone();
 
@@ -884,17 +906,7 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
         for in_memory in apply {
             in_memory(model);
         }
-        if !quiet {
-            let columns = changes.columns;
-            events::updated(
-                model.clone(),
-                Changes {
-                    before,
-                    after: model.clone(),
-                    columns,
-                },
-            );
-        }
+        events::updated(model, before, changes.columns);
         Ok(())
     }
 }

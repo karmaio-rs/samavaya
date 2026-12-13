@@ -258,7 +258,7 @@
 mod events;
 mod many_to_many;
 mod morph;
-mod relation;
+pub(crate) mod relation;
 mod write;
 
 use std::any::{Any, TypeId};
@@ -770,7 +770,7 @@ pub async fn find_many<M: Model>(keys: impl OperandList<M::Key, M::Db>) -> Resul
 pub async fn destroy<M: Model + Hooks>(keys: impl OperandList<M::Key, M::Db>) -> Result<u64> {
     let mut deleted = 0;
     for model in find_many::<M>(keys).await? {
-        delete(model, false).await?;
+        delete(model).await?;
         deleted += 1;
     }
     Ok(deleted)
@@ -788,9 +788,8 @@ fn key_of<M: Model>(model: &M) -> crate::db::Condition<M::Db> {
     key_column::<M>().eq(model.key())
 }
 
-/// Deletes `model`, or soft-deletes it, running its `deleting` hook, and reports `Deleted`
-/// unless `quiet`.
-async fn delete<M: Model + Hooks>(mut model: M, quiet: bool) -> Result<()> {
+/// Deletes `model`, or soft-deletes it, running its `deleting` hook, and reports `Deleted`.
+async fn delete<M: Model + Hooks>(mut model: M) -> Result<()> {
     model.deleting().await?;
     if M::__DELETED_AT.is_some() {
         model.__set_deleted(true);
@@ -799,9 +798,7 @@ async fn delete<M: Model + Hooks>(mut model: M, quiet: bool) -> Result<()> {
     } else {
         with_trashed::<M>().filter(key_of(&model)).delete().await?;
     }
-    if !quiet {
-        events::deleted(model);
-    }
+    events::deleted(&model);
     Ok(())
 }
 
@@ -831,7 +828,7 @@ pub mod __private {
 
     pub use super::morph::{MorphDef, MorphParent, MorphSlot, MorphVisitor};
     pub use super::relation::{
-        AnyRelation, Definition, EagerMethod, ExistsMethod, ForeignKey, HasOneOrMany, Hop, Kind, MorphCondition,
+        AnyRelation, Definition, EagerMethod, ExistsMethod, ForeignKey, HasOneOrMany, Hop, Kind, Meta, MorphCondition,
         NotHasOneOrMany, OfMany, Parent, Pivot, Present, Related, Slot, Through, ThroughHop, ThroughSpec, check_hop,
         key_of, reader, relation_for, through, type_id_of,
     };
@@ -855,9 +852,9 @@ pub mod __private {
 
     use super::*;
 
-    /// Deletes `model`, running its hook and reporting `Deleted` unless `quiet`.
-    pub async fn delete<M: Model + Hooks>(model: M, quiet: bool) -> Result<()> {
-        super::delete(model, quiet).await
+    /// Deletes `model`, running its hook and reporting `Deleted`.
+    pub async fn delete<M: Model + Hooks>(model: M) -> Result<()> {
+        super::delete(model).await
     }
 
     /// Reloads `model` from the database, even if it is soft-deleted.
@@ -866,22 +863,19 @@ pub mod __private {
     }
 
     /// Deletes a soft-deleting `model` for good, running its `deleting` hook and reporting
-    /// `Deleted` and `ForceDeleted` unless `quiet`.
-    pub async fn force_delete<M: SoftDeletes + Hooks>(model: M, quiet: bool) -> Result<()> {
+    /// `Deleted` and `ForceDeleted`.
+    pub async fn force_delete<M: SoftDeletes + Hooks>(model: M) -> Result<()> {
         model.deleting().await?;
         let mut query = super::with_trashed::<M>().filter(super::key_of(&model));
         query.soft_delete = None;
         query.delete().await?;
-        if !quiet {
-            events::deleted(model.clone());
-            events::force_deleted(model);
-        }
+        events::deleted(&model);
+        events::force_deleted(&model);
         Ok(())
     }
 
-    /// Restores a soft-deleted `model`, running its `restoring` hook and reporting `Restored`
-    /// unless `quiet`.
-    pub async fn restore<M: SoftDeletes + Hooks>(model: &mut M, quiet: bool) -> Result<()> {
+    /// Restores a soft-deleted `model`, running its `restoring` hook and reporting `Restored`.
+    pub async fn restore<M: SoftDeletes + Hooks>(model: &mut M) -> Result<()> {
         model.restoring().await?;
         let before = model.clone();
         model.__set_deleted(false);
@@ -890,9 +884,7 @@ pub mod __private {
             *model = before;
             return Err(error);
         }
-        if !quiet {
-            events::restored(model.clone());
-        }
+        events::restored(model);
         Ok(())
     }
 

@@ -411,11 +411,6 @@ impl<V> TextSearch<V> {
             language: self.language,
         }
     }
-
-    fn rename_table(&mut self, from: &str, to: &str) {
-        self.columns.iter_mut().for_each(|e| e.rename_table(from, to));
-        self.terms.rename_table(from, to);
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -704,170 +699,150 @@ impl<V> Order<V> {
     }
 }
 
-// Requalifying columns, for relation subqueries that alias their table.
+// Walking the tree, for relation subqueries that alias their table.
+
+/// A child of a node, as [`Expr::children_mut`] and the others hand them out.
+pub(crate) enum Child<'a, V> {
+    Expr(&'a mut Expr<V>),
+    Condition(&'a mut Condition<V>),
+    Select(&'a mut Select<V>),
+}
 
 impl<V> Expr<V> {
-    /// Makes columns qualified by `from` qualified by `to` instead, except inside subqueries
-    /// where `from` names a table of their own.
-    pub(crate) fn rename_table(&mut self, from: &str, to: &str) {
+    /// Calls `f` with each expression, condition and select directly inside this one.
+    pub(crate) fn children_mut(&mut self, f: &mut impl FnMut(Child<'_, V>)) {
         match self {
-            Expr::Column(column) => {
-                if column.table.as_deref() == Some(from) {
-                    column.table = Some(to.to_owned().into());
-                }
-            }
-            Expr::All(table) => {
-                if table.as_deref() == Some(from) {
-                    *table = Some(to.to_owned().into());
-                }
-            }
-            Expr::Value(_) | Expr::Null | Expr::Excluded(_) => {}
+            Expr::Column(_) | Expr::All(_) | Expr::Value(_) | Expr::Null | Expr::Excluded(_) => {}
             Expr::Arithmetic(left, _, right) => {
-                left.rename_table(from, to);
-                right.rename_table(from, to);
+                f(Child::Expr(left));
+                f(Child::Expr(right));
             }
-            Expr::Function(_, args) => args.iter_mut().for_each(|e| e.rename_table(from, to)),
-            Expr::Aggregate(_, arg) | Expr::Cast(arg, _) => arg.rename_table(from, to),
-            Expr::Json { target, .. } => target.rename_table(from, to),
-            Expr::Subquery(query) => query.rename_table(from, to),
-            Expr::Condition(condition) => condition.rename_table(from, to),
+            Expr::Function(_, exprs) | Expr::Row(exprs) => exprs.iter_mut().for_each(|e| f(Child::Expr(e))),
+            Expr::Aggregate(_, expr) | Expr::Cast(expr, _) => f(Child::Expr(expr)),
+            Expr::Json { target, .. } => f(Child::Expr(target)),
+            Expr::Subquery(query) => query.children_mut(f),
+            Expr::Condition(condition) => f(Child::Condition(condition)),
             Expr::Case(arms, otherwise) => {
                 for (when, then) in arms {
-                    when.rename_table(from, to);
-                    then.rename_table(from, to);
+                    f(Child::Condition(when));
+                    f(Child::Expr(then));
                 }
                 if let Some(otherwise) = otherwise {
-                    otherwise.rename_table(from, to);
+                    f(Child::Expr(otherwise));
                 }
             }
             Expr::RowNumber { partition, order } => {
-                partition.iter_mut().for_each(|e| e.rename_table(from, to));
-                order.iter_mut().for_each(|o| o.expr.rename_table(from, to));
+                partition.iter_mut().for_each(|e| f(Child::Expr(e)));
+                order.iter_mut().for_each(|o| f(Child::Expr(&mut o.expr)));
             }
-            Expr::SearchRank(search) => search.rename_table(from, to),
-            Expr::Row(values) => values.iter_mut().for_each(|e| e.rename_table(from, to)),
+            Expr::SearchRank(search) => search.children_mut(f),
             Expr::Raw(raw) => {
                 for part in &mut raw.parts {
-                    if let RawPart::Expr(expr) = part {
-                        expr.rename_table(from, to);
+                    match part {
+                        RawPart::Expr(expr) => f(Child::Expr(expr)),
+                        RawPart::Sql(_) | RawPart::Value(_) | RawPart::List(_) => {}
                     }
                 }
             }
         }
     }
 
-    fn names(&self, out: &mut Vec<String>) {
+    /// Makes columns qualified by `from` qualified by `to` instead, except inside subqueries
+    /// where `from` names a table of their own.
+    pub(crate) fn rename_table(&mut self, from: &str, to: &str) {
+        let rename = |table: &mut Option<Name>| {
+            if table.as_deref() == Some(from) {
+                *table = Some(to.to_owned().into());
+            }
+        };
         match self {
-            Expr::Subquery(query) => query.names(out),
-            Expr::Condition(condition) => condition.names(out),
-            Expr::Arithmetic(left, _, right) => {
-                left.names(out);
-                right.names(out);
-            }
-            Expr::Function(_, args) => args.iter().for_each(|e| e.names(out)),
-            Expr::Aggregate(_, arg) | Expr::Cast(arg, _) => arg.names(out),
-            Expr::Case(arms, otherwise) => {
-                for (when, then) in arms {
-                    when.names(out);
-                    then.names(out);
-                }
-                if let Some(otherwise) = otherwise {
-                    otherwise.names(out);
-                }
-            }
-            _ => {}
+            Expr::Column(column) => rename(&mut column.table),
+            Expr::All(table) => rename(table),
+            _ => self.children_mut(&mut |child| child.rename_table(from, to)),
         }
     }
 }
 
 impl<V> Condition<V> {
-    /// See [`Expr::rename_table`].
-    pub(crate) fn rename_table(&mut self, from: &str, to: &str) {
+    /// See [`Expr::children_mut`].
+    pub(crate) fn children_mut(&mut self, f: &mut impl FnMut(Child<'_, V>)) {
         match self {
-            Condition::Compare(left, _, right) => {
-                left.rename_table(from, to);
-                right.rename_table(from, to);
+            Condition::Compare(left, _, right)
+            | Condition::DistinctFrom { left, right, .. }
+            | Condition::JsonContains {
+                target: left,
+                value: right,
+            } => {
+                f(Child::Expr(left));
+                f(Child::Expr(right));
             }
             Condition::In { expr, list, .. } => {
-                expr.rename_table(from, to);
+                f(Child::Expr(expr));
                 match list {
                     InList::Values(values) | InList::Keys { values, .. } => {
-                        values.iter_mut().for_each(|e| e.rename_table(from, to));
+                        values.iter_mut().for_each(|e| f(Child::Expr(e)));
                     }
-                    InList::Query(query) => query.rename_table(from, to),
+                    InList::Query(query) => query.children_mut(f),
                 }
             }
-            Condition::Null { expr, .. } | Condition::Like { expr, .. } | Condition::Expr(expr) => {
-                expr.rename_table(from, to);
-            }
+            Condition::Null { expr, .. }
+            | Condition::Like { expr, .. }
+            | Condition::JsonHasKey { target: expr, .. }
+            | Condition::Expr(expr) => f(Child::Expr(expr)),
             Condition::Between { expr, low, high, .. } => {
-                expr.rename_table(from, to);
-                low.rename_table(from, to);
-                high.rename_table(from, to);
+                f(Child::Expr(expr));
+                f(Child::Expr(low));
+                f(Child::Expr(high));
             }
-            Condition::DistinctFrom { left, right, .. } => {
-                left.rename_table(from, to);
-                right.rename_table(from, to);
-            }
-            Condition::Exists { query, .. } => query.rename_table(from, to),
+            Condition::Exists { query, .. } => query.children_mut(f),
             Condition::All(conditions) | Condition::Any(conditions) => {
-                conditions.iter_mut().for_each(|c| c.rename_table(from, to));
+                conditions.iter_mut().for_each(|c| f(Child::Condition(c)));
             }
-            Condition::Not(condition) => condition.rename_table(from, to),
-            Condition::JsonContains { target, value } => {
-                target.rename_table(from, to);
-                value.rename_table(from, to);
-            }
-            Condition::JsonHasKey { target, .. } => target.rename_table(from, to),
-            Condition::Search(search) => search.rename_table(from, to),
+            Condition::Not(condition) => f(Child::Condition(condition)),
+            Condition::Search(search) => search.children_mut(f),
         }
     }
 
-    /// The table names and aliases the condition's subqueries bind.
-    pub(crate) fn names(&self, out: &mut Vec<String>) {
-        match self {
-            Condition::Compare(left, _, right) | Condition::DistinctFrom { left, right, .. } => {
-                left.names(out);
-                right.names(out);
-            }
-            Condition::In { expr, list, .. } => {
-                expr.names(out);
-                if let InList::Query(query) = list {
-                    query.names(out);
-                }
-            }
-            Condition::Null { expr, .. } | Condition::Like { expr, .. } | Condition::Expr(expr) => expr.names(out),
-            Condition::Exists { query, .. } => query.names(out),
-            Condition::All(conditions) | Condition::Any(conditions) => {
-                conditions.iter().for_each(|c| c.names(out));
-            }
-            Condition::Not(condition) => condition.names(out),
-            _ => {}
-        }
+    /// See [`Expr::rename_table`].
+    pub(crate) fn rename_table(&mut self, from: &str, to: &str) {
+        self.children_mut(&mut |child| child.rename_table(from, to));
+    }
+}
+
+impl<V> TextSearch<V> {
+    fn children_mut(&mut self, f: &mut impl FnMut(Child<'_, V>)) {
+        self.columns.iter_mut().for_each(|e| f(Child::Expr(e)));
+        f(Child::Expr(&mut self.terms));
     }
 }
 
 impl<V> Query<V> {
-    /// See [`Expr::rename_table`].
-    pub(crate) fn rename_table(&mut self, from: &str, to: &str) {
+    /// Calls `f` with each select of the query.
+    fn children_mut(&mut self, f: &mut impl FnMut(Child<'_, V>)) {
         match self {
-            Query::Select(select) => select.rename_table(from, to),
+            Query::Select(select) => f(Child::Select(select)),
             Query::Union(union) => {
-                union.first.rename_table(from, to);
-                for (_, select) in &mut union.rest {
-                    select.rename_table(from, to);
-                }
+                f(Child::Select(&mut union.first));
+                union.rest.iter_mut().for_each(|(_, select)| f(Child::Select(select)));
             }
         }
     }
+}
 
-    fn names(&self, out: &mut Vec<String>) {
+impl<V> Child<'_, V> {
+    fn rename_table(self, from: &str, to: &str) {
         match self {
-            Query::Select(select) => select.names(out),
-            Query::Union(union) => {
-                union.first.names(out);
-                union.rest.iter().for_each(|(_, select)| select.names(out));
-            }
+            Child::Expr(expr) => expr.rename_table(from, to),
+            Child::Condition(condition) => condition.rename_table(from, to),
+            Child::Select(select) => select.rename_table(from, to),
+        }
+    }
+
+    fn names(self, out: &mut Vec<String>) {
+        match self {
+            Child::Expr(expr) => expr.children_mut(&mut |child| child.names(out)),
+            Child::Condition(condition) => condition.children_mut(&mut |child| child.names(out)),
+            Child::Select(select) => select.names(out),
         }
     }
 }
@@ -883,6 +858,28 @@ impl<V> Source<V> {
 }
 
 impl<V> Select<V> {
+    /// Calls `f` with each expression, condition and select inside the select's clauses, and
+    /// the selects of the subqueries it reads from.
+    pub(crate) fn children_mut(&mut self, f: &mut impl FnMut(Child<'_, V>)) {
+        if let Distinct::On(exprs) = &mut self.distinct {
+            exprs.iter_mut().for_each(|e| f(Child::Expr(e)));
+        }
+        self.columns.iter_mut().for_each(|s| f(Child::Expr(&mut s.expr)));
+        let joins = self.joins.iter_mut().map(|join| (&mut join.source, join.on.as_mut()));
+        for (source, on) in self.from.as_mut().map(|source| (source, None)).into_iter().chain(joins) {
+            if let Source::Subquery(query, _) = source {
+                query.children_mut(f);
+            }
+            if let Some(on) = on {
+                f(Child::Condition(on));
+            }
+        }
+        self.filter.iter_mut().for_each(|c| f(Child::Condition(c)));
+        self.group_by.iter_mut().for_each(|e| f(Child::Expr(e)));
+        self.having.iter_mut().for_each(|c| f(Child::Condition(c)));
+        self.order_by.iter_mut().for_each(|o| f(Child::Expr(&mut o.expr)));
+    }
+
     /// Whether the select names a table or alias `name` itself.
     fn binds(&self, name: &str) -> bool {
         self.from
@@ -893,39 +890,16 @@ impl<V> Select<V> {
 
     /// See [`Expr::rename_table`].
     pub(crate) fn rename_table(&mut self, from: &str, to: &str) {
-        if self.binds(from) {
-            return;
+        if !self.binds(from) {
+            self.children_mut(&mut |child| child.rename_table(from, to));
         }
-        if let Distinct::On(exprs) = &mut self.distinct {
-            exprs.iter_mut().for_each(|e| e.rename_table(from, to));
-        }
-        self.columns.iter_mut().for_each(|s| s.expr.rename_table(from, to));
-        for join in &mut self.joins {
-            if let Some(on) = &mut join.on {
-                on.rename_table(from, to);
-            }
-        }
-        self.filter.iter_mut().for_each(|c| c.rename_table(from, to));
-        self.group_by.iter_mut().for_each(|e| e.rename_table(from, to));
-        self.having.iter_mut().for_each(|c| c.rename_table(from, to));
-        self.order_by.iter_mut().for_each(|o| o.expr.rename_table(from, to));
     }
 
     /// The table names and aliases the select and its subqueries bind.
-    pub(crate) fn names(&self, out: &mut Vec<String>) {
+    pub(crate) fn names(&mut self, out: &mut Vec<String>) {
         for source in self.from.iter().chain(self.joins.iter().map(|j| &j.source)) {
             out.push(source.binding().to_owned());
-            if let Source::Subquery(query, _) = source {
-                query.names(out);
-            }
         }
-        self.columns.iter().for_each(|s| s.expr.names(out));
-        for join in &self.joins {
-            if let Some(on) = &join.on {
-                on.names(out);
-            }
-        }
-        self.filter.iter().for_each(|c| c.names(out));
-        self.having.iter().for_each(|c| c.names(out));
+        self.children_mut(&mut |child| child.names(out));
     }
 }

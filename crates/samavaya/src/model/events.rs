@@ -156,9 +156,6 @@ pub async fn without_events<F: Future>(future: F) -> F::Output {
 }
 
 fn dispatch(kind: EventKind, model: &'static str, payload: Rc<dyn Any>) {
-    if scope::is_quiet() {
-        return;
-    }
     // This thread's copy, so no reference count is shared with other cores.
     let cached = SINK.get();
     let Some(sink) = cached.as_deref() else {
@@ -178,22 +175,55 @@ fn dispatch(kind: EventKind, model: &'static str, payload: Rc<dyn Any>) {
     }
 }
 
-pub(crate) fn created<M: Model>(model: M) {
-    dispatch(EventKind::Created, M::NAME, Rc::new(Created { model }));
+/// Whether an event reported now would reach a sink: one is installed, and the scope isn't
+/// quiet. Writes check it before cloning models for an event.
+fn enabled() -> bool {
+    !scope::is_quiet() && SINK.get().is_some()
 }
 
-pub(crate) fn updated<M: Model>(model: M, changes: Changes<M>) {
-    dispatch(EventKind::Updated, M::NAME, Rc::new(Updated { model, changes }));
+pub(crate) fn created<M: Model>(model: &M) {
+    if enabled() {
+        dispatch(EventKind::Created, M::NAME, Rc::new(Created { model: model.clone() }));
+    }
 }
 
-pub(crate) fn deleted<M: Model>(model: M) {
-    dispatch(EventKind::Deleted, M::NAME, Rc::new(Deleted { model }));
+/// `model` after an update, and the columns that changed from `before`.
+pub(crate) fn updated<M: Model>(model: &M, before: M, columns: Vec<&'static str>) {
+    if enabled() {
+        let changes = Changes {
+            before,
+            after: model.clone(),
+            columns,
+        };
+        dispatch(
+            EventKind::Updated,
+            M::NAME,
+            Rc::new(Updated {
+                model: model.clone(),
+                changes,
+            }),
+        );
+    }
 }
 
-pub(crate) fn force_deleted<M: Model>(model: M) {
-    dispatch(EventKind::ForceDeleted, M::NAME, Rc::new(ForceDeleted { model }));
+pub(crate) fn deleted<M: Model>(model: &M) {
+    if enabled() {
+        dispatch(EventKind::Deleted, M::NAME, Rc::new(Deleted { model: model.clone() }));
+    }
 }
 
-pub(crate) fn restored<M: Model>(model: M) {
-    dispatch(EventKind::Restored, M::NAME, Rc::new(Restored { model }));
+pub(crate) fn force_deleted<M: Model>(model: &M) {
+    if enabled() {
+        dispatch(
+            EventKind::ForceDeleted,
+            M::NAME,
+            Rc::new(ForceDeleted { model: model.clone() }),
+        );
+    }
+}
+
+pub(crate) fn restored<M: Model>(model: &M) {
+    if enabled() {
+        dispatch(EventKind::Restored, M::NAME, Rc::new(Restored { model: model.clone() }));
+    }
 }

@@ -818,19 +818,21 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
                     &parent.#ident
                 }
                 static DEFINITION: #private::Definition<#name, #related, #key_ty> = #private::Definition {
-                    name: #full_name,
-                    kind: #private::Kind::#kind,
-                    parent_column: #parent_column,
-                    related_column: #related_column,
+                    meta: #private::Meta {
+                        name: #full_name,
+                        kind: #private::Kind::#kind,
+                        parent_column: #parent_column,
+                        related_column: #related_column,
+                        pivot: #pivot,
+                        filter: #filter,
+                        of_many: #of_many,
+                        morph: #morph_condition,
+                        with_trashed: #with_trashed,
+                        slot,
+                        slot_ref,
+                    },
                     parent_key,
                     related_key,
-                    pivot: #pivot,
-                    filter: #filter,
-                    of_many: #of_many,
-                    morph: #morph_condition,
-                    with_trashed: #with_trashed,
-                    slot,
-                    slot_ref,
                     assign: #assign,
                     draft: #draft,
                 };

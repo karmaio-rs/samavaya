@@ -1,6 +1,6 @@
 //! The query builder's clauses.
 
-use std::any::Any as AnyType;
+use crate::model::relation::Loader;
 use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -27,8 +27,8 @@ use crate::sql::ast::{self, Distinct, Function, Join, JoinKind, Lock, LockMode, 
 pub struct Builder<M = (), DB: Backend = Any> {
     pub(crate) select: Select<Value<DB>>,
     pub(crate) on: On<DB>,
-    /// A model query's eager loads and relation aggregates, each a `model::relation::LoaderBox<M>`.
-    pub(crate) eager: Vec<Rc<dyn AnyType>>,
+    /// A model query's eager loads and relation aggregates.
+    pub(crate) eager: Vec<Rc<dyn Loader<M>>>,
     /// The columns a create through this relation query sets: the parent's key, and the columns
     /// the relation's filter compares with a value.
     pub(crate) defaults: Vec<(&'static str, ast::Expr<Value<DB>>)>,
