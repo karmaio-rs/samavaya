@@ -415,6 +415,11 @@ fn signs_in_with_each_password_plugin() {
 
         for (name, plugin) in &mariadb_plugins {
             let options = options(&url).username(name).password(&format!("{plugin} secret"));
+            if !cfg!(feature = "mysql-ed25519") {
+                let refused = MySqlConnection::connect_with(&options).await;
+                assert!(matches!(refused, Err(Error::Configuration(_))), "{plugin}: {refused:?}");
+                continue;
+            }
             let mut conn = MySqlConnection::connect_with(&options)
                 .await
                 .unwrap_or_else(|error| panic!("{plugin}: {error}"));

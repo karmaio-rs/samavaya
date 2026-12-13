@@ -31,8 +31,8 @@ const PARSEC_SALT_LEN: usize = 18;
 const PARSEC_MAX_FACTOR: u8 = 20;
 
 /// Answers a `client_ed25519` challenge: the 64-byte signature of the server nonce.
-pub(super) fn ed25519_response(password: &str, nonce: &[u8]) -> Vec<u8> {
-    sign(password.as_bytes(), nonce).to_vec()
+pub(super) fn ed25519_response(password: &str, nonce: &[u8]) -> Result<Vec<u8>, Error> {
+    Ok(sign(password.as_bytes(), nonce).to_vec())
 }
 
 /// Answers a `parsec` ext-salt packet: the client nonce, then the signature of both nonces.
@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn ed25519_response_signs_the_nonce() {
         let nonce = [7_u8; NONCE_LEN];
-        let response = ed25519_response("secret", &nonce);
+        let response = ed25519_response("secret", &nonce).expect("response");
         let signature: [u8; 64] = response.as_slice().try_into().expect("64 bytes");
         assert!(verifies(&public_key(b"secret"), &nonce, &signature));
         assert!(!verifies(&public_key(b"wrong"), &nonce, &signature));

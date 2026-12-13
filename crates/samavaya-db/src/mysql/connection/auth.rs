@@ -41,7 +41,7 @@ impl AuthPlugin {
             AuthPlugin::Ed25519 => {
                 let nonce = concat(nonce);
                 if nonce.len() == mariadb_auth::NONCE_LEN {
-                    Ok(mariadb_auth::ed25519_response(password, &nonce))
+                    mariadb_auth::ed25519_response(password, &nonce)
                 } else {
                     Ok(Vec::new())
                 }

@@ -36,8 +36,6 @@ mysql = [
     "_net",
     "dep:bitflags",
     "dep:bytes",
-    "dep:curve25519-dalek",
-    "dep:hmac",
     "dep:getrandom",
     "dep:sha1",
     "dep:sha2",
@@ -47,6 +45,9 @@ mysql = [
 # RSA password encryption for MySQL's `caching_sha2_password` and `sha256_password` over
 # plaintext connections. Not needed over TLS.
 mysql-rsa = ["mysql", "dep:rsa", "getrandom/sys_rng"]
+# MariaDB's Ed25519 logins, `client_ed25519` and `parsec`. Without it, connecting as a user
+# with either plugin fails with a configuration error.
+mysql-ed25519 = ["mysql", "dep:curve25519-dalek", "dep:hmac"]
 # zlib protocol compression for MySQL, enabled per connection with
 # `MySqlConnectOptions::compression`. Pure Rust; no C toolchain needed.
 mysql-compression = ["mysql", "dep:flate2"]

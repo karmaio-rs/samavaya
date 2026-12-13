@@ -19,7 +19,28 @@ mod auth;
 mod compression;
 mod establish;
 mod executor;
+#[cfg(feature = "mysql-ed25519")]
 mod mariadb_auth;
+#[cfg(not(feature = "mysql-ed25519"))]
+mod mariadb_auth {
+    //! Stands in for MariaDB's Ed25519 logins without the `mysql-ed25519` feature.
+
+    use crate::error::Error;
+
+    pub(super) const NONCE_LEN: usize = 32;
+
+    fn disabled() -> Error {
+        Error::Configuration("MariaDB's `client_ed25519` and `parsec` logins need the `mysql-ed25519` feature".into())
+    }
+
+    pub(super) fn ed25519_response(_password: &str, _nonce: &[u8]) -> Result<Vec<u8>, Error> {
+        Err(disabled())
+    }
+
+    pub(super) fn parsec_response(_password: &str, _server_nonce: &[u8], _ext_salt: &[u8]) -> Result<Vec<u8>, Error> {
+        Err(disabled())
+    }
+}
 mod stream;
 mod tls;
 
