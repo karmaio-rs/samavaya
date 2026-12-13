@@ -1,12 +1,14 @@
 //! Model events, delivered to a sink the application installs (decision 0011).
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 
 use super::{Changes, Model};
 use crate::db::scope::{self, Kind};
+use crate::global::{Cached, Global};
 
 /// A model was inserted.
 #[derive(Debug, Clone)]
@@ -135,11 +137,17 @@ pub trait EventSink: Send + Sync + 'static {
     }
 }
 
-static SINK: RwLock<Option<Arc<dyn EventSink>>> = RwLock::new(None);
+type Sink = Option<Arc<dyn EventSink>>;
+
+thread_local! {
+    static SINK_CACHE: RefCell<Cached<Sink>> = const { RefCell::new(Cached::new()) };
+}
+
+static SINK: Global<Sink, Sink> = Global::new(None, &SINK_CACHE, Clone::clone);
 
 /// Installs `sink` for the whole process, replacing any before it.
 pub fn set_event_sink(sink: impl EventSink) {
-    *SINK.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(sink));
+    SINK.update(|current| *current = Some(Arc::new(sink)));
 }
 
 /// Runs `future` without reporting model events. Hooks still run.
@@ -151,7 +159,9 @@ fn dispatch(kind: EventKind, model: &'static str, payload: Rc<dyn Any>) {
     if scope::is_quiet() {
         return;
     }
-    let Some(sink) = SINK.read().unwrap_or_else(PoisonError::into_inner).clone() else {
+    // This thread's copy, so no reference count is shared with other cores.
+    let cached = SINK.get();
+    let Some(sink) = cached.as_deref() else {
         return;
     };
 
@@ -159,7 +169,9 @@ fn dispatch(kind: EventKind, model: &'static str, payload: Rc<dyn Any>) {
     sink.dispatched(&event);
     match scope::innermost_transaction() {
         Some((shared, depth)) => shared.defer(depth, async move {
-            sink.committed(&event);
+            if let Some(sink) = cached.as_deref() {
+                sink.committed(&event);
+            }
             Ok(())
         }),
         None => sink.committed(&event),

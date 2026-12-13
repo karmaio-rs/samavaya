@@ -27,9 +27,10 @@
 //! Encrypted values can't be compared in queries, since each encryption differs; test them
 //! with `is_null`, or look secrets up through a separate hash column.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
@@ -44,6 +45,7 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
+use crate::global::{Cached, Global};
 
 /// The format's version, the payload's first byte.
 const VERSION: u8 = 1;
@@ -120,7 +122,11 @@ struct Keys {
     previous: Vec<Cipher>,
 }
 
-static KEYS: RwLock<Option<Arc<Keys>>> = RwLock::new(None);
+thread_local! {
+    static KEYS_CACHE: RefCell<Cached<Option<Arc<Keys>>>> = const { RefCell::new(Cached::new()) };
+}
+
+static KEYS: Global<Option<Arc<Keys>>, Option<Arc<Keys>>> = Global::new(None, &KEYS_CACHE, Clone::clone);
 
 /// Sets the key that encrypts values, and the previous keys that still decrypt them, for the
 /// whole process, replacing any set before. kavi calls it from its configuration.
@@ -129,13 +135,13 @@ pub fn set_key(key: Key, previous: impl IntoIterator<Item = Key>) {
         current: Cipher::new(&key),
         previous: previous.into_iter().map(|key| Cipher::new(&key)).collect(),
     };
-    *KEYS.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(keys));
+    KEYS.update(|current| *current = Some(Arc::new(keys)));
 }
 
-fn keys() -> std::result::Result<Arc<Keys>, BoxDynError> {
-    KEYS.read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+/// The keys in this thread's copy, `KEYS.get()`.
+fn keys(cached: &Option<Arc<Keys>>) -> std::result::Result<&Keys, BoxDynError> {
+    cached
+        .as_deref()
         .ok_or_else(|| "no encryption key is set: call `samavaya::crypt::set_key` first".into())
 }
 
@@ -145,7 +151,8 @@ fn keys() -> std::result::Result<Arc<Keys>, BoxDynError> {
 ///
 /// Returns an error if no key is set.
 pub fn encrypt(plaintext: &[u8]) -> std::result::Result<String, BoxDynError> {
-    let keys = keys()?;
+    let cached = KEYS.get();
+    let keys = keys(&cached)?;
     let nonce: [u8; NONCE] = rand::random();
     let ciphertext = keys
         .current
@@ -167,7 +174,8 @@ pub fn encrypt(plaintext: &[u8]) -> std::result::Result<String, BoxDynError> {
 /// Returns an error if no key is set, the text isn't a payload, no key set has its id, or it
 /// doesn't decrypt (it was changed, or written under another key with the same id).
 pub fn decrypt(payload: &str) -> std::result::Result<(Vec<u8>, bool), BoxDynError> {
-    let keys = keys()?;
+    let cached = KEYS.get();
+    let keys = keys(&cached)?;
     let payload = STANDARD
         .decode(payload)
         .map_err(|_| "an encrypted value isn't base64")?;

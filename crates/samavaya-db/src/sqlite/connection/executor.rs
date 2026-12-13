@@ -21,14 +21,14 @@ impl<'c> Executor<'c> for &'c mut SqliteConnection {
 
         try_stream! {
             let arguments = arguments?;
-            let rows = self
+            let mut rows = self
                 .worker
                 .execute(sql, arguments, self.row_channel_size, persistent, None)
                 .await?;
 
             // Dropping the stream drops the receiver, which stops the worker stepping the
             // statement.
-            while let Ok(result) = rows.recv_async().await {
+            while let Some(result) = rows.recv().await {
                 r#yield!(result?);
             }
 
@@ -44,12 +44,12 @@ impl<'c> Executor<'c> for &'c mut SqliteConnection {
         let persistent = query.persistent() && arguments.is_some();
         let sql = query.sql();
 
-        let rows = self
+        let mut rows = self
             .worker
             .execute(sql, arguments, self.row_channel_size, persistent, Some(1))
             .await?;
 
-        while let Ok(result) = rows.recv_async().await {
+        while let Some(result) = rows.recv().await {
             if let Either::Right(row) = result? {
                 return Ok(Some(row));
             }

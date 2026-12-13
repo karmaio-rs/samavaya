@@ -203,7 +203,7 @@ mod postgres {
             .await?;
         if let Some(table) = table {
             // `pg_dump` finds tables outside the search path, so this names the schema.
-            let mut conn = Box::pin(connection.pool().acquire()).await?;
+            let mut conn = connection.pool().acquire().await?;
             let rows = inspect::query(
                 &mut conn,
                 Dialect::Postgres,

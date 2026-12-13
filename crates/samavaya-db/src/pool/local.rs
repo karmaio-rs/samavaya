@@ -340,7 +340,9 @@ impl<DB: Database> LocalPool<DB> {
 
             let connect_options = self.shared.connect_options();
 
-            match connect_options.connect().await {
+            // Boxed: connecting and authenticating is the largest future a driver has, and inline it
+            // would make every acquire, and every future that awaits one, kilobytes larger.
+            match Box::pin(connect_options.connect()).await {
                 Ok(mut raw) => {
                     let meta = PoolConnectionMetadata {
                         age: Duration::ZERO,

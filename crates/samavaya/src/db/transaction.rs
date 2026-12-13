@@ -140,7 +140,7 @@ impl Shared {
     pub(crate) async fn pin(entry: &Entry) -> Result<Rc<Shared>> {
         Ok(Rc::new(Shared {
             name: entry.name.clone(),
-            conn: Mutex::new(Box::pin(entry.pool.acquire()).await?),
+            conn: Mutex::new(entry.pool.acquire().await?),
             state: RefCell::default(),
         }))
     }
@@ -164,7 +164,7 @@ impl Shared {
             parent: PhantomData,
         };
 
-        match Box::pin(Manager::begin(&mut conn, statement)).await {
+        match Manager::begin(&mut conn, statement).await {
             Ok(()) => Ok(tx),
             Err(error) => {
                 // The driver restores its depth before failing: there is nothing to roll back.
@@ -250,8 +250,8 @@ impl Target {
         E: 'q + Execute<'q, Any>,
     {
         match self {
-            Self::Transaction(shared) => Box::pin(shared.lock().await?.execute(query)).await,
-            Self::Pool(entry) => Box::pin(entry.pool.execute(query)).await,
+            Self::Transaction(shared) => shared.lock().await?.execute(query).await,
+            Self::Pool(entry) => entry.pool.execute(query).await,
         }
     }
 
@@ -260,8 +260,8 @@ impl Target {
         E: 'q + Execute<'q, Any>,
     {
         match self {
-            Self::Transaction(shared) => Box::pin(shared.lock().await?.fetch_all(query)).await,
-            Self::Pool(entry) => Box::pin(entry.pool.fetch_all(query)).await,
+            Self::Transaction(shared) => shared.lock().await?.fetch_all(query).await,
+            Self::Pool(entry) => entry.pool.fetch_all(query).await,
         }
     }
 
@@ -270,8 +270,8 @@ impl Target {
         E: 'q + Execute<'q, Any>,
     {
         match self {
-            Self::Transaction(shared) => Box::pin(shared.lock().await?.fetch_optional(query)).await,
-            Self::Pool(entry) => Box::pin(entry.pool.fetch_optional(query)).await,
+            Self::Transaction(shared) => shared.lock().await?.fetch_optional(query).await,
+            Self::Pool(entry) => entry.pool.fetch_optional(query).await,
         }
     }
 
@@ -281,8 +281,8 @@ impl Target {
         parameters: &[AnyTypeInfo],
     ) -> Result<AnyStatement, samavaya_db::Error> {
         match self {
-            Self::Transaction(shared) => Box::pin(shared.lock().await?.prepare_with(sql, parameters)).await,
-            Self::Pool(entry) => Box::pin(entry.pool.prepare_with(sql, parameters)).await,
+            Self::Transaction(shared) => shared.lock().await?.prepare_with(sql, parameters).await,
+            Self::Pool(entry) => entry.pool.prepare_with(sql, parameters).await,
         }
     }
 }
@@ -308,7 +308,7 @@ impl Transaction<'_> {
     pub(crate) async fn begin_root(entry: &Entry) -> Result<Transaction<'static>> {
         let shared = Rc::new(Shared {
             name: entry.name.clone(),
-            conn: Mutex::new(Box::pin(entry.pool.acquire()).await?),
+            conn: Mutex::new(entry.pool.acquire().await?),
             state: RefCell::default(),
         });
 
@@ -388,7 +388,7 @@ impl Transaction<'_> {
                 Ordering::Equal => {}
             }
 
-            Box::pin(Manager::commit(&mut conn)).await?;
+            Manager::commit(&mut conn).await?;
             self.open = false;
 
             let mut state = shared.state.borrow_mut();
@@ -416,7 +416,7 @@ impl Transaction<'_> {
                     return Err(Error::SavepointOpen);
                 }
 
-                Box::pin(Manager::commit(&mut conn)).await?;
+                Manager::commit(&mut conn).await?;
                 shared.state.borrow_mut().depth = 0;
             }
 
@@ -469,7 +469,7 @@ impl Transaction<'_> {
             }
         }
 
-        Box::pin(Manager::rollback(&mut conn)).await?;
+        Manager::rollback(&mut conn).await?;
         self.open = false;
         shared.state.borrow_mut().depth -= 1;
         Ok(())

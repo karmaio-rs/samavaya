@@ -5,6 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+use karmaio::sync::error::mpsc::TrySendError;
+use karmaio::sync::shared::{mpsc, oneshot};
+
 use crate::sql_str::SqlStr;
 use tracing::span::Span;
 
@@ -26,12 +29,11 @@ use crate::sqlite::connection::deserialize::{SchemaName, SqliteOwnedBuf, deseria
 //       OS resource usage. Low priority because a high concurrent load for SQLite3 is very
 //       unlikely.
 
-/// A reply channel for one command: a `flume` channel with room for its single message, so the
-/// worker never blocks sending it.
-type Reply<T> = flume::Sender<T>;
+/// A reply channel for one command: a oneshot channel, so the worker never blocks sending it.
+type Reply<T> = oneshot::Sender<T>;
 
 pub(crate) struct ConnectionWorker {
-    command_tx: flume::Sender<(Command, tracing::Span)>,
+    command_tx: mpsc::Sender<(Command, tracing::Span)>,
     pub(crate) shared: Arc<WorkerSharedState>,
     /// Rollbacks queued by dropped transactions while the command channel was full. They are
     /// sent before the next command.
@@ -66,7 +68,7 @@ enum Command {
         query: SqlStr,
         arguments: Option<SqliteArguments>,
         persistent: bool,
-        tx: flume::Sender<Result<Either<SqliteQueryResult, SqliteRow>, Error>>,
+        tx: mpsc::Sender<Result<Either<SqliteQueryResult, SqliteRow>, Error>>,
         limit: Option<usize>,
     },
     #[cfg(feature = "sqlite-deserialize")]
@@ -93,9 +95,8 @@ enum Command {
     },
     /// Lends the connection state to the caller until it sends it back.
     UnlockDb {
-        /// A zero-capacity channel: the handover completes only once the caller has taken the
-        /// state, and fails, returning it, if the caller has gone away.
-        tx: flume::Sender<(ConnectionState, Reply<ConnectionState>)>,
+        /// Wherever the lent state is dropped, even unreceived in this channel, it goes back.
+        tx: Reply<LentState>,
     },
     ClearCache {
         tx: Reply<()>,
@@ -110,7 +111,7 @@ enum Command {
 
 impl ConnectionWorker {
     pub(crate) async fn establish(params: EstablishParams) -> Result<Self, Error> {
-        let (establish_tx, establish_rx) = flume::bounded(1);
+        let (establish_tx, establish_rx) = oneshot::channel();
 
         let mut builder = thread::Builder::new().name(params.thread_name.clone());
 
@@ -120,7 +121,7 @@ impl ConnectionWorker {
         }
 
         builder.spawn(move || {
-            let (command_tx, command_rx) = flume::bounded(params.command_channel_size);
+            let (command_tx, mut command_rx) = mpsc::channel(params.command_channel_size.max(1));
 
             let mut conn = match params.establish() {
                 Ok(conn) => conn,
@@ -152,7 +153,7 @@ impl ConnectionWorker {
             // would rollback an already completed transaction.
             let mut ignore_next_start_rollback = false;
 
-            for (cmd, span) in command_rx {
+            while let Some((cmd, span)) = command_rx.blocking_recv() {
                 let _guard = span.enter();
                 match cmd {
                     Command::Prepare { query, tx } => {
@@ -172,7 +173,7 @@ impl ConnectionWorker {
                         let iter = match execute::iter(&mut conn, query, arguments, persistent) {
                             Ok(iter) => iter,
                             Err(e) => {
-                                tx.send(Err(e)).ok();
+                                tx.blocking_send(Err(e)).ok();
                                 continue;
                             }
                         };
@@ -181,7 +182,7 @@ impl ConnectionWorker {
                             None => {
                                 for res in iter {
                                     let has_error = res.is_err();
-                                    if tx.send(res).is_err() || has_error {
+                                    if tx.blocking_send(res).is_err() || has_error {
                                         break;
                                     }
                                 }
@@ -196,13 +197,13 @@ impl ConnectionWorker {
                                             rows_returned += 1;
                                             if rows_returned >= limit {
                                                 drop(iter);
-                                                let _ = tx.send(res);
+                                                let _ = tx.blocking_send(res);
                                                 break;
                                             }
                                         }
                                     }
                                     let has_error = res.is_err();
-                                    if tx.send(res).is_err() || has_error {
+                                    if tx.blocking_send(res).is_err() || has_error {
                                         break;
                                     }
                                 }
@@ -355,17 +356,19 @@ impl ConnectionWorker {
                         tx.send(()).ok();
                     }
                     Command::UnlockDb { tx } => {
-                        let (return_tx, return_rx) = flume::bounded(1);
+                        let (return_tx, return_rx) = oneshot::channel();
+                        let lent = LentState {
+                            state: Some(conn),
+                            return_tx: Some(return_tx),
+                        };
 
-                        conn = match tx.send((conn, return_tx)) {
-                            // Lent out: wait until the caller's handle is dropped.
-                            Ok(()) => match return_rx.recv() {
-                                Ok(conn) => conn,
-                                // The handle was leaked with the state; nothing is left to run.
-                                Err(_) => return,
-                            },
-                            // The caller gave up before taking it.
-                            Err(flume::SendError((conn, _))) => conn,
+                        // If the caller gave up, the unsent or unreceived handle drops, which sends
+                        // the state back like the caller's handle does once dropped.
+                        let _ = tx.send(lent);
+                        conn = match return_rx.blocking_recv() {
+                            Ok(conn) => conn,
+                            // The handle was leaked with the state; nothing is left to run.
+                            Err(_) => return,
                         };
                     }
                     Command::Ping { tx } => {
@@ -383,14 +386,14 @@ impl ConnectionWorker {
             }
         })?;
 
-        establish_rx.recv_async().await.map_err(|_| Error::WorkerCrashed)?
+        establish_rx.await.map_err(|_| Error::WorkerCrashed)?
     }
 
     /// Sends a command, after any rollback held back by [`start_rollback`](Self::start_rollback).
     async fn send(&mut self, command: Command) -> Result<(), Error> {
         self.flush().await?;
         self.command_tx
-            .send_async((command, Span::current()))
+            .send((command, Span::current()))
             .await
             .map_err(|_| Error::WorkerCrashed)
     }
@@ -404,7 +407,7 @@ impl ConnectionWorker {
     pub(crate) async fn flush(&mut self) -> Result<(), Error> {
         while self.pending_rollbacks > 0 {
             self.command_tx
-                .send_async((Command::Rollback { tx: None }, Span::current()))
+                .send((Command::Rollback { tx: None }, Span::current()))
                 .await
                 .map_err(|_| Error::WorkerCrashed)?;
             self.pending_rollbacks -= 1;
@@ -423,8 +426,8 @@ impl ConnectionWorker {
         chan_size: usize,
         persistent: bool,
         limit: Option<usize>,
-    ) -> Result<flume::Receiver<Result<Either<SqliteQueryResult, SqliteRow>, Error>>, Error> {
-        let (tx, rx) = flume::bounded(chan_size);
+    ) -> Result<mpsc::Receiver<Result<Either<SqliteQueryResult, SqliteRow>, Error>>, Error> {
+        let (tx, rx) = mpsc::channel(chan_size.max(1));
 
         self.send(Command::Execute {
             query,
@@ -473,11 +476,11 @@ impl ConnectionWorker {
             .try_send((Command::Rollback { tx: None }, Span::current()))
         {
             Ok(()) => Ok(()),
-            Err(flume::TrySendError::Full(_)) => {
+            Err(TrySendError::Full(_)) => {
                 self.pending_rollbacks = 1;
                 Ok(())
             }
-            Err(flume::TrySendError::Disconnected(_)) => Err(Error::WorkerCrashed),
+            Err(TrySendError::Closed(_)) => Err(Error::WorkerCrashed),
         }
     }
 
@@ -510,11 +513,11 @@ impl ConnectionWorker {
     where
         F: FnOnce(Reply<T>) -> Command,
     {
-        let (tx, rx) = flume::bounded(1);
+        let (tx, rx) = oneshot::channel();
 
         self.send(command(tx)).await?;
 
-        rx.recv_async().await.map_err(|_| Error::WorkerCrashed)
+        rx.await.map_err(|_| Error::WorkerCrashed)
     }
 
     async fn oneshot_cmd_with_ack<F, T>(&mut self, command: F) -> Result<T, Error>
@@ -534,24 +537,19 @@ impl ConnectionWorker {
 
     /// Borrows the connection state from the worker thread, which waits until it is returned.
     pub(crate) async fn unlock_db(&mut self) -> Result<LentState, Error> {
-        let (tx, rx) = flume::bounded(0);
+        let (tx, rx) = oneshot::channel();
 
         self.send(Command::UnlockDb { tx }).await?;
 
-        let (state, return_tx) = rx.recv_async().await.map_err(|_| Error::WorkerCrashed)?;
-
-        Ok(LentState {
-            state: Some(state),
-            return_tx,
-        })
+        rx.await.map_err(|_| Error::WorkerCrashed)
     }
 
     /// Asks the worker thread to shut down, returning a receiver that completes once it has
     /// closed the database.
     ///
     /// A `WorkerCrashed` error may be returned if the thread has already stopped.
-    pub(crate) async fn shutdown(&mut self) -> Result<flume::Receiver<()>, Error> {
-        let (tx, rx) = flume::bounded(1);
+    pub(crate) async fn shutdown(&mut self) -> Result<oneshot::Receiver<()>, Error> {
+        let (tx, rx) = oneshot::channel();
 
         self.send(Command::Shutdown { tx }).await?;
 
@@ -562,7 +560,7 @@ impl ConnectionWorker {
 /// The connection state, lent out by the worker thread. Dropping it sends it back.
 pub(crate) struct LentState {
     state: Option<ConnectionState>,
-    return_tx: Reply<ConnectionState>,
+    return_tx: Option<Reply<ConnectionState>>,
 }
 
 impl Deref for LentState {
@@ -581,10 +579,10 @@ impl DerefMut for LentState {
 
 impl Drop for LentState {
     fn drop(&mut self) {
-        if let Some(state) = self.state.take() {
-            // The channel has room for it, so this never blocks. If the worker is gone, the
-            // state is dropped here, closing the database.
-            let _ = self.return_tx.send(state);
+        if let (Some(state), Some(return_tx)) = (self.state.take(), self.return_tx.take()) {
+            // A oneshot send never blocks. If the worker is gone, the state is dropped here,
+            // closing the database.
+            let _ = return_tx.send(state);
         }
     }
 }
@@ -635,34 +633,35 @@ mod rendezvous_oneshot {
     #[derive(Debug)]
     pub(super) struct Canceled;
 
+    use karmaio::sync::shared::oneshot;
+
     pub(super) fn channel<T>() -> (Sender<T>, Receiver<T>) {
-        let (inner_tx, inner_rx) = flume::bounded(1);
+        let (inner_tx, inner_rx) = oneshot::channel();
         (Sender { inner: inner_tx }, Receiver { inner: inner_rx })
     }
 
     pub(super) struct Sender<T> {
-        inner: flume::Sender<(T, flume::Sender<()>)>,
+        inner: oneshot::Sender<(T, oneshot::Sender<()>)>,
     }
 
     impl<T> Sender<T> {
         /// Sends `value`, then blocks the calling thread until the receiver has taken it.
         pub(super) fn blocking_send(self, value: T) -> Result<(), Canceled> {
-            let (ack_tx, ack_rx) = flume::bounded(1);
+            let (ack_tx, ack_rx) = oneshot::channel();
+            // A receiver dropped before taking the value drops it with its acknowledgement
+            // sender, which ends the wait below.
             self.inner.send((value, ack_tx)).map_err(|_| Canceled)?;
-            // Without a sender, the channel is freed once the receiver is dropped, dropping an
-            // untaken value and its acknowledgement sender, which ends the wait below.
-            drop(self);
-            ack_rx.recv().map_err(|_| Canceled)
+            ack_rx.blocking_recv().map_err(|_| Canceled)
         }
     }
 
     pub(super) struct Receiver<T> {
-        inner: flume::Receiver<(T, flume::Sender<()>)>,
+        inner: oneshot::Receiver<(T, oneshot::Sender<()>)>,
     }
 
     impl<T> Receiver<T> {
         pub(super) async fn recv(self) -> Result<T, Canceled> {
-            let (value, ack_tx) = self.inner.recv_async().await.map_err(|_| Canceled)?;
+            let (value, ack_tx) = self.inner.await.map_err(|_| Canceled)?;
             // No await between taking the value and acknowledging it, so a dropped future cannot
             // leave the sender believing the value was lost.
             ack_tx.send(()).map_err(|_| Canceled)?;

@@ -474,3 +474,32 @@ fn using_connection_sets_the_default_for_a_future() {
         db::unregister("using-b");
     });
 }
+
+/// The size of the future `f` returns, without calling it.
+fn future_size<'a, A: ?Sized + 'a, F: Future>(_: impl FnOnce(&'a mut A) -> F) -> usize {
+    size_of::<F>()
+}
+
+/// Query futures hold the driver's futures inline, so a driver future that grows (opening a
+/// connection used to add 16 KB to every acquire) grows every query and model future that awaits
+/// one, until nested loads overflow a thread's stack in debug builds.
+#[test]
+fn query_futures_stay_small() {
+    fn rows(query: &mut db::Builder) -> impl Future + '_ {
+        query.rows()
+    }
+    fn first(query: &mut db::Builder) -> impl Future + '_ {
+        query.first::<(i64,)>()
+    }
+    fn begin(_: &mut ()) -> impl Future {
+        db::begin()
+    }
+
+    for (name, size) in [
+        ("rows", future_size::<'static, _, _>(rows)),
+        ("first", future_size::<'static, _, _>(first)),
+        ("begin", future_size::<'static, _, _>(begin)),
+    ] {
+        assert!(size <= 8 * 1024, "`{name}`'s future is {size} bytes");
+    }
+}

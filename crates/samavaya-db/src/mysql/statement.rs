@@ -8,7 +8,7 @@ use crate::mysql::{MySql, MySqlTypeInfo};
 use crate::sql_str::SqlStr;
 use crate::ustr::UStr;
 use either::Either;
-use std::sync::Arc;
+use std::rc::Rc;
 
 pub(crate) use crate::statement::*;
 
@@ -20,8 +20,8 @@ pub struct MySqlStatement {
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct MySqlStatementMetadata {
-    pub(crate) columns: Arc<Vec<MySqlColumn>>,
-    pub(crate) column_names: Arc<HashMap<UStr, usize>>,
+    pub(crate) columns: Rc<Vec<MySqlColumn>>,
+    pub(crate) column_names: Rc<HashMap<UStr, usize>>,
     pub(crate) parameters: usize,
 }
 

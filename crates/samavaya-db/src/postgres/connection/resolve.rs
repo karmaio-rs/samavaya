@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Display;
 use std::mem;
 use std::ops::ControlFlow;
+use std::rc::Rc;
 use std::sync::Arc;
 // NOTE: we should only use raw queries in this module because this may occur in the middle
 // of an existing extended query flow. Additionally, some third-party implementations don't
@@ -34,7 +35,7 @@ impl PgConnection {
         param_desc: Option<ParameterDescription>,
         row_desc: Option<RowDescription>,
         resolve_column_origin: bool,
-    ) -> Result<(Arc<PgStatementMetadata>, bool), Error> {
+    ) -> Result<(Rc<PgStatementMetadata>, bool), Error> {
         let param_types = param_desc.map_or_else(Default::default, |desc| desc.types);
 
         let fields = row_desc.map_or_else(Default::default, |desc| desc.fields);
@@ -114,7 +115,7 @@ impl PgConnection {
         }
 
         Ok((
-            Arc::new(PgStatementMetadata {
+            Rc::new(PgStatementMetadata {
                 columns,
                 column_names: column_names.into(),
                 parameters,

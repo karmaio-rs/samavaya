@@ -235,9 +235,6 @@ pub(crate) mod sealed {
 }
 
 /// The query methods, the same for every backend once the types are concrete.
-///
-/// The driver's futures are boxed: inline, they make every builder future tens of kilobytes in
-/// debug builds (`Any` holds each driver's), which overflows thread stacks once a few are nested.
 #[cfg(feature = "_backend")]
 macro_rules! run_methods {
     () => {
@@ -246,11 +243,7 @@ macro_rules! run_methods {
             sql: String,
             arguments: Self::Arguments,
         ) -> Result<Vec<Self::Row>, samavaya_db::Error> {
-            Box::pin(samavaya_db::Executor::fetch_all(
-                conn,
-                (samavaya_db::AssertSqlSafe(sql), Some(arguments)),
-            ))
-            .await
+            samavaya_db::Executor::fetch_all(conn, (samavaya_db::AssertSqlSafe(sql), Some(arguments))).await
         }
 
         async fn fetch_optional(
@@ -258,11 +251,7 @@ macro_rules! run_methods {
             sql: String,
             arguments: Self::Arguments,
         ) -> Result<Option<Self::Row>, samavaya_db::Error> {
-            Box::pin(samavaya_db::Executor::fetch_optional(
-                conn,
-                (samavaya_db::AssertSqlSafe(sql), Some(arguments)),
-            ))
-            .await
+            samavaya_db::Executor::fetch_optional(conn, (samavaya_db::AssertSqlSafe(sql), Some(arguments))).await
         }
 
         async fn execute(
@@ -270,11 +259,7 @@ macro_rules! run_methods {
             sql: String,
             arguments: Self::Arguments,
         ) -> Result<Self::QueryResult, samavaya_db::Error> {
-            Box::pin(samavaya_db::Executor::execute(
-                conn,
-                (samavaya_db::AssertSqlSafe(sql), Some(arguments)),
-            ))
-            .await
+            samavaya_db::Executor::execute(conn, (samavaya_db::AssertSqlSafe(sql), Some(arguments))).await
         }
 
         fn fetch(
@@ -290,7 +275,9 @@ macro_rules! run_methods {
         }
 
         async fn execute_unprepared(conn: &mut Self::Connection, sql: String) -> Result<(), samavaya_db::Error> {
-            Box::pin(samavaya_db::raw_sql(samavaya_db::AssertSqlSafe(sql)).execute(conn)).await?;
+            samavaya_db::raw_sql(samavaya_db::AssertSqlSafe(sql))
+                .execute(conn)
+                .await?;
             Ok(())
         }
 
@@ -372,7 +359,7 @@ macro_rules! impl_backend {
             }
 
             async fn acquire(pool: &Self::Pool) -> Result<Self::PoolConnection, samavaya_db::Error> {
-                Box::pin(pool.acquire()).await
+                pool.acquire().await
             }
 
             fn connection(conn: &mut AnyConnection) -> Option<&mut Self::Connection> {
@@ -506,7 +493,7 @@ impl sealed::Sealed for Any {
     }
 
     async fn acquire(pool: &AnyPool) -> Result<Self::PoolConnection, samavaya_db::Error> {
-        Box::pin(pool.acquire()).await
+        pool.acquire().await
     }
 
     fn connection(conn: &mut AnyConnection) -> Option<&mut AnyConnection> {

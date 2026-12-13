@@ -5,7 +5,7 @@ use crate::postgres::Postgres;
 use crate::postgres::column::ColumnIndex;
 use crate::postgres::error::Error;
 use crate::ustr::UStr;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use crate::Either;
 use crate::postgres::HashMap;
@@ -15,15 +15,13 @@ pub(crate) use crate::statement::Statement;
 #[derive(Debug, Clone)]
 pub struct PgStatement {
     pub(crate) sql: SqlStr,
-    pub(crate) metadata: Arc<PgStatementMetadata>,
+    pub(crate) metadata: Rc<PgStatementMetadata>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct PgStatementMetadata {
     pub(crate) columns: Vec<PgColumn>,
-    // This `Arc` is not redundant; it's used to avoid deep-copying this map for the `Any` backend.
-    // See `sqlx-postgres/src/any.rs`
-    pub(crate) column_names: Arc<HashMap<UStr, usize>>,
+    pub(crate) column_names: Rc<HashMap<UStr, usize>>,
     pub(crate) parameters: Vec<PgTypeInfo>,
 }
 

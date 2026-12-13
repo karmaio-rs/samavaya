@@ -12,6 +12,8 @@ pub mod crypt;
 #[cfg_attr(docsrs, doc(cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))))]
 pub mod db;
 mod error;
+#[cfg(any(feature = "_backend", feature = "crypt"))]
+mod global;
 #[cfg(feature = "hash")]
 #[cfg_attr(docsrs, doc(cfg(feature = "hash")))]
 pub mod hash;

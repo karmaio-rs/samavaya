@@ -72,9 +72,9 @@ sqlite-unbundled = ["_sqlite", "libsqlite3-sys/buildtime_bindgen"]
 # `sqlite-unbundled` instead.
 _sqlite = [
     "_backend",
+    "karmaio/sync",
     "dep:atoi",
     "dep:bytes",
-    "dep:flume",
     "dep:hashlink",
     "dep:indexmap",
     "dep:libsqlite3-sys",
@@ -109,7 +109,7 @@ uuid = ["dep:uuid"]
 
 [dependencies]
 either = { workspace = true }
-karmaio = { workspace = true }
+karmaio = { workspace = true, features = ["stream"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
@@ -122,7 +122,6 @@ memchr = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
 
 # SQLite
-flume = { workspace = true, optional = true }
 indexmap = { workspace = true, optional = true }
 libsqlite3-sys = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }

@@ -22,7 +22,7 @@ use crate::ustr::UStr;
 use bytes::Bytes;
 use either::Either;
 use karmaio::stream::Stream;
-use std::sync::Arc;
+use std::rc::Rc;
 
 impl MySqlConnection {
     async fn prepare_statement(&mut self, sql: &str) -> Result<(u32, MySqlStatementMetadata), Error> {
@@ -80,8 +80,8 @@ impl MySqlConnection {
         let id = ok.statement_id;
         let metadata = MySqlStatementMetadata {
             parameters: ok.params as usize,
-            columns: Arc::new(columns),
-            column_names: Arc::new(column_names),
+            columns: Rc::new(columns),
+            column_names: Rc::new(column_names),
         };
 
         Ok((id, metadata))
@@ -121,7 +121,7 @@ impl MySqlConnection {
             // make a slot for the shared column data
             // as long as a reference to a row is not held past one iteration, this enables us
             // to re-use this memory freely between result sets
-            let mut columns = Arc::new(Vec::new());
+            let mut columns = Rc::new(Vec::new());
 
             let format = if let Some(arguments) = arguments {
                 if persistent && self.inner.cache_statement.is_enabled() {
@@ -225,7 +225,7 @@ impl MySqlConnection {
 
                 // Always reload column names, even for prepared statements (the schema
                 // may change between PREPARE and EXECUTE).
-                let column_names = Arc::new(recv_result_metadata(&mut self.inner.stream, num_columns, Arc::make_mut(&mut columns)).await?);
+                let column_names = Rc::new(recv_result_metadata(&mut self.inner.stream, num_columns, Rc::make_mut(&mut columns)).await?);
 
                 // finally, there will be none or many result-rows
                 loop {
@@ -264,8 +264,8 @@ impl MySqlConnection {
                     let v = Either::Right(MySqlRow {
                         row,
                         format,
-                        columns: Arc::clone(&columns),
-                        column_names: Arc::clone(&column_names),
+                        columns: Rc::clone(&columns),
+                        column_names: Rc::clone(&column_names),
                     });
 
                     logger.increment_rows_returned();
@@ -331,7 +331,7 @@ impl<'c> Executor<'c> for &'c mut MySqlConnection {
 
         Ok(MySqlStatement {
             sql,
-            // metadata has internal Arcs for expensive data structures
+            // metadata has internal Rcs for expensive data structures
             metadata: metadata.clone(),
         })
     }

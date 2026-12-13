@@ -256,7 +256,7 @@ impl Connection for SqliteConnection {
         // cover all references to the connection handle outside of the worker thread
         drop(self);
         // Ensure the worker thread has terminated
-        shutdown.recv_async().await.map_err(|_| Error::WorkerCrashed)
+        shutdown.await.map_err(|_| Error::WorkerCrashed)
     }
 
     async fn close_hard(self) -> Result<(), Error> {

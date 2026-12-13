@@ -18,16 +18,16 @@ use crate::postgres::{
 use crate::sql_str::SqlStr;
 use crate::stream::try_stream;
 use karmaio::stream::Stream;
-use std::sync::Arc;
+use std::rc::Rc;
 
 async fn prepare(
     conn: &mut PgConnection,
     sql: &str,
     arg_types: &[PgTypeInfo],
-    metadata: Option<Arc<PgStatementMetadata>>,
+    metadata: Option<Rc<PgStatementMetadata>>,
     persistent: bool,
     resolve_column_origin: bool,
-) -> Result<(StatementId, Arc<PgStatementMetadata>), Error> {
+) -> Result<(StatementId, Rc<PgStatementMetadata>), Error> {
     // if cache is disabled, persistent statements get an id but are never evicted
     // which causes a memory leak
     let id = if persistent && conn.inner.cache_statement.is_enabled() {
@@ -177,9 +177,9 @@ impl PgConnection {
         persistent: bool,
         // optional metadata that was provided by the user, this means they are reusing
         // a statement object
-        metadata: Option<Arc<PgStatementMetadata>>,
+        metadata: Option<Rc<PgStatementMetadata>>,
         resolve_column_origin: bool,
-    ) -> Result<(StatementId, Arc<PgStatementMetadata>), Error> {
+    ) -> Result<(StatementId, Rc<PgStatementMetadata>), Error> {
         if let Some(statement) = self.inner.cache_statement.get_mut(sql) {
             return Ok((*statement).clone());
         }
@@ -206,9 +206,9 @@ impl PgConnection {
         sql: &str,
         arguments: Option<&mut PgArguments>,
         persistent: bool,
-        metadata_opt: Option<Arc<PgStatementMetadata>>,
-    ) -> Result<(PgValueFormat, Arc<PgStatementMetadata>), Error> {
-        let metadata: Arc<PgStatementMetadata>;
+        metadata_opt: Option<Rc<PgStatementMetadata>>,
+    ) -> Result<(PgValueFormat, Rc<PgStatementMetadata>), Error> {
+        let metadata: Rc<PgStatementMetadata>;
 
         let format = if let Some(arguments) = arguments {
             // Check this before we write anything to the stream.
@@ -278,7 +278,7 @@ impl PgConnection {
             self.queue_simple_query(sql)?;
 
             // metadata starts out as "nothing"
-            metadata = Arc::new(PgStatementMetadata::default());
+            metadata = Rc::new(PgStatementMetadata::default());
 
             // and unprepared statements are text
             PgValueFormat::Text
@@ -294,7 +294,7 @@ impl PgConnection {
         query: SqlStr,
         mut arguments: Option<PgArguments>,
         persistent: bool,
-        metadata_opt: Option<Arc<PgStatementMetadata>>,
+        metadata_opt: Option<Rc<PgStatementMetadata>>,
     ) -> Result<impl Stream<Item = Result<Either<PgQueryResult, PgRow>, Error>> + '_, Error> {
         let mut logger = QueryLogger::new(query, self.inner.log_settings.clone());
         let sql = logger.sql().as_str();
@@ -395,7 +395,7 @@ impl PgConnection {
                         let row = PgRow {
                             data,
                             format,
-                            metadata: Arc::clone(&metadata),
+                            metadata: Rc::clone(&metadata),
                         };
 
                         r#yield!(Either::Right(row));
@@ -430,7 +430,7 @@ impl<'c> Executor<'c> for &'c mut PgConnection {
     where
         E: 'q + Execute<'q, Self::Database>,
     {
-        let metadata = query.statement().map(|s| Arc::clone(&s.metadata));
+        let metadata = query.statement().map(|s| Rc::clone(&s.metadata));
         let arguments = query.take_arguments().map_err(Error::Encode);
         let persistent = query.persistent();
         let sql = query.sql();
@@ -451,7 +451,7 @@ impl<'c> Executor<'c> for &'c mut PgConnection {
     where
         E: 'q + Execute<'q, Self::Database>,
     {
-        let metadata = query.statement().map(|s| Arc::clone(&s.metadata));
+        let metadata = query.statement().map(|s| Rc::clone(&s.metadata));
         let arguments = query.take_arguments().map_err(Error::Encode)?;
         let persistent = query.persistent();
         let sql = query.sql();

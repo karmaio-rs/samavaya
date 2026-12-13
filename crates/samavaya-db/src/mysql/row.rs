@@ -1,6 +1,6 @@
 // Ported from SQLx: sqlx-mysql/src/row.rs
 
-use std::sync::Arc;
+use std::rc::Rc;
 
 pub(crate) use crate::row::*;
 
@@ -14,8 +14,8 @@ use crate::ustr::UStr;
 pub struct MySqlRow {
     pub(crate) row: protocol::Row,
     pub(crate) format: MySqlValueFormat,
-    pub(crate) columns: Arc<Vec<MySqlColumn>>,
-    pub(crate) column_names: Arc<HashMap<UStr, usize>>,
+    pub(crate) columns: Rc<Vec<MySqlColumn>>,
+    pub(crate) column_names: Rc<HashMap<UStr, usize>>,
 }
 
 impl Row for MySqlRow {

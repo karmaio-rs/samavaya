@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Debug, Formatter};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::postgres::HashMap;
@@ -56,7 +57,7 @@ pub struct PgConnectionInner {
     next_statement_id: StatementId,
 
     // cache statement by query string to the id and columns
-    cache_statement: StatementCache<(StatementId, Arc<PgStatementMetadata>)>,
+    cache_statement: StatementCache<(StatementId, Rc<PgStatementMetadata>)>,
 
     // cache user-defined types by id <-> info
     cache_type_info: HashMap<Oid, PgTypeInfo>,

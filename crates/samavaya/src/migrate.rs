@@ -494,7 +494,7 @@ impl Migrator {
     pub async fn status(&self) -> Result<Vec<MigrationStatus>> {
         let connection = self.connection_handle()?;
         let applied = if crate::schema::on(&connection).has_table(&self.table).await? {
-            let mut conn = Box::pin(connection.pool().acquire()).await?;
+            let mut conn = connection.pool().acquire().await?;
             let dialect = Any::dialect(&conn);
             read_applied(&mut conn, dialect, &quoted_table(&self.table, dialect)).await?
         } else {

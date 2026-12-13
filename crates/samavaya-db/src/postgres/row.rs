@@ -7,13 +7,13 @@ use crate::postgres::statement::PgStatementMetadata;
 use crate::postgres::value::PgValueFormat;
 use crate::postgres::{PgColumn, PgValueRef, Postgres};
 pub(crate) use crate::row::Row;
-use std::sync::Arc;
+use std::rc::Rc;
 
 /// Implementation of [`Row`] for PostgreSQL.
 pub struct PgRow {
     pub(crate) data: DataRow,
     pub(crate) format: PgValueFormat,
-    pub(crate) metadata: Arc<PgStatementMetadata>,
+    pub(crate) metadata: Rc<PgStatementMetadata>,
 }
 
 impl Row for PgRow {
