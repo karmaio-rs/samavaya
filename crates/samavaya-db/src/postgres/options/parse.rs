@@ -2,13 +2,13 @@
 
 use crate::postgres::error::Error;
 use crate::postgres::{PgConnectOptions, PgSslMode};
+use crate::url::{Url, UrlBuf};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use std::net::IpAddr;
 use std::str::FromStr;
-use url::Url;
 
 impl PgConnectOptions {
-    pub(crate) fn parse_from_url(url: &Url) -> Result<Self, Error> {
+    pub(crate) fn parse_from_url(url: &Url<'_>) -> Result<Self, Error> {
         let mut options = Self::new_without_pgpass();
 
         if let Some(host) = url.host_str() {
@@ -37,7 +37,7 @@ impl PgConnectOptions {
             options = options.database(&percent_decode_str(path).decode_utf8().map_err(Error::config)?);
         }
 
-        for (key, value) in url.query_pairs().into_iter() {
+        for (key, value) in url.query_pairs() {
             match &*key {
                 "sslmode" | "ssl-mode" => {
                     options = options.ssl_mode(value.parse().map_err(Error::config)?);
@@ -101,35 +101,24 @@ impl PgConnectOptions {
         Ok(options)
     }
 
-    pub(crate) fn build_url(&self) -> Url {
-        let url_raw = match &self.socket {
-            Some(socket) => {
-                format!(
-                    "postgres://{}@{}:{}",
-                    self.username,
-                    utf8_percent_encode(&socket.to_string_lossy(), NON_ALPHANUMERIC),
-                    self.port
-                )
-            }
-            None => format!("postgres://{}@{}:{}", self.username, self.host, self.port),
+    pub(crate) fn build_url(&self) -> String {
+        let mut url = UrlBuf::new("postgres");
+        url.userinfo(&self.username, self.password.as_deref());
+
+        match &self.socket {
+            Some(socket) => url.host(
+                &utf8_percent_encode(&socket.to_string_lossy(), NON_ALPHANUMERIC).to_string(),
+                self.port,
+            ),
+            None => url.host(self.host.original(), self.port),
         };
 
-        let mut url =
-            Url::parse(&url_raw).unwrap_or_else(|e| panic!("BUG: generated un-parseable URL {url_raw:?}; error: {e}"));
-
-        if let Some(password) = &self.password {
-            let password = utf8_percent_encode(password, NON_ALPHANUMERIC).to_string();
-            let _ = url.set_password(Some(&password));
-        }
-
         if let Some(database) = &self.database {
-            url.set_path(database);
+            url.path(database);
         }
-
-        let mut url_query = url.query_pairs_mut();
 
         if let Some(hostaddr) = self.hostaddr {
-            url_query.append_pair("hostaddr", &hostaddr.to_string());
+            url.append_pair("hostaddr", &hostaddr.to_string());
         }
 
         let ssl_mode = match self.ssl_options.ssl_mode {
@@ -141,27 +130,23 @@ impl PgConnectOptions {
             PgSslMode::VerifyFull => "verify-full",
         };
 
-        url_query.append_pair("sslmode", ssl_mode);
+        url.append_pair("sslmode", ssl_mode);
 
         if let Some(ssl_root_cert) = &self.ssl_options.ssl_root_cert {
-            url_query.append_pair("sslrootcert", &ssl_root_cert.to_string());
+            url.append_pair("sslrootcert", &ssl_root_cert.to_string());
         }
 
         if let Some(ssl_client_cert) = &self.ssl_options.ssl_client_cert {
-            url_query.append_pair("sslcert", &ssl_client_cert.to_string());
+            url.append_pair("sslcert", &ssl_client_cert.to_string());
         }
 
         if let Some(ssl_client_key) = &self.ssl_options.ssl_client_key {
-            url_query.append_pair("sslkey", &ssl_client_key.to_string());
+            url.append_pair("sslkey", &ssl_client_key.to_string());
         }
 
-        url_query.append_pair("statement-cache-capacity", &self.statement_cache_capacity.to_string());
+        url.append_pair("statement-cache-capacity", &self.statement_cache_capacity.to_string());
 
-        url_query.finish();
-
-        drop(url_query);
-
-        url
+        url.finish()
     }
 }
 
@@ -169,9 +154,7 @@ impl FromStr for PgConnectOptions {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Error> {
-        let url: Url = s.parse().map_err(Error::config)?;
-
-        Self::parse_from_url(&url)
+        Self::parse_from_url(&Url::parse(s)?)
     }
 }
 
@@ -304,14 +287,10 @@ fn it_returns_the_parsed_url_when_socket() {
     let url = "postgres://username@%2Fvar%2Flib%2Fpostgres/database";
     let opts = PgConnectOptions::from_str(url).unwrap();
 
-    let mut expected_url = Url::parse(url).unwrap();
-    // PgConnectOptions defaults
-    let query_string = "sslmode=prefer&statement-cache-capacity=100";
-    let port = 5432;
-    expected_url.set_query(Some(query_string));
-    let _ = expected_url.set_port(Some(port));
-
-    assert_eq!(expected_url, opts.build_url());
+    assert_eq!(
+        opts.build_url(),
+        "postgres://username@%2Fvar%2Flib%2Fpostgres:5432/database?sslmode=prefer&statement-cache-capacity=100"
+    );
 }
 
 #[test]
@@ -319,12 +298,10 @@ fn it_returns_the_parsed_url_when_host() {
     let url = "postgres://username:p@ssw0rd@hostname:5432/database";
     let opts = PgConnectOptions::from_str(url).unwrap();
 
-    let mut expected_url = Url::parse(url).unwrap();
-    // PgConnectOptions defaults
-    let query_string = "sslmode=prefer&statement-cache-capacity=100";
-    expected_url.set_query(Some(query_string));
-
-    assert_eq!(expected_url, opts.build_url());
+    assert_eq!(
+        opts.build_url(),
+        "postgres://username:p%40ssw0rd@hostname:5432/database?sslmode=prefer&statement-cache-capacity=100"
+    );
 }
 
 #[test]
@@ -332,7 +309,7 @@ fn built_url_can_be_parsed() {
     let url = "postgres://username:p@ssw0rd@hostname:5432/database";
     let opts = PgConnectOptions::from_str(url).unwrap();
 
-    let parsed = PgConnectOptions::from_str(opts.build_url().as_ref());
+    let parsed = PgConnectOptions::from_str(&opts.build_url());
 
     assert!(parsed.is_ok());
 }
@@ -347,7 +324,7 @@ fn ipv6_url_round_trips() {
     assert_eq!(opts.host.stripped(), "2001:db8::1");
 
     assert_eq!(
-        opts.build_url().as_str(),
+        opts.build_url(),
         // `build_url()` adds some parameters that weren't in the URL originally,
         // but this should not be harmful
         "postgres://username:p%40ssw0rd@[2001:db8::1]:5432/database?sslmode=prefer&statement-cache-capacity=100"

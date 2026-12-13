@@ -6,27 +6,13 @@ use crate::executor::Executor;
 use crate::sql_str::AssertSqlSafe;
 use crate::sqlite::{SqliteConnectOptions, SqliteConnection};
 use std::fmt::Write;
-use std::str::FromStr;
 use std::time::Duration;
 use tracing::level_filters::LevelFilter;
-use url::Url;
 
 impl ConnectOptions for SqliteConnectOptions {
     type Connection = SqliteConnection;
 
-    fn from_url(url: &Url) -> Result<Self, Error> {
-        // SQLite URL parsing is handled specially;
-        // we want to treat the following URLs as equivalent:
-        //
-        // * sqlite:foo.db
-        // * sqlite://foo.db
-        //
-        // If we used `Url::path()`, the latter would return an empty string
-        // because `foo.db` gets parsed as the hostname.
-        Self::from_str(url.as_str())
-    }
-
-    fn to_url_lossy(&self) -> Url {
+    fn to_url_lossy(&self) -> String {
         self.build_url()
     }
 

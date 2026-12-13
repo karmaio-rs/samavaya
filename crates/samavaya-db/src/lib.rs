@@ -38,6 +38,8 @@ mod net;
 #[cfg(feature = "_backend")]
 mod statement_cache;
 #[cfg(feature = "_backend")]
+mod url;
+#[cfg(feature = "_backend")]
 mod ustr;
 
 #[cfg(feature = "_backend")]

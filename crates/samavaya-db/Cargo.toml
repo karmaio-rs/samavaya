@@ -99,7 +99,6 @@ either = { workspace = true }
 karmaio = { workspace = true, features = ["stream"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-url = { workspace = true }
 
 # Network backends
 bytes = { workspace = true, optional = true }

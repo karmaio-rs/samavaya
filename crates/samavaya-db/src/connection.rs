@@ -8,8 +8,6 @@ use std::time::Duration;
 
 use tracing::level_filters::LevelFilter;
 
-use url::Url;
-
 use crate::database::{Database, HasStatementCache};
 use crate::error::Error;
 use crate::sql_str::SqlSafeStr;
@@ -179,9 +177,6 @@ pub trait ConnectOptions: 'static + Send + Sync + FromStr<Err = Error> + Debug +
     /// The connection these options open.
     type Connection: Connection<Options = Self> + ?Sized;
 
-    /// Parse the `ConnectOptions` from a URL.
-    fn from_url(url: &Url) -> Result<Self, Error>;
-
     /// Get a connection URL that may be used to connect to the same database as this `ConnectOptions`.
     ///
     /// ### Note: Lossy
@@ -202,7 +197,7 @@ pub trait ConnectOptions: 'static + Send + Sync + FromStr<Err = Error> + Debug +
     ///
     /// Additional settings are driver-specific. Refer to the source of a given implementation
     /// to see which options are preserved in the URL.
-    fn to_url_lossy(&self) -> Url;
+    fn to_url_lossy(&self) -> String;
 
     /// Establish a new database connection with the options specified by `self`.
     async fn connect(&self) -> Result<Self::Connection, Error>

@@ -2,15 +2,15 @@
 
 use std::str::FromStr;
 
-use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
-use url::Url;
+use percent_encoding::percent_decode_str;
 
 use crate::mysql::{MySqlSslMode, error::Error};
+use crate::url::{Url, UrlBuf};
 
 use super::MySqlConnectOptions;
 
 impl MySqlConnectOptions {
-    pub(crate) fn parse_from_url(url: &Url) -> Result<Self, Error> {
+    pub(crate) fn parse_from_url(url: &Url<'_>) -> Result<Self, Error> {
         let mut options = Self::new();
 
         if let Some(host) = url.host_str() {
@@ -35,7 +35,7 @@ impl MySqlConnectOptions {
             options = options.database(&percent_decode_str(path).decode_utf8().map_err(Error::config)?);
         }
 
-        for (key, value) in url.query_pairs().into_iter() {
+        for (key, value) in url.query_pairs() {
             match &*key {
                 "sslmode" | "ssl-mode" => {
                     options = options.ssl_mode(value.parse().map_err(Error::config)?);
@@ -90,17 +90,13 @@ impl MySqlConnectOptions {
         Ok(options)
     }
 
-    pub(crate) fn build_url(&self) -> Url {
-        let mut url = Url::parse(&format!("mysql://{}@{}:{}", self.username, self.host, self.port))
-            .expect("BUG: generated un-parseable URL");
-
-        if let Some(password) = &self.password {
-            let password = utf8_percent_encode(password, NON_ALPHANUMERIC).to_string();
-            let _ = url.set_password(Some(&password));
-        }
+    pub(crate) fn build_url(&self) -> String {
+        let mut url = UrlBuf::new("mysql");
+        url.userinfo(&self.username, self.password.as_deref())
+            .host(self.host.original(), self.port);
 
         if let Some(database) = &self.database {
-            url.set_path(database);
+            url.path(database);
         }
 
         let ssl_mode = match self.ssl_options.ssl_mode {
@@ -110,41 +106,38 @@ impl MySqlConnectOptions {
             MySqlSslMode::VerifyCa => "VERIFY_CA",
             MySqlSslMode::VerifyIdentity => "VERIFY_IDENTITY",
         };
-        url.query_pairs_mut().append_pair("ssl-mode", ssl_mode);
+        url.append_pair("ssl-mode", ssl_mode);
 
         if let Some(ssl_ca) = &self.ssl_options.ssl_ca {
-            url.query_pairs_mut().append_pair("ssl-ca", &ssl_ca.to_string());
+            url.append_pair("ssl-ca", &ssl_ca.to_string());
         }
 
-        url.query_pairs_mut().append_pair("charset", &self.charset);
+        url.append_pair("charset", &self.charset);
 
         #[cfg(feature = "mysql-compression")]
         if self.compression == crate::mysql::MySqlCompression::Zlib {
-            url.query_pairs_mut().append_pair("compression", "zlib");
+            url.append_pair("compression", "zlib");
         }
 
         if let Some(collation) = &self.collation {
-            url.query_pairs_mut().append_pair("charset", collation);
+            url.append_pair("collation", collation);
         }
 
         if let Some(ssl_client_cert) = &self.ssl_options.ssl_client_cert {
-            url.query_pairs_mut()
-                .append_pair("ssl-cert", &ssl_client_cert.to_string());
+            url.append_pair("ssl-cert", &ssl_client_cert.to_string());
         }
 
         if let Some(ssl_client_key) = &self.ssl_options.ssl_client_key {
-            url.query_pairs_mut()
-                .append_pair("ssl-key", &ssl_client_key.to_string());
+            url.append_pair("ssl-key", &ssl_client_key.to_string());
         }
 
-        url.query_pairs_mut()
-            .append_pair("statement-cache-capacity", &self.statement_cache_capacity.to_string());
+        url.append_pair("statement-cache-capacity", &self.statement_cache_capacity.to_string());
 
         if let Some(socket) = &self.socket {
-            url.query_pairs_mut().append_pair("socket", &socket.to_string_lossy());
+            url.append_pair("socket", &socket.to_string_lossy());
         }
 
-        url
+        url.finish()
     }
 }
 
@@ -152,8 +145,7 @@ impl FromStr for MySqlConnectOptions {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Error> {
-        let url: Url = s.parse().map_err(Error::config)?;
-        Self::parse_from_url(&url)
+        Self::parse_from_url(&Url::parse(s)?)
     }
 }
 
@@ -178,12 +170,10 @@ fn it_returns_the_parsed_url() {
     let url = "mysql://username:p@ssw0rd@hostname:3306/database";
     let opts = MySqlConnectOptions::from_str(url).unwrap();
 
-    let mut expected_url = Url::parse(url).unwrap();
-    // MySqlConnectOptions defaults
-    let query_string = "ssl-mode=PREFERRED&charset=utf8mb4&statement-cache-capacity=100";
-    expected_url.set_query(Some(query_string));
-
-    assert_eq!(expected_url, opts.build_url());
+    assert_eq!(
+        opts.build_url(),
+        "mysql://username:p%40ssw0rd@hostname:3306/database?ssl-mode=PREFERRED&charset=utf8mb4&statement-cache-capacity=100"
+    );
 }
 
 #[test]
@@ -209,7 +199,7 @@ fn ipv6_url_round_trips() {
     assert_eq!(opts.host.stripped(), "2001:db8::1");
 
     assert_eq!(
-        opts.build_url().as_str(),
+        opts.build_url(),
         // `build_url()` adds some parameters that weren't in the URL originally,
         // but this should not be harmful
         "mysql://username:p%40ssw0rd@[2001:db8::1]:3306/database?ssl-mode=PREFERRED&charset=utf8mb4&statement-cache-capacity=100"

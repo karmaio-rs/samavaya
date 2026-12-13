@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use karmaio::stream::Stream;
 use tracing::level_filters::LevelFilter;
-use url::Url;
 
 use crate::Either;
 use crate::any::row::AnyRowKind;
@@ -201,34 +200,29 @@ impl FromStr for AnyConnectOptions {
     type Err = Error;
 
     fn from_str(url: &str) -> Result<Self, Error> {
-        let parsed = Url::parse(url).map_err(Error::config)?;
-        Self::from_url(&parsed)
+        let scheme = url.split_once(':').map_or(url, |(scheme, _)| scheme);
+        #[cfg(feature = "postgres")]
+        if Postgres::URL_SCHEMES.contains(&scheme) {
+            return url.parse().map(Self::Postgres);
+        }
+        #[cfg(feature = "mysql")]
+        if MySql::URL_SCHEMES.contains(&scheme) {
+            return url.parse().map(Self::MySql);
+        }
+        #[cfg(feature = "_sqlite")]
+        if Sqlite::URL_SCHEMES.contains(&scheme) {
+            return url.parse().map(Self::Sqlite);
+        }
+        Err(Error::Configuration(
+            format!("no enabled backend handles `{scheme}:` URLs").into(),
+        ))
     }
 }
 
 impl ConnectOptions for AnyConnectOptions {
     type Connection = AnyConnection;
 
-    fn from_url(url: &Url) -> Result<Self, Error> {
-        let scheme = url.scheme();
-        #[cfg(feature = "postgres")]
-        if Postgres::URL_SCHEMES.contains(&scheme) {
-            return PgConnectOptions::from_url(url).map(Self::Postgres);
-        }
-        #[cfg(feature = "mysql")]
-        if MySql::URL_SCHEMES.contains(&scheme) {
-            return MySqlConnectOptions::from_url(url).map(Self::MySql);
-        }
-        #[cfg(feature = "_sqlite")]
-        if Sqlite::URL_SCHEMES.contains(&scheme) {
-            return SqliteConnectOptions::from_url(url).map(Self::Sqlite);
-        }
-        Err(Error::Configuration(
-            format!("no enabled backend handles `{scheme}:` URLs").into(),
-        ))
-    }
-
-    fn to_url_lossy(&self) -> Url {
+    fn to_url_lossy(&self) -> String {
         dispatch!(self, AnyConnectOptions, o => o.to_url_lossy())
     }
 

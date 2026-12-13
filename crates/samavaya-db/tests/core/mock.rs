@@ -510,7 +510,11 @@ impl FromStr for MockOptions {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Error> {
-        Self::from_url(&s.parse().map_err(|error| Error::Configuration(Box::new(error)))?)
+        if s.starts_with("mock:") {
+            Ok(MockOptions::default())
+        } else {
+            Err(Error::Configuration(format!("unsupported URL `{s}`").into()))
+        }
     }
 }
 
@@ -525,18 +529,8 @@ impl ConnectOptions for MockOptions {
 
     type Connection = MockConnection;
 
-    fn from_url(url: &url::Url) -> Result<Self, Error> {
-        if url.scheme() == "mock" {
-            Ok(MockOptions::default())
-        } else {
-            Err(Error::Configuration(
-                format!("unsupported scheme `{}`", url.scheme()).into(),
-            ))
-        }
-    }
-
-    fn to_url_lossy(&self) -> url::Url {
-        "mock://".parse().expect("valid URL")
+    fn to_url_lossy(&self) -> String {
+        "mock://".to_owned()
     }
 
     async fn connect(&self) -> Result<MockConnection, Error> {

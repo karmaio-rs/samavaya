@@ -5,6 +5,7 @@ use crate::sqlite::connection::LogSettings;
 use crate::sqlite::connection::handle::ConnectionHandle;
 use crate::sqlite::connection::{ConnectionState, Statements};
 use crate::sqlite::{SqliteConnectOptions, SqliteTransactionMode};
+use crate::url::UrlBuf;
 use libsqlite3_sys::{
     SQLITE_OPEN_CREATE, SQLITE_OPEN_FULLMUTEX, SQLITE_OPEN_MEMORY, SQLITE_OPEN_NOMUTEX, SQLITE_OPEN_PRIVATECACHE,
     SQLITE_OPEN_READONLY, SQLITE_OPEN_READWRITE, SQLITE_OPEN_SHAREDCACHE, SQLITE_OPEN_URI, sqlite3_busy_timeout,
@@ -95,16 +96,14 @@ impl EstablishParams {
         }
 
         if !query_params.is_empty() {
-            filename = format!(
-                "file:{}?",
+            let mut url = UrlBuf::from_raw(format!(
+                "file:{}",
                 percent_encoding::percent_encode(filename.as_bytes(), NON_ALPHANUMERIC),
-            );
-
-            // Suffix serializer automatically handles `&` separators for us.
-            let filename_len = filename.len();
-            filename = url::form_urlencoded::Serializer::for_suffix(filename, filename_len)
-                .extend_pairs(query_params)
-                .finish();
+            ));
+            for (key, value) in query_params {
+                url.append_pair(key, value);
+            }
+            filename = url.finish();
         }
 
         let filename = CString::new(filename).map_err(|_| {

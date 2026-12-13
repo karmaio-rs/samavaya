@@ -6,10 +6,10 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use percent_encoding::{AsciiSet, percent_decode_str, percent_encode};
-use url::Url;
 
 use crate::error::Error;
 use crate::sqlite::SqliteConnectOptions;
+use crate::url::{UrlBuf, query_pairs};
 
 // https://www.sqlite.org/uri.html
 
@@ -32,7 +32,7 @@ impl SqliteConnectOptions {
         }
 
         if let Some(params) = params {
-            for (key, value) in url::form_urlencoded::parse(params.as_bytes()) {
+            for (key, value) in query_pairs(params) {
                 match &*key {
                     // The mode query parameter determines if the new database is opened read-only,
                     // read-write, read-write and created if it does not exist, or that the
@@ -111,7 +111,7 @@ impl SqliteConnectOptions {
         Ok(options)
     }
 
-    pub(crate) fn build_url(&self) -> Url {
+    pub(crate) fn build_url(&self) -> String {
         // https://url.spec.whatwg.org/#path-percent-encode-set
         static PATH_ENCODE_SET: AsciiSet = percent_encoding::CONTROLS
             .add(b' ')
@@ -126,7 +126,7 @@ impl SqliteConnectOptions {
 
         let filename_encoded = percent_encode(self.filename.as_os_str().as_encoded_bytes(), &PATH_ENCODE_SET);
 
-        let mut url = Url::parse(&format!("sqlite://{filename_encoded}")).expect("BUG: generated un-parseable URL");
+        let mut url = UrlBuf::from_raw(format!("sqlite://{filename_encoded}"));
 
         let mode = match (self.in_memory, self.create_if_missing, self.read_only) {
             (true, _, _) => "memory",
@@ -134,23 +134,23 @@ impl SqliteConnectOptions {
             (false, false, true) => "ro",
             (false, false, false) => "rw",
         };
-        url.query_pairs_mut().append_pair("mode", mode);
+        url.append_pair("mode", mode);
 
         let cache = match self.shared_cache {
             true => "shared",
             false => "private",
         };
-        url.query_pairs_mut().append_pair("cache", cache);
+        url.append_pair("cache", cache);
 
         if self.immutable {
-            url.query_pairs_mut().append_pair("immutable", "true");
+            url.append_pair("immutable", "true");
         }
 
         if let Some(vfs) = &self.vfs {
-            url.query_pairs_mut().append_pair("vfs", vfs);
+            url.append_pair("vfs", vfs);
         }
 
-        url
+        url.finish()
     }
 }
 
@@ -214,8 +214,7 @@ fn it_returns_the_parsed_url() -> Result<(), Error> {
     let url = "sqlite://test.db?mode=rw&cache=shared";
     let options: SqliteConnectOptions = url.parse()?;
 
-    let expected_url = Url::parse(url).unwrap();
-    assert_eq!(options.build_url(), expected_url);
+    assert_eq!(options.build_url(), url);
 
     Ok(())
 }

@@ -7,16 +7,11 @@ use crate::mysql::{MySqlConnectOptions, MySqlConnection};
 use crate::sql_str::AssertSqlSafe;
 use std::time::Duration;
 use tracing::level_filters::LevelFilter;
-use url::Url;
 
 impl ConnectOptions for MySqlConnectOptions {
     type Connection = MySqlConnection;
 
-    fn from_url(url: &Url) -> Result<Self, Error> {
-        Self::parse_from_url(url)
-    }
-
-    fn to_url_lossy(&self) -> Url {
+    fn to_url_lossy(&self) -> String {
         self.build_url()
     }
 
