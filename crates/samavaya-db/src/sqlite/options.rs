@@ -21,7 +21,6 @@ pub use synchronous::SqliteSynchronous;
 pub use transaction_mode::SqliteTransactionMode;
 
 use crate::sqlite::connection::collation::Collation;
-use hashlink::LinkedHashMap;
 
 /// Options and flags which can be used to configure a SQLite connection.
 ///
@@ -75,14 +74,14 @@ pub struct SqliteConnectOptions {
     pub(crate) vfs: Option<Cow<'static, str>>,
     pub(crate) thread_stack_size: Option<usize>,
 
-    pub(crate) pragmas: LinkedHashMap<Cow<'static, str>, Option<Cow<'static, str>>>,
+    pub(crate) pragmas: Settings,
 
     /// Extensions are specified as a pair of \<Extension Name : Optional Entry Point>, the majority
     /// of SQLite extensions will use the default entry points specified in the docs, these should
     /// be added to the map with a `None` value.
     /// <https://www.sqlite.org/loadext.html#loading_an_extension>
     #[cfg(feature = "sqlite-load-extension")]
-    pub(crate) extensions: LinkedHashMap<Cow<'static, str>, Option<Cow<'static, str>>>,
+    pub(crate) extensions: Settings,
 
     pub(crate) command_channel_size: usize,
     pub(crate) row_channel_size: usize,
@@ -112,12 +111,30 @@ impl Default for SqliteConnectOptions {
     }
 }
 
+/// Named settings in the order they are applied. Setting a name again replaces its value
+/// in place, so a later override keeps the original order.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Settings(Vec<(Cow<'static, str>, Option<Cow<'static, str>>)>);
+
+impl Settings {
+    fn replace(&mut self, name: Cow<'static, str>, value: Option<Cow<'static, str>>) {
+        match self.0.iter_mut().find(|(existing, _)| *existing == name) {
+            Some((_, slot)) => *slot = value,
+            None => self.0.push((name, value)),
+        }
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.0.iter().map(|(name, value)| (&**name, value.as_deref()))
+    }
+}
+
 impl SqliteConnectOptions {
     /// Construct `Self` with default options.
     ///
     /// See the source of this method for the current defaults.
     pub fn new() -> Self {
-        let mut pragmas: LinkedHashMap<Cow<'static, str>, Option<Cow<'static, str>>> = LinkedHashMap::new();
+        let mut pragmas = Settings::default();
 
         // Standard pragmas
         //

@@ -2,7 +2,7 @@
 
 //! Running queries directly on a pool.
 
-use either::Either;
+use crate::Either;
 use karmaio::stream::Stream;
 
 use crate::database::Database;

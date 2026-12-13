@@ -2,10 +2,8 @@
 
 use std::str::FromStr;
 
-use percent_encoding::percent_decode_str;
-
 use crate::mysql::{MySqlSslMode, error::Error};
-use crate::url::{Url, UrlBuf};
+use crate::url::{Url, UrlBuf, percent_decode};
 
 use super::MySqlConnectOptions;
 
@@ -23,16 +21,16 @@ impl MySqlConnectOptions {
 
         let username = url.username();
         if !username.is_empty() {
-            options = options.username(&percent_decode_str(username).decode_utf8().map_err(Error::config)?);
+            options = options.username(&percent_decode(username).map_err(Error::config)?);
         }
 
         if let Some(password) = url.password() {
-            options = options.password(&percent_decode_str(password).decode_utf8().map_err(Error::config)?);
+            options = options.password(&percent_decode(password).map_err(Error::config)?);
         }
 
         let path = url.path().trim_start_matches('/');
         if !path.is_empty() {
-            options = options.database(&percent_decode_str(path).decode_utf8().map_err(Error::config)?);
+            options = options.database(&percent_decode(path).map_err(Error::config)?);
         }
 
         for (key, value) in url.query_pairs() {

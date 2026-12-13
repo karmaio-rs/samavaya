@@ -5,20 +5,16 @@ use crate::sqlite::connection::LogSettings;
 use crate::sqlite::connection::handle::ConnectionHandle;
 use crate::sqlite::connection::{ConnectionState, Statements};
 use crate::sqlite::{SqliteConnectOptions, SqliteTransactionMode};
-use crate::url::UrlBuf;
+use crate::url::{UrlBuf, percent_encode};
 use libsqlite3_sys::{
     SQLITE_OPEN_CREATE, SQLITE_OPEN_FULLMUTEX, SQLITE_OPEN_MEMORY, SQLITE_OPEN_NOMUTEX, SQLITE_OPEN_PRIVATECACHE,
     SQLITE_OPEN_READONLY, SQLITE_OPEN_READWRITE, SQLITE_OPEN_SHAREDCACHE, SQLITE_OPEN_URI, sqlite3_busy_timeout,
 };
-use percent_encoding::NON_ALPHANUMERIC;
 use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-
-#[cfg(feature = "sqlite-load-extension")]
-use hashlink::LinkedHashMap;
 
 // This was originally `AtomicU64` but that's not supported on MIPS (or PowerPC):
 // https://github.com/launchbadge/sqlx/issues/2859
@@ -33,7 +29,7 @@ pub struct EstablishParams {
     log_settings: LogSettings,
     pub(crate) thread_stack_size: Option<usize>,
     #[cfg(feature = "sqlite-load-extension")]
-    extensions: LinkedHashMap<CString, Option<CString>>,
+    extensions: Vec<(CString, Option<CString>)>,
     pub(crate) thread_name: String,
     pub(crate) command_channel_size: usize,
     pub(crate) transaction_mode: SqliteTransactionMode,
@@ -98,7 +94,7 @@ impl EstablishParams {
         if !query_params.is_empty() {
             let mut url = UrlBuf::from_raw(format!(
                 "file:{}",
-                percent_encoding::percent_encode(filename.as_bytes(), NON_ALPHANUMERIC),
+                percent_encode(filename.as_bytes(), |b| b.is_ascii_alphanumeric()),
             ));
             for (key, value) in query_params {
                 url.append_pair(key, value);
@@ -139,7 +135,7 @@ impl EstablishParams {
                     entry,
                 ))
             })
-            .collect::<Result<LinkedHashMap<CString, Option<CString>>, io::Error>>()?;
+            .collect::<Result<Vec<_>, io::Error>>()?;
 
         let thread_id = THREAD_ID.fetch_add(1, Ordering::AcqRel);
 

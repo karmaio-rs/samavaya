@@ -2,8 +2,7 @@
 
 use crate::postgres::error::Error;
 use crate::postgres::{PgConnectOptions, PgSslMode};
-use crate::url::{Url, UrlBuf};
-use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use crate::url::{Url, UrlBuf, percent_decode, percent_encode};
 use std::net::IpAddr;
 use std::str::FromStr;
 
@@ -12,10 +11,10 @@ impl PgConnectOptions {
         let mut options = Self::new_without_pgpass();
 
         if let Some(host) = url.host_str() {
-            let host_decoded = percent_decode_str(host);
-            options = match host_decoded.clone().next() {
-                Some(b'/') => options.socket(&*host_decoded.decode_utf8().map_err(Error::config)?),
-                _ => options.host(host),
+            let host_decoded = percent_decode(host).map_err(Error::config)?;
+            options = match host_decoded.starts_with('/') {
+                true => options.socket(&*host_decoded),
+                false => options.host(host),
             }
         }
 
@@ -25,16 +24,16 @@ impl PgConnectOptions {
 
         let username = url.username();
         if !username.is_empty() {
-            options = options.username(&percent_decode_str(username).decode_utf8().map_err(Error::config)?);
+            options = options.username(&percent_decode(username).map_err(Error::config)?);
         }
 
         if let Some(password) = url.password() {
-            options = options.password(&percent_decode_str(password).decode_utf8().map_err(Error::config)?);
+            options = options.password(&percent_decode(password).map_err(Error::config)?);
         }
 
         let path = url.path().trim_start_matches('/');
         if !path.is_empty() {
-            options = options.database(&percent_decode_str(path).decode_utf8().map_err(Error::config)?);
+            options = options.database(&percent_decode(path).map_err(Error::config)?);
         }
 
         for (key, value) in url.query_pairs() {
@@ -107,7 +106,7 @@ impl PgConnectOptions {
 
         match &self.socket {
             Some(socket) => url.host(
-                &utf8_percent_encode(&socket.to_string_lossy(), NON_ALPHANUMERIC).to_string(),
+                &percent_encode(socket.to_string_lossy().as_bytes(), |b| b.is_ascii_alphanumeric()),
                 self.port,
             ),
             None => url.host(self.host.original(), self.port),

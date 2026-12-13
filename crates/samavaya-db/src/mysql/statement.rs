@@ -1,13 +1,13 @@
 // Ported from SQLx: sqlx-mysql/src/statement.rs
 
 use super::MySqlColumn;
+use crate::Either;
 use crate::mysql::HashMap;
 use crate::mysql::column::ColumnIndex;
 use crate::mysql::error::Error;
 use crate::mysql::{MySql, MySqlTypeInfo};
 use crate::sql_str::SqlStr;
 use crate::ustr::UStr;
-use either::Either;
 use std::rc::Rc;
 
 pub(crate) use crate::statement::*;

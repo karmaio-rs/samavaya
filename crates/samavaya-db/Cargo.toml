@@ -23,10 +23,8 @@ postgres = [
     "dep:base64",
     "dep:bitflags",
     "dep:bytes",
-    "dep:hashlink",
     "dep:hmac",
     "dep:md-5",
-    "dep:percent-encoding",
     "dep:getrandom",
     "dep:sha2",
     "dep:stringprep",
@@ -39,9 +37,7 @@ mysql = [
     "dep:bitflags",
     "dep:bytes",
     "dep:curve25519-dalek",
-    "dep:hashlink",
     "dep:hmac",
-    "dep:percent-encoding",
     "dep:getrandom",
     "dep:sha1",
     "dep:sha2",
@@ -64,9 +60,7 @@ _sqlite = [
     "_backend",
     "karmaio/sync",
     "dep:bytes",
-    "dep:hashlink",
     "dep:libsqlite3-sys",
-    "dep:percent-encoding",
 ]
 # Internal: a network backend, Postgres or MySQL.
 _net = ["_backend"]
@@ -95,7 +89,6 @@ time = ["dep:time"]
 uuid = ["dep:uuid"]
 
 [dependencies]
-either = { workspace = true }
 karmaio = { workspace = true, features = ["stream"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
@@ -103,7 +96,6 @@ tracing = { workspace = true }
 # Network backends
 bytes = { workspace = true, optional = true }
 curve25519-dalek = { workspace = true, optional = true }
-hashlink = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
 
 # SQLite
@@ -118,7 +110,6 @@ base64 = { workspace = true, optional = true }
 bitflags = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
 md-5 = { workspace = true, optional = true }
-percent-encoding = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 rsa = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }

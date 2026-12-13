@@ -4,7 +4,7 @@ use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::time::Duration;
 
-use either::Either;
+use crate::Either;
 use karmaio::stream::Stream;
 use tracing::level_filters::LevelFilter;
 

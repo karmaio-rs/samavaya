@@ -1,11 +1,11 @@
 // Ported from SQLx: sqlx-sqlite/src/connection/executor.rs
 
+use crate::Either;
 use crate::error::Error;
 use crate::executor::{Execute, Executor};
 use crate::sql_str::SqlStr;
 use crate::sqlite::{Sqlite, SqliteConnection, SqliteQueryResult, SqliteRow, SqliteStatement, SqliteTypeInfo};
 use crate::stream::try_stream;
-use either::Either;
 use karmaio::stream::Stream;
 
 impl<'c> Executor<'c> for &'c mut SqliteConnection {

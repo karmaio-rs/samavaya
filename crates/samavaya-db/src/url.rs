@@ -3,13 +3,13 @@
 //! This parses just what a database connection URL needs, in place of the `url` crate, whose
 //! international domain name support pulls in a large Unicode stack. The accessors mirror the
 //! `url` crate's names so the parsers ported from SQLx read the same: components are returned
-//! as written (still percent-encoded), and only [`Url::query_pairs`] decodes.
+//! as written (still percent-encoded), and only [`Url::query_pairs`] decodes. It also holds the
+//! percent-encoding the backends use for URLs and SQLite's `file:` URIs.
 
 use std::borrow::Cow;
 #[cfg(feature = "_net")]
 use std::net::Ipv6Addr;
-
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use std::str::Utf8Error;
 
 #[cfg(feature = "_net")]
 use crate::error::Error;
@@ -141,29 +141,78 @@ pub(crate) fn query_pairs(query: &str) -> impl Iterator<Item = (Cow<'_, str>, Co
 }
 
 fn form_decode(s: &str) -> Cow<'_, str> {
-    if s.contains('+') {
-        Cow::Owned(
-            percent_decode_str(&s.replace('+', " "))
-                .decode_utf8_lossy()
-                .into_owned(),
-        )
-    } else {
-        percent_decode_str(s).decode_utf8_lossy()
+    match s.contains('+') {
+        true => Cow::Owned(String::from_utf8_lossy(&decode_bytes(&s.replace('+', " "))).into_owned()),
+        false => match decode_bytes(s) {
+            Cow::Borrowed(bytes) => String::from_utf8_lossy(bytes),
+            Cow::Owned(bytes) => Cow::Owned(String::from_utf8_lossy(&bytes).into_owned()),
+        },
     }
 }
 
-#[cfg(feature = "_net")]
-/// Characters a username, password or path segment may hold unencoded: RFC 3986's unreserved
-/// characters.
-const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+/// Decodes `%XX` escapes in `s`. A `%` not followed by two hex digits stays as it is.
+pub(crate) fn percent_decode(s: &str) -> Result<Cow<'_, str>, Utf8Error> {
+    match decode_bytes(s) {
+        Cow::Borrowed(_) => Ok(Cow::Borrowed(s)),
+        Cow::Owned(bytes) => String::from_utf8(bytes)
+            .map(Cow::Owned)
+            .map_err(|error| error.utf8_error()),
+    }
+}
 
-/// Characters a form-encoded query key or value may hold unencoded; a space becomes `+`.
-const FORM: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'*')
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b' ');
+fn decode_bytes(s: &str) -> Cow<'_, [u8]> {
+    let bytes = s.as_bytes();
+    if !bytes.contains(&b'%') {
+        return Cow::Borrowed(bytes);
+    }
+
+    let hex = |b: u8| (b as char).to_digit(16);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let escaped = match bytes[i..] {
+            [b'%', high, low, ..] => hex(high).zip(hex(low)),
+            _ => None,
+        };
+        match escaped {
+            Some((high, low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Encodes every byte of `input` that `keep` rejects as `%XX`. Bytes outside ASCII are always
+/// encoded.
+pub(crate) fn percent_encode(input: &[u8], keep: impl Fn(u8) -> bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    for &byte in input {
+        if byte.is_ascii() && keep(byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Whether a username, password or path segment may hold `byte` unencoded: RFC 3986's
+/// unreserved characters.
+#[cfg(feature = "_net")]
+fn is_unreserved(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
+}
+
+/// Whether a form-encoded query key or value may hold `byte` unencoded; a space becomes `+`.
+fn is_form_safe(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'*' | b'-' | b'.' | b'_' | b' ')
+}
 
 /// Writes a connection URL one component at a time, encoding each as it goes. Call the methods
 /// in URL order.
@@ -191,10 +240,10 @@ impl UrlBuf {
     #[cfg(feature = "_net")]
     /// Writes `username[:password]@`.
     pub(crate) fn userinfo(&mut self, username: &str, password: Option<&str>) -> &mut Self {
-        self.url.extend(utf8_percent_encode(username, COMPONENT));
+        self.url.push_str(&percent_encode(username.as_bytes(), is_unreserved));
         if let Some(password) = password {
             self.url.push(':');
-            self.url.extend(utf8_percent_encode(password, COMPONENT));
+            self.url.push_str(&percent_encode(password.as_bytes(), is_unreserved));
         }
         self.url.push('@');
         self
@@ -213,7 +262,7 @@ impl UrlBuf {
     /// Writes `/` and the encoded path segment.
     pub(crate) fn path(&mut self, segment: &str) -> &mut Self {
         self.url.push('/');
-        self.url.extend(utf8_percent_encode(segment, COMPONENT));
+        self.url.push_str(&percent_encode(segment.as_bytes(), is_unreserved));
         self
     }
 
@@ -234,9 +283,7 @@ impl UrlBuf {
 }
 
 fn form_encode(out: &mut String, s: &str) {
-    for part in utf8_percent_encode(s, FORM) {
-        out.push_str(&part.replace(' ', "+"));
-    }
+    out.push_str(&percent_encode(s.as_bytes(), is_form_safe).replace(' ', "+"));
 }
 
 #[cfg(feature = "_net")]
@@ -354,10 +401,49 @@ mod tests {
             .append_pair("a b", "c+d")
             .finish();
         let url = Url::parse(&built).unwrap();
-        let decode = |s: &str| percent_decode_str(s).decode_utf8().unwrap().into_owned();
+        let decode = |s: &str| percent_decode(s).unwrap().into_owned();
         assert_eq!(decode(url.username()), "u:s");
         assert_eq!(decode(url.password().unwrap()), "p/w?#");
         assert_eq!(decode(url.path()), "/d/b");
         assert_eq!(url.query_pairs().collect::<Vec<_>>(), [("a b".into(), "c+d".into())]);
+    }
+}
+
+#[cfg(test)]
+mod codec_tests {
+    use super::*;
+
+    #[test]
+    fn test_percent_decode_leaves_stray_percent_signs() {
+        assert_eq!(percent_decode("a%20b%2fc").unwrap(), "a b/c");
+        assert_eq!(percent_decode("100%").unwrap(), "100%");
+        assert_eq!(percent_decode("%zz%4").unwrap(), "%zz%4");
+        assert!(matches!(percent_decode("plain").unwrap(), Cow::Borrowed("plain")));
+    }
+
+    #[test]
+    fn test_percent_decode_rejects_invalid_utf8() {
+        assert!(percent_decode("%ff").is_err());
+        assert_eq!(percent_decode("%C3%A9").unwrap(), "é");
+    }
+
+    #[test]
+    fn test_percent_encode_escapes_rejected_and_non_ascii_bytes() {
+        let encoded = percent_encode("a b/é".as_bytes(), |b| b.is_ascii_alphanumeric());
+        assert_eq!(encoded, "a%20b%2F%C3%A9");
+        assert_eq!(percent_decode(&encoded).unwrap(), "a b/é");
+    }
+
+    #[test]
+    fn test_query_pairs_decode_form_encoding() {
+        let pairs: Vec<_> = query_pairs("a=1+2&&b=%26&c").collect();
+        assert_eq!(
+            pairs,
+            [
+                ("a".into(), "1 2".into()),
+                ("b".into(), "&".into()),
+                ("c".into(), "".into())
+            ]
+        );
     }
 }

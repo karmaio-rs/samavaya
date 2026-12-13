@@ -5,11 +5,9 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use percent_encoding::{AsciiSet, percent_decode_str, percent_encode};
-
 use crate::error::Error;
 use crate::sqlite::SqliteConnectOptions;
-use crate::url::{UrlBuf, query_pairs};
+use crate::url::{UrlBuf, percent_decode, percent_encode, query_pairs};
 
 // https://www.sqlite.org/uri.html
 
@@ -26,9 +24,7 @@ impl SqliteConnectOptions {
             options.filename = Cow::Owned(PathBuf::from(format!("file:samavaya-in-memory-{seqno}")));
         } else {
             // % decode to allow for `?` or `#` in the filename
-            options.filename = Cow::Owned(
-                Path::new(&*percent_decode_str(database).decode_utf8().map_err(Error::config)?).to_path_buf(),
-            );
+            options.filename = Cow::Owned(Path::new(&*percent_decode(database).map_err(Error::config)?).to_path_buf());
         }
 
         if let Some(params) = params {
@@ -113,18 +109,8 @@ impl SqliteConnectOptions {
 
     pub(crate) fn build_url(&self) -> String {
         // https://url.spec.whatwg.org/#path-percent-encode-set
-        static PATH_ENCODE_SET: AsciiSet = percent_encoding::CONTROLS
-            .add(b' ')
-            .add(b'"')
-            .add(b'#')
-            .add(b'<')
-            .add(b'>')
-            .add(b'?')
-            .add(b'`')
-            .add(b'{')
-            .add(b'}');
-
-        let filename_encoded = percent_encode(self.filename.as_os_str().as_encoded_bytes(), &PATH_ENCODE_SET);
+        let in_path = |b: u8| !b.is_ascii_control() && !b" \"#<>?`{}".contains(&b);
+        let filename_encoded = percent_encode(self.filename.as_os_str().as_encoded_bytes(), in_path);
 
         let mut url = UrlBuf::from_raw(format!("sqlite://{filename_encoded}"));
 

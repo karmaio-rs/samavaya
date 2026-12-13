@@ -1,6 +1,7 @@
 // Ported from SQLx: sqlx-mysql/src/connection/executor.rs
 
 use super::MySqlStream;
+use crate::Either;
 use crate::column::{ColumnOrigin, TableColumn};
 use crate::executor::{Execute, Executor};
 use crate::logger::QueryLogger;
@@ -20,7 +21,6 @@ use crate::sql_str::SqlStr;
 use crate::stream::try_stream;
 use crate::ustr::UStr;
 use bytes::Bytes;
-use either::Either;
 use karmaio::stream::Stream;
 use std::rc::Rc;
 

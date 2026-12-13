@@ -11,9 +11,9 @@ use karmaio::sync::shared::{mpsc, oneshot};
 use crate::sql_str::SqlStr;
 use tracing::span::Span;
 
+use crate::Either;
 use crate::error::Error;
 use crate::transaction::{commit_ansi_transaction_sql, rollback_ansi_transaction_sql};
-use either::Either;
 
 use crate::sqlite::connection::ConnectionState;
 use crate::sqlite::connection::establish::EstablishParams;

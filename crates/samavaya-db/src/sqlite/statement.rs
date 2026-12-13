@@ -1,12 +1,12 @@
 // Ported from SQLx: sqlx-sqlite/src/statement/mod.rs
 
+use crate::Either;
 use crate::error::Error;
 use crate::sql_str::SqlStr;
 use crate::sqlite::HashMap;
 use crate::sqlite::column::ColumnIndex;
 use crate::sqlite::{Sqlite, SqliteColumn, SqliteTypeInfo};
 use crate::ustr::UStr;
-use either::Either;
 use std::sync::Arc;
 
 pub(crate) use crate::statement::*;

@@ -2,7 +2,7 @@
 
 //! Explicitly prepared statements.
 
-use either::Either;
+use crate::Either;
 
 use crate::arguments::IntoArguments;
 use crate::column::ColumnIndex;

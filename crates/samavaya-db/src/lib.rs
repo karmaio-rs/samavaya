@@ -72,7 +72,6 @@ pub use column::{Column, ColumnIndex, ColumnOrigin, TableColumn};
 pub use connection::{ConnectOptions, Connection, LogSettings};
 pub use database::Database;
 pub use decode::Decode;
-pub use either::Either;
 pub use encode::Encode;
 pub use error::{Error, Result};
 pub use executor::{Execute, Executor};
@@ -90,3 +89,27 @@ pub use transaction::{Transaction, TransactionManager};
 pub use type_info::TypeInfo;
 pub use types::Type;
 pub use value::{Value, ValueRef};
+
+/// One of two values. A stream of results ([`Executor::fetch_many`]) yields `Left` with each
+/// statement's [`Database::QueryResult`] and `Right` with each row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Either<L, R> {
+    /// The first kind of value.
+    Left(L),
+    /// The second kind of value.
+    Right(R),
+}
+
+impl<L, R> Either<L, R> {
+    /// Returns true for a `Left` value.
+    #[inline]
+    pub fn is_left(&self) -> bool {
+        matches!(self, Self::Left(_))
+    }
+
+    /// Returns true for a `Right` value.
+    #[inline]
+    pub fn is_right(&self) -> bool {
+        matches!(self, Self::Right(_))
+    }
+}

@@ -52,7 +52,7 @@ impl SqliteConnectOptions {
     pub(crate) fn pragma_string(&self) -> String {
         let mut string = String::new();
 
-        for (key, opt_value) in &self.pragmas {
+        for (key, opt_value) in self.pragmas.iter() {
             if let Some(value) = opt_value {
                 write!(string, "PRAGMA {key} = {value}; ").ok();
             }

@@ -1,12 +1,12 @@
 // Ported from SQLx: sqlx-sqlite/src/connection/execute.rs
 
+use crate::Either;
 use crate::error::Error;
 use crate::logger::QueryLogger;
 use crate::sql_str::SqlSafeStr;
 use crate::sqlite::connection::{ConnectionHandle, ConnectionState};
 use crate::sqlite::statement::{StatementHandle, VirtualStatement};
 use crate::sqlite::{SqliteArguments, SqliteQueryResult, SqliteRow};
-use either::Either;
 
 pub struct ExecuteIter<'a> {
     handle: &'a mut ConnectionHandle,
