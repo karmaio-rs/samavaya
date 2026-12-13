@@ -19,14 +19,16 @@ edition.workspace = true
 [features]
 default = []
 # Backends and driver options, forwarded to `samavaya-db`.
-postgres = ["samavaya-db/postgres"]
-mysql = ["samavaya-db/mysql"]
+postgres = ["_backend", "samavaya-db/postgres"]
+mysql = ["_backend", "samavaya-db/mysql"]
 mysql-rsa = ["mysql", "samavaya-db/mysql-rsa"]
 mysql-compression = ["mysql", "samavaya-db/mysql-compression"]
 sqlite = ["_sqlite", "samavaya-db/sqlite"]
 sqlite-unbundled = ["_sqlite", "samavaya-db/sqlite-unbundled"]
 # Internal: either SQLite feature.
-_sqlite = ["samavaya-db/_sqlite"]
+_sqlite = ["_backend", "samavaya-db/_sqlite"]
+# Internal: any backend.
+_backend = ["dep:base64"]
 sqlite-deserialize = ["samavaya-db/sqlite-deserialize"]
 sqlite-load-extension = ["samavaya-db/sqlite-load-extension"]
 sqlite-preupdate-hook = ["samavaya-db/sqlite-preupdate-hook"]
@@ -64,7 +66,7 @@ samavaya-macros = { path = "../samavaya-macros", version = "=0.1.0" }
 karmaio = { workspace = true, features = ["sync"] }
 thiserror = { workspace = true }
 # Encodes pagination cursors.
-base64 = { workspace = true }
+base64 = { workspace = true, optional = true }
 # Version 7 keys for models with a `Uuid` key.
 uuid = { workspace = true, features = ["v7"], optional = true }
 aes-gcm = { workspace = true, optional = true }

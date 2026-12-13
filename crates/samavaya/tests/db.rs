@@ -5,7 +5,7 @@
 //! so each registers its connections under names of its own and picks them with
 //! `db::using_connection` instead of the registry's default.
 
-#![cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#![cfg(feature = "_backend")]
 
 use std::cell::RefCell;
 use std::future::{pending, poll_fn};

@@ -17,10 +17,7 @@ pub enum UStr {
 }
 
 impl UStr {
-    #[cfg_attr(
-        not(any(feature = "postgres", feature = "mysql")),
-        expect(dead_code, reason = "used by the network drivers")
-    )]
+    #[cfg_attr(not(feature = "_net"), expect(dead_code, reason = "used by the network drivers"))]
     pub(crate) fn new(s: &str) -> Self {
         UStr::Shared(Arc::from(s.to_owned()))
     }

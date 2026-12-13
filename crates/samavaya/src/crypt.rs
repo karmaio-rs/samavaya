@@ -285,7 +285,7 @@ where
     }
 }
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 mod model {
     use serde::Serialize;
 

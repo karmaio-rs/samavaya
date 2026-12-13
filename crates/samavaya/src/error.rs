@@ -3,6 +3,7 @@
 use samavaya_db::error::BoxDynError;
 
 use crate::backend::Dialect;
+#[cfg(feature = "_backend")]
 use crate::sql::CompileError;
 
 /// A specialized `Result` type for samavaya.
@@ -151,6 +152,7 @@ pub enum Error {
     Other(BoxDynError),
 }
 
+#[cfg(feature = "_backend")]
 impl From<CompileError> for Error {
     fn from(error: CompileError) -> Self {
         match error {

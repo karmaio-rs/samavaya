@@ -24,6 +24,7 @@ pub enum Dialect {
 
 impl Dialect {
     /// Whether this is MySQL or MariaDB.
+    #[cfg(feature = "_backend")]
     pub(crate) fn is_mysql_family(self) -> bool {
         matches!(self, Dialect::MySql | Dialect::MariaDb)
     }
@@ -95,7 +96,7 @@ pub trait Returning: Backend {}
 )]
 pub trait FullText: Backend {}
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 use {
     crate::sql::Value,
     karmaio::stream::Stream,
@@ -121,74 +122,74 @@ pub(crate) mod sealed {
         fn bind_text(arguments: &mut Self::Arguments, text: String) -> Result<(), BoxDynError>;
 
         /// Empty arguments for `dialect`, without a connection.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn arguments_for(dialect: Dialect) -> Self::Arguments;
 
         /// The backend's pool.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         type Pool: Clone + fmt::Debug;
 
         /// A connection checked out of [`Self::Pool`].
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         type PoolConnection: DerefMut<Target = Self::Connection>;
 
         /// The registered pool `pool`, if it connects to this backend.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn pool(pool: &AnyPool) -> Option<Self::Pool>;
 
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         async fn acquire(pool: &Self::Pool) -> Result<Self::PoolConnection, samavaya_db::Error>;
 
         /// The connection inside `conn`, if it is to this backend.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn connection(conn: &mut AnyConnection) -> Option<&mut Self::Connection>;
 
         /// An integer value, which every backend encodes.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn int(value: i64) -> Value<Self>;
 
         /// Text bound untyped, so Postgres reads it as the type of where it is used.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn text(value: String) -> Value<Self>;
 
         /// Converts a value bound for `Any` into one bound for this backend.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn narrow(value: Value<Any>) -> Value<Self>;
 
         /// `keys` bound as one array, for `= ANY(..)` on Postgres; `None` on backends without
         /// arrays.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn key_array<K: KeyArray>(keys: &[K]) -> Option<Value<Self>>;
 
         /// The most keys one batched load binds: unlimited when they bind as one array, which
         /// Postgres reads from one parameter.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn key_chunk() -> usize {
             1000
         }
 
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         async fn fetch_all(
             conn: &mut Self::Connection,
             sql: String,
             arguments: Self::Arguments,
         ) -> Result<Vec<Self::Row>, samavaya_db::Error>;
 
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         async fn fetch_optional(
             conn: &mut Self::Connection,
             sql: String,
             arguments: Self::Arguments,
         ) -> Result<Option<Self::Row>, samavaya_db::Error>;
 
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         async fn execute(
             conn: &mut Self::Connection,
             sql: String,
             arguments: Self::Arguments,
         ) -> Result<Self::QueryResult, samavaya_db::Error>;
 
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn fetch(
             conn: &mut Self::Connection,
             sql: String,
@@ -196,39 +197,39 @@ pub(crate) mod sealed {
         ) -> impl Stream<Item = Result<Self::Row, samavaya_db::Error>>;
 
         /// Runs SQL without preparing it, so it may hold several statements.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         async fn execute_unprepared(conn: &mut Self::Connection, sql: String) -> Result<(), samavaya_db::Error>;
 
         /// Reads the integer column `name` of `row`.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn get_i64(row: &Self::Row, name: &str) -> Result<i64, samavaya_db::Error>;
 
         /// Decodes the column `name` of `row`.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn get<T>(row: &Self::Row, name: &str) -> Result<T, samavaya_db::Error>
         where
             T: for<'r> samavaya_db::Decode<'r, Self> + samavaya_db::Type<Self>;
 
         /// Decodes the column `name` of `row` as text.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn get_text(row: &Self::Row, name: &str) -> Result<String, samavaya_db::Error>;
 
         /// Whether the column `name` of `row` is `NULL`.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn is_null(row: &Self::Row, name: &str) -> Result<bool, samavaya_db::Error>;
 
         /// Decodes the first column of `row`.
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn first<T>(row: &Self::Row) -> Result<T, samavaya_db::Error>
         where
             T: for<'r> samavaya_db::Decode<'r, Self> + samavaya_db::Type<Self>;
 
         /// Decodes the first column of `row` as an integer (counts and flags).
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn first_i64(row: &Self::Row) -> Result<i64, samavaya_db::Error>;
 
         /// Decodes the first column of `row` as a nullable float (averages).
-        #[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+        #[cfg(feature = "_backend")]
         fn first_f64(row: &Self::Row) -> Result<Option<f64>, samavaya_db::Error>;
     }
 }
@@ -237,7 +238,7 @@ pub(crate) mod sealed {
 ///
 /// The driver's futures are boxed: inline, they make every builder future tens of kilobytes in
 /// debug builds (`Any` holds each driver's), which overflows thread stacks once a few are nested.
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 macro_rules! run_methods {
     () => {
         async fn fetch_all(
@@ -336,7 +337,7 @@ macro_rules! run_methods {
 }
 
 /// Implements `Backend` for a concrete driver.
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 macro_rules! impl_backend {
     (
         $db:ty, $as_db:ident, $into:ident,
@@ -408,7 +409,7 @@ macro_rules! impl_backend {
 }
 
 /// A value bound for `Any` in a query narrowed to a concrete backend.
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 struct Narrowed(Value<Any>);
 
 #[cfg(feature = "postgres")]
@@ -433,10 +434,10 @@ impl_backend!(
     key_array(keys) None
 );
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 impl Backend for Any {}
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 impl Returning for Any {}
 
 #[cfg(feature = "postgres")]
@@ -445,7 +446,7 @@ impl Returning for samavaya_db::postgres::Postgres {}
 #[cfg(feature = "_sqlite")]
 impl Returning for samavaya_db::sqlite::Sqlite {}
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 impl FullText for Any {}
 
 #[cfg(feature = "postgres")]
@@ -454,7 +455,7 @@ impl FullText for samavaya_db::postgres::Postgres {}
 #[cfg(feature = "mysql")]
 impl FullText for samavaya_db::mysql::MySql {}
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 impl sealed::Sealed for Any {
     fn dialect(conn: &AnyConnection) -> Dialect {
         use samavaya_db::any::AnyKind;
@@ -530,13 +531,13 @@ impl sealed::Sealed for Any {
 /// A key type that binds as one Postgres array for batched loads: the integers, `String` and
 /// `Uuid`. Other key types load with `IN` lists. Public only so the sealed backend trait can
 /// name it; the module is private.
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 pub trait KeyArray: Clone + 'static {
     #[cfg(feature = "postgres")]
     fn bind_postgres(keys: &[Self], arguments: &mut samavaya_db::postgres::PgArguments) -> Result<(), BoxDynError>;
 }
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 macro_rules! key_arrays {
     ($($(#[$cfg:meta])* $ty:ty),*) => {$(
         $(#[$cfg])*
@@ -552,7 +553,7 @@ macro_rules! key_arrays {
     )*};
 }
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 key_arrays!(
     i16,
     i32,
@@ -563,7 +564,7 @@ key_arrays!(
 
 /// Text keys bind as an untyped array literal, as text values bind untyped, so they compare with
 /// `uuid`, enum and `citext` columns too.
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 impl KeyArray for String {
     #[cfg(feature = "postgres")]
     fn bind_postgres(keys: &[Self], arguments: &mut samavaya_db::postgres::PgArguments) -> Result<(), BoxDynError> {

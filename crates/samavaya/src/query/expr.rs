@@ -163,7 +163,7 @@ pub trait IntoExpr<DB: Backend> {
 }
 
 /// The body of [`IntoExpr::__key_array`] for a key type that binds as an array.
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 macro_rules! key_array {
     () => {
         fn __key_array(keys: &[Self]) -> Option<Value<DB>> {
@@ -172,7 +172,7 @@ macro_rules! key_array {
     };
 }
 
-#[cfg(not(any(feature = "postgres", feature = "mysql", feature = "_sqlite")))]
+#[cfg(not(feature = "_backend"))]
 macro_rules! key_array {
     () => {};
 }

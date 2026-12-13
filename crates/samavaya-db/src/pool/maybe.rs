@@ -13,10 +13,7 @@ pub(crate) enum MaybePoolConnection<'c, DB: Database> {
     PoolConnection(PoolConnection<DB>),
     /// An owned connection, such as an [`AnyConnection`](crate::any::AnyConnection) holding a
     /// connection checked out of a backend's pool.
-    #[cfg_attr(
-        not(any(feature = "postgres", feature = "mysql", feature = "_sqlite")),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(feature = "_backend"), allow(dead_code))]
     Owned(DB::Connection),
 }
 

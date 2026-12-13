@@ -2,10 +2,10 @@
 
 //! Logging of executed statements through `tracing`, under the `samavaya::query` target.
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 use std::time::Instant;
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 use crate::{connection::LogSettings, sql_str::SqlStr};
 
 // `tracing` does not support dynamic levels: https://github.com/tokio-rs/tracing/issues/372
@@ -40,7 +40,7 @@ macro_rules! dynamic_event {
 pub(crate) use {dynamic_enabled, dynamic_event};
 
 /// Logs a statement's summary, row counts and duration when it is dropped.
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 pub(crate) struct QueryLogger {
     sql: SqlStr,
     rows_returned: u64,
@@ -49,7 +49,7 @@ pub(crate) struct QueryLogger {
     settings: LogSettings,
 }
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 impl QueryLogger {
     pub(crate) fn new(sql: SqlStr, settings: LogSettings) -> Self {
         Self {
@@ -69,10 +69,7 @@ impl QueryLogger {
         self.rows_affected += n;
     }
 
-    #[cfg_attr(
-        not(any(feature = "postgres", feature = "mysql")),
-        expect(dead_code, reason = "used by the network drivers")
-    )]
+    #[cfg_attr(not(feature = "_net"), expect(dead_code, reason = "used by the network drivers"))]
     pub(crate) fn sql(&self) -> &SqlStr {
         &self.sql
     }
@@ -135,7 +132,7 @@ impl QueryLogger {
     }
 }
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 impl Drop for QueryLogger {
     fn drop(&mut self) {
         self.finish();
@@ -143,7 +140,7 @@ impl Drop for QueryLogger {
 }
 
 /// Returns the first four words of `sql`.
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 pub(crate) fn parse_query_summary(sql: &str) -> String {
     sql.split_whitespace().take(4).collect::<Vec<&str>>().join(" ")
 }

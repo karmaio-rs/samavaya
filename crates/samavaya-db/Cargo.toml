@@ -19,6 +19,7 @@ edition.workspace = true
 [features]
 default = []
 postgres = [
+    "_net",
     "dep:atoi",
     "dep:base64",
     "dep:bitflags",
@@ -42,6 +43,7 @@ postgres = [
     "karmaio/net",
 ]
 mysql = [
+    "_net",
     "dep:bitflags",
     "dep:byteorder",
     "dep:bytes",
@@ -69,6 +71,7 @@ sqlite-unbundled = ["_sqlite", "libsqlite3-sys/buildtime_bindgen"]
 # The SQLite driver without a choice of how SQLite is linked; enable `sqlite` or
 # `sqlite-unbundled` instead.
 _sqlite = [
+    "_backend",
     "dep:atoi",
     "dep:bytes",
     "dep:flume",
@@ -78,6 +81,10 @@ _sqlite = [
     "dep:percent-encoding",
     "dep:smallvec",
 ]
+# Internal: a network backend, Postgres or MySQL.
+_net = ["_backend"]
+# Internal: any backend.
+_backend = []
 # Optional SQLite features.
 sqlite-deserialize = []
 sqlite-load-extension = []

@@ -123,7 +123,7 @@ where
     }
 }
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 impl<DB: crate::Backend> crate::query::IntoExpr<DB> for PasswordHash
 where
     String: crate::query::IntoExpr<DB>,

@@ -8,7 +8,7 @@ mod backend;
 #[cfg(feature = "crypt")]
 #[cfg_attr(docsrs, doc(cfg(feature = "crypt")))]
 pub mod crypt;
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))))]
 pub mod db;
 mod error;
@@ -16,29 +16,24 @@ mod error;
 #[cfg_attr(docsrs, doc(cfg(feature = "hash")))]
 pub mod hash;
 mod macros;
-#[cfg(all(
-    feature = "migrate",
-    any(feature = "postgres", feature = "mysql", feature = "_sqlite")
-))]
+#[cfg(all(feature = "migrate", feature = "_backend"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "migrate")))]
 pub mod migrate;
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))))]
 pub mod model;
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))))]
 pub mod pagination;
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))))]
 pub mod prelude;
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 mod query;
-#[cfg(all(
-    feature = "schema",
-    any(feature = "postgres", feature = "mysql", feature = "_sqlite")
-))]
+#[cfg(all(feature = "schema", feature = "_backend"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "schema")))]
 pub mod schema;
+#[cfg(feature = "_backend")]
 mod sql;
 
 pub use backend::{Backend, Dialect, FullText, Returning};
@@ -90,6 +85,6 @@ pub mod __macros {
 
 // `#[macro_export]` places these at the root; their documented homes are `db::values!` and
 // `model::joined!`.
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 #[doc(hidden)]
 pub use crate::{__samavaya_joined as joined, __samavaya_values as values};

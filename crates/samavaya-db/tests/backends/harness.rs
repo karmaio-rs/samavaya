@@ -94,7 +94,7 @@ impl<DB: Database> TestPoolOptions for PoolOptions<DB> {
     }
 }
 
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "_sqlite"))]
+#[cfg(feature = "_backend")]
 impl TestPoolOptions for samavaya_db::any::AnyPoolOptions {
     type Pool = samavaya_db::any::AnyPool;
     type Options = samavaya_db::any::AnyConnectOptions;
