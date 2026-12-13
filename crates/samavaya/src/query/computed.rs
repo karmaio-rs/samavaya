@@ -14,7 +14,7 @@ use super::newtype::Newtype;
 use super::typed::{Column, ColumnOf, Operand, OperandList, TextColumn};
 use crate::backend::Backend;
 use crate::model::{Extreme, Scalar};
-use crate::sql::ast::{self, Aggregate, Arithmetic, Cast, Function, LikeKind, LikePattern};
+use crate::sql::ast::{self, Aggregate, Arithmetic, Cast, Function};
 
 /// An expression whose values are `T`: a date part, calculation, aggregate or function of typed
 /// columns, such as `Post::votes.sum()` or `Post::created_at.year()`.
@@ -553,46 +553,34 @@ impl<T: TextColumn + Nullable, DB: Backend> Typed<T, DB> {
             .map(|expr| ast::Expr::Cast(Box::new(expr), Cast::BigInt))
     }
 
-    fn like_with(self, text: &str, kind: LikeKind, case_sensitive: bool, negated: bool) -> Condition<DB> {
-        Condition(ast::Condition::Like {
-            expr: self.expr.0,
-            pattern: LikePattern {
-                text: text.to_owned(),
-                kind,
-            },
-            case_sensitive,
-            negated,
-        })
-    }
-
     /// Matches a `LIKE` pattern, case-insensitively: `%` matches any text, `_` one character.
     pub fn like(self, pattern: &str) -> Condition<DB> {
-        self.like_with(pattern, LikeKind::Pattern, false, false)
+        self.expr.like(pattern)
     }
 
     /// Doesn't match a `LIKE` pattern, case-insensitively.
     pub fn not_like(self, pattern: &str) -> Condition<DB> {
-        self.like_with(pattern, LikeKind::Pattern, false, true)
+        self.expr.not_like(pattern)
     }
 
     /// Matches a `LIKE` pattern, case-sensitively.
     pub fn like_case_sensitive(self, pattern: &str) -> Condition<DB> {
-        self.like_with(pattern, LikeKind::Pattern, true, false)
+        self.expr.like_case_sensitive(pattern)
     }
 
     /// Starts with `text`, taken literally, case-insensitively.
     pub fn starts_with(self, text: &str) -> Condition<DB> {
-        self.like_with(text, LikeKind::Prefix, false, false)
+        self.expr.starts_with(text)
     }
 
     /// Ends with `text`, taken literally, case-insensitively.
     pub fn ends_with(self, text: &str) -> Condition<DB> {
-        self.like_with(text, LikeKind::Suffix, false, false)
+        self.expr.ends_with(text)
     }
 
     /// Contains `text`, taken literally, case-insensitively.
     pub fn contains(self, text: &str) -> Condition<DB> {
-        self.like_with(text, LikeKind::Contains, false, false)
+        self.expr.contains(text)
     }
 }
 

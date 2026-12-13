@@ -64,7 +64,11 @@ fn renamed(variant: &str, rule: &str) -> Option<String> {
         "lowercase" => variant.to_ascii_lowercase(),
         "UPPERCASE" => variant.to_ascii_uppercase(),
         "PascalCase" => variant.to_owned(),
-        "camelCase" => variant[..1].to_ascii_lowercase() + &variant[1..],
+        "camelCase" => {
+            // serde lowercases the first byte; split on a character so a non-ASCII name can't panic.
+            let split = variant.chars().next().map_or(0, char::len_utf8);
+            variant[..split].to_ascii_lowercase() + &variant[split..]
+        }
         "snake_case" => snake(),
         "SCREAMING_SNAKE_CASE" => snake().to_ascii_uppercase(),
         "kebab-case" => snake().replace('_', "-"),

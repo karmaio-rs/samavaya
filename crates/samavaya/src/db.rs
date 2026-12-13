@@ -83,7 +83,7 @@ pub use samavaya_macros::Table;
 /// What the macros expand to. Not public API.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::query::{JoinStamps, Prefixed, RawBuilder, Reader, TargetRef};
+    pub use crate::query::{JoinStamps, JoinWrite, Prefixed, RawBuilder, Reader, TargetRef};
 
     /// A value bound to a query, as `IntoExpr`'s hidden key-array method returns it.
     pub type BoundValue<DB> = crate::sql::Value<DB>;

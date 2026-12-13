@@ -23,7 +23,7 @@ use crate::backend::Backend;
 use crate::db::stream::{TryAsyncStream, Yielder};
 use crate::error::{Error, Result};
 use crate::sql::Value;
-use crate::sql::ast::{self, ColumnRef, InList, LikeKind, LikePattern, Select};
+use crate::sql::ast::{self, ColumnRef, InList, Select};
 
 /// A column of table or model `M` whose values are `T`, such as `RoleUser::user_id`.
 ///
@@ -407,46 +407,34 @@ impl TextColumn for String {}
 impl TextColumn for Option<String> {}
 
 impl<M, T: TextColumn> Column<M, T> {
-    fn like_with<DB: Backend>(self, text: &str, kind: LikeKind, case_sensitive: bool, negated: bool) -> Condition<DB> {
-        Condition(ast::Condition::Like {
-            expr: self.expr::<DB>().0,
-            pattern: LikePattern {
-                text: text.to_owned(),
-                kind,
-            },
-            case_sensitive,
-            negated,
-        })
-    }
-
     /// Matches a `LIKE` pattern, case-insensitively: `%` matches any text, `_` one character.
     pub fn like<DB: Backend>(self, pattern: &str) -> Condition<DB> {
-        self.like_with(pattern, LikeKind::Pattern, false, false)
+        self.expr().like(pattern)
     }
 
     /// Doesn't match a `LIKE` pattern, case-insensitively.
     pub fn not_like<DB: Backend>(self, pattern: &str) -> Condition<DB> {
-        self.like_with(pattern, LikeKind::Pattern, false, true)
+        self.expr().not_like(pattern)
     }
 
     /// Matches a `LIKE` pattern, case-sensitively.
     pub fn like_case_sensitive<DB: Backend>(self, pattern: &str) -> Condition<DB> {
-        self.like_with(pattern, LikeKind::Pattern, true, false)
+        self.expr().like_case_sensitive(pattern)
     }
 
     /// Starts with `text`, taken literally, case-insensitively.
     pub fn starts_with<DB: Backend>(self, text: &str) -> Condition<DB> {
-        self.like_with(text, LikeKind::Prefix, false, false)
+        self.expr().starts_with(text)
     }
 
     /// Ends with `text`, taken literally, case-insensitively.
     pub fn ends_with<DB: Backend>(self, text: &str) -> Condition<DB> {
-        self.like_with(text, LikeKind::Suffix, false, false)
+        self.expr().ends_with(text)
     }
 
     /// Contains `text`, taken literally, case-insensitively.
     pub fn contains<DB: Backend>(self, text: &str) -> Condition<DB> {
-        self.like_with(text, LikeKind::Contains, false, false)
+        self.expr().contains(text)
     }
 }
 
@@ -743,7 +731,15 @@ pub trait Table: Record + Sized {
 #[doc(hidden)]
 pub trait JoinStamps<DB: Backend> {
     /// `created_at` and `updated_at` for an insert, or `updated_at` alone, with one instant.
-    fn __stamps(insert: bool) -> Vec<(&'static str, Expr<DB>)>;
+    fn __stamps(write: JoinWrite) -> Vec<(&'static str, Expr<DB>)>;
+}
+
+/// The write a join row's timestamps are for. Not public API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinWrite {
+    Insert,
+    Update,
 }
 
 impl<DB: Backend> Builder<(), DB> {

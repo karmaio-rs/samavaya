@@ -19,8 +19,8 @@ use crate::backend::sealed::Sealed;
 use crate::db::{Builder, Column, Table};
 use crate::error::{Error, Result};
 use crate::query::{
-    Boxed, Condition, Expr, IntoCondition, IntoExpr, IntoOrder, JoinStamps, Nullable, Numeric, Order, Prefixed,
-    sum_cast,
+    Boxed, Condition, Expr, IntoCondition, IntoExpr, IntoOrder, JoinStamps, JoinWrite, Nullable, Numeric, Order,
+    Prefixed, sum_cast,
 };
 use crate::sql::Value;
 use crate::sql::ast::{self, Aggregate, Cast, Compare, Distinct, InList, JoinKind, Name, Select};
@@ -87,6 +87,7 @@ fn selection<V>(expr: ast::Expr<V>, alias: Option<String>) -> ast::Selection<V> 
 
 /// What a relation field holds: whether it's loaded, its value, and the aggregates queried
 /// for it.
+#[derive(Clone)]
 struct State<T> {
     name: &'static str,
     value: Option<T>,
@@ -150,16 +151,6 @@ impl<T> State<T> {
         match self.aggregates.iter_mut().find(|(k, _)| *k == key) {
             Some(entry) => entry.1 = value,
             None => self.aggregates.push((key, value)),
-        }
-    }
-}
-
-impl<T: Clone> Clone for State<T> {
-    fn clone(&self) -> Self {
-        Self {
-            name: self.name,
-            value: self.value.clone(),
-            aggregates: self.aggregates.clone(),
         }
     }
 }
@@ -247,6 +238,7 @@ macro_rules! aggregates {
 macro_rules! one {
     ($(#[$doc:meta])* $wrapper:ident) => {
         $(#[$doc])*
+        #[derive(Clone)]
         pub struct $wrapper<T>(State<Box<T>>);
 
         impl<T> $wrapper<T> {
@@ -310,12 +302,6 @@ macro_rules! one {
         impl<T> Default for $wrapper<T> {
             fn default() -> Self {
                 Self(State::new(""))
-            }
-        }
-
-        impl<T: Clone> Clone for $wrapper<T> {
-            fn clone(&self) -> Self {
-                Self(self.0.clone())
             }
         }
 
@@ -712,6 +698,7 @@ joined_slot!(MorphedByMany);
 
 /// A related model with its join row, if it was read through a join table. Not public API.
 #[doc(hidden)]
+#[derive(Clone)]
 pub struct Related<N> {
     model: N,
     join: Option<Rc<dyn Any>>,
@@ -720,15 +707,6 @@ pub struct Related<N> {
 impl<N> Related<N> {
     fn new(model: N) -> Self {
         Self { model, join: None }
-    }
-}
-
-impl<N: Clone> Clone for Related<N> {
-    fn clone(&self) -> Self {
-        Self {
-            model: self.model.clone(),
-            join: self.join.clone(),
-        }
     }
 }
 
@@ -811,7 +789,7 @@ pub trait JoinItem<N: Model>: 'static {
 
     /// The timestamps a write sets: both for an insert, `updated_at` for an update.
     #[doc(hidden)]
-    fn stamps(insert: bool) -> Vec<(&'static str, ast::Expr<Value<N::Db>>)>;
+    fn stamps(write: JoinWrite) -> Vec<(&'static str, ast::Expr<Value<N::Db>>)>;
 
     #[doc(hidden)]
     fn decode(row: &Row<N::Db>, prefix: &str) -> std::result::Result<Option<Rc<dyn Any>>, samavaya_db::Error>;
@@ -830,7 +808,7 @@ impl<N: Model> JoinItem<N> for () {
 
     const REQUIRED: &'static [&'static str] = &[];
 
-    fn stamps(_: bool) -> Vec<(&'static str, ast::Expr<Value<N::Db>>)> {
+    fn stamps(_: JoinWrite) -> Vec<(&'static str, ast::Expr<Value<N::Db>>)> {
         Vec::new()
     }
 
@@ -858,8 +836,8 @@ where
 
     const REQUIRED: &'static [&'static str] = J::__REQUIRED;
 
-    fn stamps(insert: bool) -> Vec<(&'static str, ast::Expr<Value<N::Db>>)> {
-        J::__stamps(insert)
+    fn stamps(write: JoinWrite) -> Vec<(&'static str, ast::Expr<Value<N::Db>>)> {
+        J::__stamps(write)
             .into_iter()
             .map(|(column, value)| (column, value.0))
             .collect()
@@ -1043,7 +1021,7 @@ pub struct MorphCondition {
 
 /// The timestamps a join-table write sets: `created_at` and `updated_at` for an insert, or
 /// `updated_at` alone.
-pub(crate) type Stamps<DB> = fn(bool) -> Vec<(&'static str, ast::Expr<Value<DB>>)>;
+pub(crate) type Stamps<DB> = fn(JoinWrite) -> Vec<(&'static str, ast::Expr<Value<DB>>)>;
 
 /// A many-to-many relation's join table. Not public API.
 #[doc(hidden)]
@@ -2256,7 +2234,16 @@ impl<M: Model, E: Morph, T: MorphOf<E>> IntoExists<M> for MorphOfType<M, E, T> {
 /// Relations to count or check: one, or a tuple of them.
 pub trait IntoCount<M: Model> {
     #[doc(hidden)]
-    fn __into_counts(self, exists: bool, loaders: &mut Vec<Rc<dyn Loader<M>>>);
+    fn __into_counts(self, tally: Tally, loaders: &mut Vec<Rc<dyn Loader<M>>>);
+}
+
+/// What a relation aggregate reads: the number of related rows, or whether there are any. Not
+/// public API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tally {
+    Count,
+    Exists,
 }
 
 impl<M: Model, Q: RelationQuery, F: Fn(&M) -> Q + Copy + 'static> IntoCount<M> for F
@@ -2264,41 +2251,38 @@ where
     Q::Related: Model<Db = M::Db>,
 {
     #[track_caller]
-    fn __into_counts(self, exists: bool, loaders: &mut Vec<Rc<dyn Loader<M>>>) {
-        counts(self, exists, loaders);
+    fn __into_counts(self, tally: Tally, loaders: &mut Vec<Rc<dyn Loader<M>>>) {
+        counts(self, tally, loaders);
     }
 }
 
 impl<M: Model, N: Model<Db = M::Db>> IntoCount<M> for Eager<M, N> {
-    fn __into_counts(self, exists: bool, loaders: &mut Vec<Rc<dyn Loader<M>>>) {
-        counts(self, exists, loaders);
+    fn __into_counts(self, tally: Tally, loaders: &mut Vec<Rc<dyn Loader<M>>>) {
+        counts(self, tally, loaders);
     }
 }
 
 #[track_caller]
-fn counts<M: Model, R: IntoRelation<M>>(relation: R, exists: bool, loaders: &mut Vec<Rc<dyn Loader<M>>>)
+fn counts<M: Model, R: IntoRelation<M>>(relation: R, tally: Tally, loaders: &mut Vec<Rc<dyn Loader<M>>>)
 where
     R::Related: Model<Db = M::Db>,
 {
-    {
-        let (relation, query) = relation.__into_relation();
-        let loader: Aggregated<M, R::Related> = if exists {
-            Aggregated {
-                relation,
-                expr: exists_value::<M, R::Related>(relation, query),
-                key: Rc::from("exists"),
-                decode: decode_exists::<M::Db>,
-            }
-        } else {
-            Aggregated {
-                relation,
-                expr: count_expr::<M, R::Related>(relation, query),
-                key: Rc::from("count"),
-                decode: decode_count::<M::Db>,
-            }
-        };
-        loaders.push(Rc::new(loader));
-    }
+    let (relation, query) = relation.__into_relation();
+    let loader: Aggregated<M, R::Related> = match tally {
+        Tally::Exists => Aggregated {
+            relation,
+            expr: exists_value::<M, R::Related>(relation, query),
+            key: Rc::from("exists"),
+            decode: decode_exists::<M::Db>,
+        },
+        Tally::Count => Aggregated {
+            relation,
+            expr: count_expr::<M, R::Related>(relation, query),
+            key: Rc::from("count"),
+            decode: decode_count::<M::Db>,
+        },
+    };
+    loaders.push(Rc::new(loader));
 }
 
 macro_rules! tuples {
@@ -2315,9 +2299,9 @@ macro_rules! tuples {
         impl<M: Model, $($name: IntoCount<M>),+> IntoCount<M> for ($($name,)+) {
             #[allow(non_snake_case, reason = "the bindings are named after their types")]
             #[track_caller]
-            fn __into_counts(self, exists: bool, loaders: &mut Vec<Rc<dyn Loader<M>>>) {
+            fn __into_counts(self, tally: Tally, loaders: &mut Vec<Rc<dyn Loader<M>>>) {
                 let ($($name,)+) = self;
-                $($name.__into_counts(exists, loaders);)+
+                $($name.__into_counts(tally, loaders);)+
             }
         }
     };
@@ -2745,7 +2729,7 @@ impl<M: Model> Builder<M, M::Db> {
     #[track_caller]
     pub fn with_count(self, relations: impl IntoCount<M>) -> Self {
         let mut loaders = Vec::new();
-        relations.__into_counts(false, &mut loaders);
+        relations.__into_counts(Tally::Count, &mut loaders);
         self.push_loaders(loaders)
     }
 
@@ -2753,7 +2737,7 @@ impl<M: Model> Builder<M, M::Db> {
     #[track_caller]
     pub fn with_exists(self, relations: impl IntoCount<M>) -> Self {
         let mut loaders = Vec::new();
-        relations.__into_counts(true, &mut loaders);
+        relations.__into_counts(Tally::Exists, &mut loaders);
         self.push_loaders(loaders)
     }
 
@@ -2968,7 +2952,7 @@ pub trait Load<M: Model> {
     /// Returns an error if a query fails.
     async fn load_count(&mut self, relations: impl IntoCount<M>) -> Result<()> {
         let mut loaders = Vec::new();
-        relations.__into_counts(false, &mut loaders);
+        relations.__into_counts(Tally::Count, &mut loaders);
         run(self.__models(), &loaders, false).await
     }
 
@@ -2979,7 +2963,7 @@ pub trait Load<M: Model> {
     /// Returns an error if a query fails.
     async fn load_exists(&mut self, relations: impl IntoCount<M>) -> Result<()> {
         let mut loaders = Vec::new();
-        relations.__into_counts(true, &mut loaders);
+        relations.__into_counts(Tally::Exists, &mut loaders);
         run(self.__models(), &loaders, false).await
     }
 

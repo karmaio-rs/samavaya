@@ -16,7 +16,7 @@ use crate::backend::sealed::Sealed;
 use crate::db::{Builder, Column, Table as TableRow, Values};
 use crate::error::{Error, Result};
 use crate::model::relation::keys_in;
-use crate::query::{IntoExpr, Operand, execute};
+use crate::query::{IntoExpr, JoinWrite, Operand, execute};
 use crate::sql::Value;
 use crate::sql::ast::{self, Assignment, Compare, Insert, InsertSource, Name, Statement, Table, Update};
 
@@ -384,7 +384,7 @@ impl<N: Model> JoinRows<N> {
 
     async fn insert(&self, items: Vec<(N::Key, Values<N::Db>)>) -> Result<()> {
         // One instant for every row's timestamps.
-        let stamps = (self.stamps)(true);
+        let stamps = (self.stamps)(JoinWrite::Insert);
         // One insert per run of rows with the same columns.
         let mut batches: Vec<Batch<N::Db>> = Vec::new();
         for (key, values) in items {
@@ -447,7 +447,7 @@ impl<N: Model> JoinRows<N> {
         if values.is_empty() {
             return Ok(0);
         }
-        for (column, value) in (self.stamps)(false) {
+        for (column, value) in (self.stamps)(JoinWrite::Update) {
             if !values.columns().any(|c| c == column) {
                 values.entries.push((Name::Borrowed(column), Vec::new(), value));
             }

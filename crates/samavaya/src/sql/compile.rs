@@ -1016,16 +1016,6 @@ impl<DB: Sealed> Compiler<'_, DB> {
                     Ok(())
                 })?;
             }
-            // SQLite parses `ON CONFLICT` after a bare `SELECT` as part of a join.
-            InsertSource::Query(query) if self.dialect == Dialect::Sqlite && insert.conflict.is_some() => {
-                self.push(" SELECT * FROM (");
-                self.query(query)?;
-                self.push(") WHERE true");
-            }
-            InsertSource::Query(query) => {
-                self.sql.push(' ');
-                self.query(query)?;
-            }
             InsertSource::Defaults => {
                 if !insert.columns.is_empty() {
                     return Err(CompileError::Invalid("an insert of defaults names no columns"));
@@ -1186,7 +1176,7 @@ impl<DB: Sealed> Compiler<'_, DB> {
 }
 
 /// The `LIKE` pattern for `pattern`, escaping literal text with backslashes.
-fn like_pattern(pattern: &LikePattern) -> String {
+pub(super) fn like_pattern(pattern: &LikePattern) -> String {
     fn escape(text: &str) -> String {
         let mut out = String::with_capacity(text.len() + 2);
         for c in text.chars() {
@@ -1204,14 +1194,6 @@ fn like_pattern(pattern: &LikePattern) -> String {
         LikeKind::Suffix => format!("%{}", escape(&pattern.text)),
         LikeKind::Contains => format!("%{}%", escape(&pattern.text)),
     }
-}
-
-#[cfg(test)]
-pub(super) fn like_pattern_for_tests(text: &str, kind: LikeKind) -> String {
-    like_pattern(&LikePattern {
-        text: text.to_owned(),
-        kind,
-    })
 }
 
 /// Writes `name` as a quoted identifier.

@@ -449,7 +449,6 @@ pub(crate) struct Insert<V> {
 pub(crate) enum InsertSource<V> {
     /// Rows of values, one per column.
     Values(Vec<Vec<Expr<V>>>),
-    Query(Box<Query<V>>),
     /// One row of the columns' defaults.
     Defaults,
 }

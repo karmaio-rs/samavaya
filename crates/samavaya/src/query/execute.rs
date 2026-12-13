@@ -22,19 +22,17 @@ use crate::sql::ast::{
 };
 use crate::sql::{Value, compile};
 
-type Tree<DB> = Value<DB>;
-
 /// Compiles `statement` for `conn`.
 pub(crate) fn compile_for<DB: Backend>(
     conn: &DB::Connection,
-    statement: &Statement<Tree<DB>>,
+    statement: &Statement<Value<DB>>,
 ) -> Result<(String, DB::Arguments)> {
     let mut arguments = DB::arguments(conn);
     let sql = compile(statement, DB::dialect(conn), &mut arguments)?;
     Ok((sql, arguments))
 }
 
-fn query<DB: Backend>(select: Select<Tree<DB>>) -> Statement<Tree<DB>> {
+fn query<DB: Backend>(select: Select<Value<DB>>) -> Statement<Value<DB>> {
     Statement::Query(ast::Query::Select(Box::new(select)))
 }
 
@@ -54,15 +52,15 @@ impl<M, DB: Backend> Builder<M, DB> {
         Ok(compile(&query(self.select.clone()), dialect, &mut arguments)?)
     }
 
-    pub(crate) async fn fetch_all(&self, select: Select<Tree<DB>>) -> Result<Vec<DB::Row>> {
+    pub(crate) async fn fetch_all(&self, select: Select<Value<DB>>) -> Result<Vec<DB::Row>> {
         fetch_all(&self.on, &query(select)).await
     }
 
-    async fn fetch_optional(&self, select: Select<Tree<DB>>) -> Result<Option<DB::Row>> {
+    async fn fetch_optional(&self, select: Select<Value<DB>>) -> Result<Option<DB::Row>> {
         fetch_optional(&self.on, &query(select)).await
     }
 
-    async fn execute(&self, statement: Statement<Tree<DB>>) -> Result<u64> {
+    async fn execute(&self, statement: Statement<Value<DB>>) -> Result<u64> {
         execute(&self.on, &statement).await
     }
 
@@ -141,7 +139,7 @@ impl<M, DB: Backend> Builder<M, DB> {
         self.clone().filter(col("id").eq(id)).first_as().await
     }
 
-    fn selecting(&self, column: Expr<DB>) -> Select<Tree<DB>> {
+    fn selecting(&self, column: Expr<DB>) -> Select<Value<DB>> {
         let mut select = self.select.clone();
         select.columns = vec![ast::Selection {
             expr: column.0,
@@ -184,7 +182,7 @@ impl<M, DB: Backend> Builder<M, DB> {
 
     /// A query selecting only `expr` over the rows this query returns. Grouped, distinct and
     /// limited queries are read as a subquery, so the aggregate covers their rows.
-    fn aggregating(&self, expr: ast::Expr<Tree<DB>>) -> Select<Tree<DB>> {
+    fn aggregating(&self, expr: ast::Expr<Value<DB>>) -> Select<Value<DB>> {
         let mut select = self.select.clone();
         let selection = ast::Selection { expr, alias: None };
 
@@ -471,8 +469,8 @@ impl<M, DB: Backend> Builder<M, DB> {
     pub(crate) fn insert_statement(
         &self,
         rows: Vec<Values<DB>>,
-        conflict: Option<Conflict<Tree<DB>>>,
-    ) -> Result<Insert<Tree<DB>>> {
+        conflict: Option<Conflict<Value<DB>>>,
+    ) -> Result<Insert<Value<DB>>> {
         let table = self.write_table("an insert needs a query on one table")?;
         let columns: Vec<Name> = rows[0].entries.iter().map(|(name, _, _)| name.clone()).collect();
 
@@ -713,7 +711,7 @@ impl<M, DB: Backend> Builder<M, DB> {
 }
 
 /// Runs `statement` on `on` and returns its rows.
-pub(crate) async fn fetch_all<DB: Backend>(on: &On<DB>, statement: &Statement<Tree<DB>>) -> Result<Vec<DB::Row>> {
+pub(crate) async fn fetch_all<DB: Backend>(on: &On<DB>, statement: &Statement<Value<DB>>) -> Result<Vec<DB::Row>> {
     on.run(async |conn| {
         let (sql, arguments) = compile_for::<DB>(conn, statement)?;
         Ok(DB::fetch_all(conn, sql, arguments).await?)
@@ -724,7 +722,7 @@ pub(crate) async fn fetch_all<DB: Backend>(on: &On<DB>, statement: &Statement<Tr
 /// Runs `statement` on `on` and returns its first row.
 pub(crate) async fn fetch_optional<DB: Backend>(
     on: &On<DB>,
-    statement: &Statement<Tree<DB>>,
+    statement: &Statement<Value<DB>>,
 ) -> Result<Option<DB::Row>> {
     on.run(async |conn| {
         let (sql, arguments) = compile_for::<DB>(conn, statement)?;
@@ -734,7 +732,7 @@ pub(crate) async fn fetch_optional<DB: Backend>(
 }
 
 /// Runs `statement` on `on` and returns the rows it affected.
-pub(crate) async fn execute<DB: Backend>(on: &On<DB>, statement: &Statement<Tree<DB>>) -> Result<u64> {
+pub(crate) async fn execute<DB: Backend>(on: &On<DB>, statement: &Statement<Value<DB>>) -> Result<u64> {
     on.run(async |conn| {
         let (sql, arguments) = compile_for::<DB>(conn, statement)?;
         Ok(DB::execute(conn, sql, arguments).await?.rows_affected())
@@ -744,7 +742,7 @@ pub(crate) async fn execute<DB: Backend>(on: &On<DB>, statement: &Statement<Tree
 
 /// Streams the rows of `statement` as `T`, holding one connection of `on` while the stream is
 /// open. Inside a transaction, its connection is busy meanwhile: other queries on it fail.
-pub(crate) fn stream<DB: Backend, T>(on: On<DB>, statement: Statement<Tree<DB>>) -> TryAsyncStream<'static, T, Error>
+pub(crate) fn stream<DB: Backend, T>(on: On<DB>, statement: Statement<Value<DB>>) -> TryAsyncStream<'static, T, Error>
 where
     T: for<'r> FromRow<'r, DB::Row> + 'static,
 {
@@ -772,7 +770,7 @@ where
 /// Runs `statement` on `conn` and yields its rows as `T`.
 async fn stream_rows<DB: Backend, T>(
     conn: &mut DB::Connection,
-    statement: &Statement<Tree<DB>>,
+    statement: &Statement<Value<DB>>,
     yielder: &Yielder<T>,
 ) -> Result<()>
 where

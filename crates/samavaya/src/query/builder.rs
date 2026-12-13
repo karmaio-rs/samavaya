@@ -44,42 +44,31 @@ pub struct Builder<M = (), DB: Backend = Any> {
 const UNION: &str = "union";
 
 impl<M, DB: Backend> Builder<M, DB> {
-    pub(crate) fn from_source(source: ast::Source<Value<DB>>, on: On<DB>) -> Self {
+    /// A query without eager loads or relation defaults.
+    fn with_parts(select: Select<Value<DB>>, on: On<DB>, soft_delete: Option<Rc<dyn Fn() -> Values<DB>>>) -> Self {
         Self {
-            select: Select::from(source),
+            select,
             on,
             eager: Vec::new(),
             defaults: Vec::new(),
             read_only: None,
-            soft_delete: None,
+            soft_delete,
             model: PhantomData,
         }
+    }
+
+    pub(crate) fn from_source(source: ast::Source<Value<DB>>, on: On<DB>) -> Self {
+        Self::with_parts(Select::from(source), on, None)
     }
 
     /// The same query, returning rows of another type.
     pub(crate) fn retype<N>(self) -> Builder<N, DB> {
-        Builder {
-            select: self.select,
-            on: self.on,
-            eager: Vec::new(),
-            defaults: Vec::new(),
-            read_only: None,
-            soft_delete: self.soft_delete,
-            model: PhantomData,
-        }
+        Builder::with_parts(self.select, self.on, self.soft_delete)
     }
 
     /// The same query, without its model type, eager loads or relation defaults.
     pub(crate) fn untyped(&self) -> Builder<(), DB> {
-        Builder {
-            select: self.select.clone(),
-            on: self.on.clone(),
-            eager: Vec::new(),
-            defaults: Vec::new(),
-            read_only: None,
-            soft_delete: self.soft_delete.clone(),
-            model: PhantomData,
-        }
+        Builder::with_parts(self.select.clone(), self.on.clone(), self.soft_delete.clone())
     }
 
     pub(crate) fn into_query(self) -> ast::Query<Value<DB>> {
@@ -98,35 +87,17 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// (`select((RoleUser::user_id, RoleUser::role_id))`) make it return tuples of their types,
     /// read with `get()`. To mix them, convert a typed column with
     /// [`expr`](crate::db::Column::expr).
-    pub fn select<S: IntoSelections<DB>>(self, columns: S) -> Builder<S::Rows, DB> {
-        let mut select = self.select;
-        select.columns = columns.into_selections().into_iter().map(|s| s.0).collect();
-        Builder {
-            select,
-            on: self.on,
-            eager: Vec::new(),
-            defaults: Vec::new(),
-            read_only: None,
-            soft_delete: self.soft_delete,
-            model: PhantomData,
-        }
+    pub fn select<S: IntoSelections<DB>>(mut self, columns: S) -> Builder<S::Rows, DB> {
+        self.select.columns = columns.into_selections().into_iter().map(|s| s.0).collect();
+        self.retype()
     }
 
     /// Adds columns or expressions to the selection. The query then returns untyped rows.
-    pub fn add_select(self, columns: impl IntoSelections<DB>) -> Builder<(), DB> {
-        let mut select = self.select;
-        select
+    pub fn add_select(mut self, columns: impl IntoSelections<DB>) -> Builder<(), DB> {
+        self.select
             .columns
             .extend(columns.into_selections().into_iter().map(|s| s.0));
-        Builder {
-            select,
-            on: self.on,
-            eager: Vec::new(),
-            defaults: Vec::new(),
-            read_only: None,
-            soft_delete: self.soft_delete,
-            model: PhantomData,
-        }
+        self.retype()
     }
 
     /// Returns distinct rows only.

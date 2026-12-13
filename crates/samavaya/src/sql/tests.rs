@@ -337,7 +337,12 @@ fn like_is_case_insensitive_unless_asked() {
 
 #[test]
 fn like_patterns_escape_literal_text() {
-    use crate::sql::compile::like_pattern_for_tests as pattern;
+    let pattern = |text: &str, kind| {
+        crate::sql::compile::like_pattern(&LikePattern {
+            text: text.to_owned(),
+            kind,
+        })
+    };
     assert_eq!(pattern("50%_off\\", LikeKind::Prefix), "50\\%\\_off\\\\%");
     assert_eq!(pattern("a", LikeKind::Suffix), "%a");
     assert_eq!(pattern("a", LikeKind::Contains), "%a%");
@@ -711,15 +716,6 @@ fn inserts_rows_defaults_and_selects() {
         r#"INSERT INTO "flights" DEFAULT VALUES"#,
     );
 
-    let mut inactive = select("users");
-    inactive.columns = vec![sel(col("users", "id"))];
-    let mut using = insert(&["user_id"], vec![]);
-    using.source = InsertSource::Query(sub(inactive));
-    assert_eq!(
-        sql(&Statement::Insert(using), Dialect::Postgres),
-        r#"INSERT INTO "flights" ("user_id") SELECT "users"."id" FROM "users""#
-    );
-
     assert_eq!(
         invalid(&Statement::Insert(insert(&["a"], vec![])), Dialect::Postgres),
         "an insert needs at least one row"
@@ -789,22 +785,6 @@ fn inserts_that_ignore_duplicates() {
         r#"INSERT INTO "flights" ("id") VALUES ($1) ON CONFLICT ("id") DO NOTHING"#,
         "INSERT INTO `flights` (`id`) VALUES (?) ON DUPLICATE KEY UPDATE `id` = `id`",
         r#"INSERT INTO "flights" ("id") VALUES (?) ON CONFLICT ("id") DO NOTHING"#,
-    );
-}
-
-#[test]
-fn sqlite_upserts_from_a_select_avoid_its_parsing_ambiguity() {
-    let mut source = select("staging");
-    source.columns = vec![sel(col("staging", "id"))];
-    let mut upsert = insert(&["id"], vec![]);
-    upsert.source = InsertSource::Query(sub(source));
-    upsert.conflict = Some(Conflict {
-        target: vec!["id".into()],
-        action: ConflictAction::Ignore,
-    });
-    assert_eq!(
-        sql(&Statement::Insert(upsert), Dialect::Sqlite),
-        r#"INSERT INTO "flights" ("id") SELECT * FROM (SELECT "staging"."id" FROM "staging") WHERE true ON CONFLICT ("id") DO NOTHING"#
     );
 }
 

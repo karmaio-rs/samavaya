@@ -36,8 +36,8 @@ pub(crate) use target::On;
 pub use target::{Target, TargetRef};
 pub(crate) use typed::Boxed;
 pub use typed::{
-    Column, ColumnOf, Embed, JoinStamps, JsonColumn, Operand, OperandList, Prefixed, Reader, Record, SumOf, Table,
-    TextColumn,
+    Column, ColumnOf, Embed, JoinStamps, JoinWrite, JsonColumn, Operand, OperandList, Prefixed, Reader, Record, SumOf,
+    Table, TextColumn,
 };
 pub use values::{IntoRows, Values};
 

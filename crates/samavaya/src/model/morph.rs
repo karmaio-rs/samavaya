@@ -310,6 +310,7 @@ where
 /// #[derive(Morph)]
 /// pub enum Watchable { Post(Post), Clip(Clip) }
 /// ```
+#[derive(Clone)]
 pub struct MorphTo<T> {
     name: &'static str,
     value: Option<Box<T>>,
@@ -371,15 +372,6 @@ impl<T> DerefMut for MorphTo<T> {
 impl<T> Default for MorphTo<T> {
     fn default() -> Self {
         Self::__unloaded("")
-    }
-}
-
-impl<T: Clone> Clone for MorphTo<T> {
-    fn clone(&self) -> Self {
-        Self {
-            name: self.name,
-            value: self.value.clone(),
-        }
     }
 }
 

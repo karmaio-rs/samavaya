@@ -150,7 +150,11 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             let push = quote! {
                 stamps.push((#column, #krate::db::IntoExpr::<__DB>::into_expr(#now)));
             };
-            if insert_only { quote!(if insert { #push }) } else { push }
+            if insert_only {
+                quote!(if write == #krate::db::__private::JoinWrite::Insert { #push })
+            } else {
+                push
+            }
         }
         None => quote!(),
     };
@@ -179,7 +183,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         #[automatically_derived]
         impl #stamp_impl_generics #krate::db::__private::JoinStamps<__DB> for #name #ty_generics #stamp_where {
             #[allow(unused_variables, unused_mut, reason = "a table without timestamps sets none")]
-            fn __stamps(insert: bool) -> ::std::vec::Vec<(&'static str, #krate::db::Expr<__DB>)> {
+            fn __stamps(write: #krate::db::__private::JoinWrite) -> ::std::vec::Vec<(&'static str, #krate::db::Expr<__DB>)> {
                 let mut stamps = ::std::vec::Vec::new();
                 #shared_now
                 #push_created
