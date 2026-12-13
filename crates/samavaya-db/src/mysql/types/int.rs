@@ -1,6 +1,6 @@
 // Ported from SQLx: sqlx-mysql/src/types/int.rs
 
-use byteorder::{ByteOrder, LittleEndian};
+use bytes::Buf;
 
 use crate::decode::Decode;
 use crate::encode::{Encode, IsNull};
@@ -120,7 +120,8 @@ fn int_decode(value: MySqlValueRef<'_>) -> Result<i64, BoxDynError> {
                 return Err(format!("expected no more than 8 bytes for integer value, got {}", buf.len()).into());
             }
 
-            LittleEndian::read_int(buf, buf.len())
+            let mut buf = buf;
+            buf.get_int_le(buf.len())
         }
     })
 }

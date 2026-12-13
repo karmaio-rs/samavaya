@@ -58,7 +58,8 @@ pub(super) fn parsec_response(password: &str, server_nonce: &[u8], ext_salt: &[u
     }
 
     let seed = pbkdf2_sha512(password.as_bytes(), salt, 1024 << factor);
-    let client_nonce: [u8; NONCE_LEN] = rand::random();
+    let mut client_nonce = [0u8; NONCE_LEN];
+    getrandom::fill(&mut client_nonce).map_err(Error::protocol)?;
 
     let mut message = Vec::with_capacity(2 * NONCE_LEN);
     message.extend_from_slice(server_nonce);
@@ -176,11 +177,11 @@ mod tests {
     fn pbkdf2_sha512_matches_published_vectors() {
         // PBKDF2-HMAC-SHA512 test vectors (password "password", salt "salt"), first 32 bytes.
         assert_eq!(
-            hex::encode(pbkdf2_sha512(b"password", b"salt", 1)),
+            crate::io::hex_encode(&pbkdf2_sha512(b"password", b"salt", 1)),
             "867f70cf1ade02cff3752599a3a53dc4af34c7a669815ae5d513554e1c8cf252"
         );
         assert_eq!(
-            hex::encode(pbkdf2_sha512(b"password", b"salt", 2)),
+            crate::io::hex_encode(&pbkdf2_sha512(b"password", b"salt", 2)),
             "e1d9c16aa681708a45f5c7c4e215ceb66e011a2e9f0040713f18aefdb866d53c"
         );
     }

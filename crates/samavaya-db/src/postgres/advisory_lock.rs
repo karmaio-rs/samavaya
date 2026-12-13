@@ -5,7 +5,7 @@ use crate::error::Result;
 use crate::executor::Executor;
 use crate::postgres::PgConnection;
 use crate::sql_str::SqlSafeStr;
-use hkdf::Hkdf;
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -125,23 +125,24 @@ impl PgAdvisoryLock {
         // which should save on codegen and optimization.
 
         // We don't supply a salt as that is intended to be random, but we want a deterministic key.
-        let hkdf = Hkdf::<Sha256>::new(None, input_key_material.as_bytes());
+        // Without one, HKDF's extract step keys HMAC with zeros, and 8 bytes of output take a single
+        // expand step: PRK = HMAC(0^32, IKM), OKM = HMAC(PRK, info || 0x01).
+        let hmac = |key: &[u8], parts: &[&[u8]]| {
+            let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
+            parts.iter().for_each(|part| mac.update(part));
+            mac.finalize().into_bytes()
+        };
+        let prk = hmac(&[0; 32], &[input_key_material.as_bytes()]);
 
-        let mut output_key_material = [0u8; 8];
-
-        // The first string is the "info" string of the HKDF which is intended to tie the output
-        // exclusively to SQLx. This should avoid collisions with implementations using a similar
-        // strategy. If you _want_ this to match some other implementation then you should get
-        // the calculated integer key from it and use that directly.
+        // The "info" string ties the output exclusively to SQLx. This should avoid collisions with
+        // implementations using a similar strategy. If you _want_ this to match some other
+        // implementation then you should get the calculated integer key from it and use that
+        // directly.
         //
         // Do *not* change this string as it will affect the output! samavaya keeps SQLx's string so
         // a lock named the same way in both locks the same key.
-        hkdf.expand(b"SQLx (Rust) Postgres advisory lock", &mut output_key_material)
-            // `Hkdf::expand()` only returns an error if you ask for more than 255 times the digest size.
-            // This is specified by RFC 5869 but not elaborated upon:
-            // https://datatracker.ietf.org/doc/html/rfc5869#section-2.3
-            // Since we're only asking for 8 bytes, this error shouldn't be returned.
-            .expect("BUG: `output_key_material` should be of acceptable length");
+        let okm = hmac(&prk, &[b"SQLx (Rust) Postgres advisory lock", &[1]]);
+        let output_key_material: [u8; 8] = okm[..8].try_into().expect("HMAC-SHA256 gives 32 bytes");
 
         // For ease of use, this method assumes the user doesn't care which keyspace is used.
         //

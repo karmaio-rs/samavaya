@@ -4,9 +4,9 @@ use std::error::Error as StdError;
 use std::fmt::{self, Debug, Display, Formatter};
 
 pub(crate) use crate::error::*;
-use atoi::atoi;
+use crate::io::parse_ascii;
 use bytes::Bytes;
-use smallvec::alloc::borrow::Cow;
+use std::borrow::Cow;
 
 use crate::postgres::message::{BackendMessage, BackendMessageFormat, Notice, PgSeverity};
 
@@ -57,10 +57,10 @@ impl PgDatabaseError {
     pub fn position(&self) -> Option<PgErrorPosition<'_>> {
         self.0
             .get_raw(b'P')
-            .and_then(atoi)
+            .and_then(parse_ascii)
             .map(PgErrorPosition::Original)
             .or_else(|| {
-                let position = self.0.get_raw(b'p').and_then(atoi)?;
+                let position = self.0.get_raw(b'p').and_then(parse_ascii)?;
                 let query = self.0.get(b'q')?;
 
                 Some(PgErrorPosition::Internal { position, query })
@@ -109,7 +109,7 @@ impl PgDatabaseError {
 
     /// The line number of the source-code location where this error was reported.
     pub fn line(&self) -> Option<usize> {
-        self.0.get_raw(b'L').and_then(atoi)
+        self.0.get_raw(b'L').and_then(parse_ascii)
     }
 
     /// The name of the source-code routine reporting this error.

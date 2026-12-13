@@ -3,8 +3,6 @@
 use std::ops::Range;
 use std::str::from_utf8;
 
-use memchr::memchr;
-
 use bytes::Bytes;
 
 use crate::postgres::error::Error;
@@ -215,7 +213,7 @@ impl Iterator for Fields<'_> {
 
         let start = self.offset;
 
-        let len = memchr(b'\0', self.storage.get(start..)?)?;
+        let len = self.storage.get(start..)?.iter().position(|&b| b == b'\0')?;
 
         // Neither can overflow as they will always be `<= self.storage.len()`.
         let end = self.offset + len;

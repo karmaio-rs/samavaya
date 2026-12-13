@@ -231,7 +231,8 @@ mod rsa_backend {
     pub(super) fn encrypt(rsa_pub_key: &[u8], pass: &[u8]) -> Result<Vec<u8>, Error> {
         let pkey = parse_rsa_pub_key(rsa_pub_key)?;
         let padding = Oaep::<sha1::Sha1>::new();
-        pkey.encrypt(&mut rand::rng(), padding, pass).map_err(Error::protocol)
+        pkey.encrypt(&mut getrandom::SysRng, padding, pass)
+            .map_err(Error::protocol)
     }
 
     // https://docs.rs/rsa/0.3.0/rsa/struct.RSAPublicKey.html?search=#example-1

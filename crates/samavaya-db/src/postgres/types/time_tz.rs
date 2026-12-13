@@ -5,8 +5,7 @@ use crate::encode::{Encode, IsNull};
 use crate::postgres::error::BoxDynError;
 use crate::postgres::types::Type;
 use crate::postgres::{PgArgumentBuffer, PgHasArrayType, PgTypeInfo, PgValueFormat, PgValueRef, Postgres};
-use byteorder::{BigEndian, ReadBytesExt};
-use std::io::Cursor;
+use bytes::Buf;
 use std::mem;
 
 #[cfg(feature = "time")]
@@ -69,10 +68,10 @@ mod chrono {
         fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
             match value.format() {
                 PgValueFormat::Binary => {
-                    let mut buf = Cursor::new(value.as_bytes()?);
+                    let mut buf = value.as_bytes()?;
 
                     // TIME is encoded as the microseconds since midnight
-                    let us = buf.read_i64::<BigEndian>()?;
+                    let us = buf.try_get_i64()?;
                     // default is midnight, there is a canary test for this
                     // in `sqlx-postgres/src/types/chrono/time.rs`
                     let (time, overflow) = NaiveTime::default().overflowing_add_signed(Duration::microseconds(us));
@@ -86,7 +85,7 @@ mod chrono {
                     }
 
                     // OFFSET is encoded as seconds from UTC
-                    let offset_seconds = buf.read_i32::<BigEndian>()?;
+                    let offset_seconds = buf.try_get_i32()?;
 
                     let offset = FixedOffset::west_opt(offset_seconds).ok_or_else(|| {
                         format!("server returned out-of-range offset for `TIMETZ`: {offset_seconds} seconds")
@@ -156,10 +155,10 @@ mod time {
         fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
             match value.format() {
                 PgValueFormat::Binary => {
-                    let mut buf = Cursor::new(value.as_bytes()?);
+                    let mut buf = value.as_bytes()?;
 
                     // TIME is encoded as the microseconds since midnight
-                    let us = buf.read_i64::<BigEndian>()?;
+                    let us = buf.try_get_i64()?;
                     let duration = Duration::microseconds(us);
 
                     // Postgres allows `24:00:00`, which would otherwise wrap around to midnight
@@ -172,7 +171,7 @@ mod time {
                     let time = Time::MIDNIGHT + duration;
 
                     // OFFSET is encoded as seconds from UTC
-                    let seconds = buf.read_i32::<BigEndian>()?;
+                    let seconds = buf.try_get_i32()?;
 
                     Ok(PgTimeTz {
                         time,

@@ -22,17 +22,11 @@ pub fn load_password(host: &str, port: u16, username: &str, database: Option<&st
     }
 
     #[cfg(not(target_os = "windows"))]
-    // home_dir fixed in 1.85 (rust-lang/rust#132515) and un-deprecated in 1.87 (rust-lang/rust#137327)
-    #[allow(deprecated)]
     let default_file = std::env::home_dir().map(|path| path.join(".pgpass"));
+    // libpq's location: `%APPDATA%\postgresql\pgpass.conf`.
     #[cfg(target_os = "windows")]
-    let default_file = {
-        use etcetera::BaseStrategy;
-
-        etcetera::base_strategy::Windows::new()
-            .ok()
-            .map(|basedirs| basedirs.data_dir().join("postgresql").join("pgpass.conf"))
-    };
+    let default_file =
+        std::env::var_os("APPDATA").map(|dir| std::path::PathBuf::from(dir).join("postgresql").join("pgpass.conf"));
     load_password_from_file(default_file?, host, port, username, database)
 }
 

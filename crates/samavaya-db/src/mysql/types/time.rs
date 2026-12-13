@@ -1,7 +1,6 @@
 // Ported from SQLx: sqlx-mysql/src/types/time.rs
 
 use crate::database::Database;
-use byteorder::{ByteOrder, LittleEndian};
 use bytes::Buf;
 use time::macros::format_description;
 use time::{Date, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
@@ -266,13 +265,9 @@ fn decode_date(buf: &[u8]) -> Result<Option<Date>, BoxDynError> {
         return Ok(None);
     }
 
-    Date::from_calendar_date(
-        LittleEndian::read_u16(buf) as i32,
-        time::Month::try_from(buf[2])?,
-        buf[3],
-    )
-    .map_err(Into::into)
-    .map(Some)
+    Date::from_calendar_date({ buf }.get_u16_le() as i32, time::Month::try_from(buf[2])?, buf[3])
+        .map_err(Into::into)
+        .map(Some)
 }
 
 fn encode_time(time: &Time, include_micros: bool, buf: &mut Vec<u8>) {

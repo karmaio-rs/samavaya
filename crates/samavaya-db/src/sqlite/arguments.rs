@@ -4,7 +4,6 @@ use crate::encode::{Encode, IsNull};
 use crate::error::Error;
 use crate::sqlite::Sqlite;
 use crate::sqlite::statement::StatementHandle;
-use atoi::atoi;
 use libsqlite3_sys::SQLITE_OK;
 use std::sync::Arc;
 
@@ -93,10 +92,10 @@ impl SqliteArguments {
             let n: usize = if let Some(name) = handle.bind_parameter_name(param_i) {
                 if let Some(name) = name.strip_prefix('?') {
                     // parameter should have the form ?NNN
-                    atoi(name.as_bytes()).expect("parameter of the form ?NNN")
+                    name.parse().expect("parameter of the form ?NNN")
                 } else if let Some(name) = name.strip_prefix('$') {
                     // parameter should have the form $NNN
-                    atoi(name.as_bytes()).ok_or_else(|| {
+                    name.parse().ok().ok_or_else(|| {
                         err_protocol!(
                             "parameters with non-integer names are not currently supported: {}",
                             name

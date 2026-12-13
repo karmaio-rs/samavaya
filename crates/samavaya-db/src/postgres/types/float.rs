@@ -1,6 +1,6 @@
 // Ported from SQLx: sqlx-postgres/src/types/float.rs
 
-use byteorder::{BigEndian, ByteOrder};
+use bytes::Buf;
 
 use crate::decode::Decode;
 use crate::encode::{Encode, IsNull};
@@ -31,7 +31,7 @@ impl Encode<Postgres> for f32 {
 impl Decode<'_, Postgres> for f32 {
     fn decode(value: PgValueRef<'_>) -> Result<Self, BoxDynError> {
         Ok(match value.format() {
-            PgValueFormat::Binary => BigEndian::read_f32(value.as_bytes()?),
+            PgValueFormat::Binary => value.as_bytes()?.try_get_f32()?,
             PgValueFormat::Text => value.as_str()?.parse()?,
         })
     }
@@ -60,7 +60,7 @@ impl Encode<Postgres> for f64 {
 impl Decode<'_, Postgres> for f64 {
     fn decode(value: PgValueRef<'_>) -> Result<Self, BoxDynError> {
         Ok(match value.format() {
-            PgValueFormat::Binary => BigEndian::read_f64(value.as_bytes()?),
+            PgValueFormat::Binary => value.as_bytes()?.try_get_f64()?,
             PgValueFormat::Text => value.as_str()?.parse()?,
         })
     }

@@ -2,7 +2,7 @@
 
 use std::mem;
 
-use byteorder::{NetworkEndian, ReadBytesExt};
+use bytes::Buf;
 
 use crate::decode::Decode;
 use crate::encode::{Encode, IsNull};
@@ -62,9 +62,9 @@ impl<'de> Decode<'de, Postgres> for PgInterval {
         match value.format() {
             PgValueFormat::Binary => {
                 let mut buf = value.as_bytes()?;
-                let microseconds = buf.read_i64::<NetworkEndian>()?;
-                let days = buf.read_i32::<NetworkEndian>()?;
-                let months = buf.read_i32::<NetworkEndian>()?;
+                let microseconds = buf.try_get_i64()?;
+                let days = buf.try_get_i32()?;
+                let months = buf.try_get_i32()?;
 
                 Ok(PgInterval {
                     months,

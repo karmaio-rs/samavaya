@@ -80,8 +80,14 @@ impl Key {
     }
 
     /// A new random key.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operating system can't provide random bytes.
     pub fn generate() -> Self {
-        Self(rand::random())
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).expect("the operating system provides random bytes");
+        Self(bytes)
     }
 
     /// The key's bytes in standard base64.
@@ -153,7 +159,8 @@ fn keys(cached: &Option<Arc<Keys>>) -> std::result::Result<&Keys, BoxDynError> {
 pub fn encrypt(plaintext: &[u8]) -> std::result::Result<String, BoxDynError> {
     let cached = KEYS.get();
     let keys = keys(&cached)?;
-    let nonce: [u8; NONCE] = rand::random();
+    let mut nonce = [0u8; NONCE];
+    getrandom::fill(&mut nonce).map_err(|error| format!("no random bytes for a nonce: {error}"))?;
     let ciphertext = keys
         .current
         .cipher

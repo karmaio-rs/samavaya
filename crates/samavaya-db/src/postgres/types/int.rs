@@ -1,6 +1,6 @@
 // Ported from SQLx: sqlx-postgres/src/types/int.rs
 
-use byteorder::{BigEndian, ByteOrder};
+use bytes::Buf;
 use std::num::{NonZeroI16, NonZeroI32, NonZeroI64};
 
 use crate::decode::Decode;
@@ -30,7 +30,8 @@ fn int_decode(value: PgValueRef<'_>) -> Result<i64, BoxDynError> {
                 _ => {}
             }
 
-            BigEndian::read_int(buf, buf.len())
+            let mut buf = buf;
+            buf.get_int(buf.len())
         }
     })
 }

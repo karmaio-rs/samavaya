@@ -8,9 +8,47 @@
 use std::str::from_utf8;
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
-use memchr::memchr;
 
 use crate::error::Error;
+
+/// Lowercase hexadecimal text for `bytes`.
+#[cfg_attr(not(feature = "postgres"), allow(dead_code, reason = "used by Postgres and tests"))]
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        text.push(char::from(DIGITS[usize::from(byte & 0xf)]));
+    }
+    text
+}
+
+/// The bytes hexadecimal text spells, in either case.
+#[cfg_attr(not(feature = "postgres"), allow(dead_code, reason = "used by Postgres and tests"))]
+pub(crate) fn hex_decode(text: &[u8]) -> Result<Vec<u8>, crate::error::BoxDynError> {
+    fn digit(c: u8) -> Result<u8, crate::error::BoxDynError> {
+        char::from(c)
+            .to_digit(16)
+            .map(|d| d as u8)
+            .ok_or_else(|| format!("invalid hexadecimal digit {:?}", char::from(c)).into())
+    }
+
+    let (pairs, []) = text.as_chunks::<2>() else {
+        return Err("hexadecimal text has an odd number of digits".into());
+    };
+    pairs
+        .iter()
+        .map(|&[high, low]| Ok((digit(high)? << 4) | digit(low)?))
+        .collect()
+}
+
+/// Parses the unsigned decimal number at the start of `text`, as protocols send counts and
+/// positions, ignoring what follows it, such as a terminating NUL. `None` if it has no digits.
+#[cfg(feature = "postgres")]
+pub(crate) fn parse_ascii<T: std::str::FromStr>(text: &[u8]) -> Option<T> {
+    let digits = text.iter().take_while(|b| b.is_ascii_digit()).count();
+    from_utf8(&text[..digits]).ok()?.parse().ok()
+}
 
 /// Reads protocol primitives from received bytes.
 pub(crate) trait BufExt: Buf {
@@ -31,7 +69,10 @@ pub(crate) trait BufExt: Buf {
 
 impl BufExt for Bytes {
     fn get_bytes_nul(&mut self) -> Result<Bytes, Error> {
-        let nul = memchr(b'\0', self).ok_or_else(|| err_protocol!("expected NUL in byte sequence"))?;
+        let nul = self
+            .iter()
+            .position(|&b| b == b'\0')
+            .ok_or_else(|| err_protocol!("expected NUL in byte sequence"))?;
 
         let v = self.slice(0..nul);
 
@@ -141,5 +182,29 @@ impl ProtocolDecode<'_> for Bytes {
 impl ProtocolDecode<'_> for () {
     fn decode_with(_: Bytes, _: ()) -> Result<(), Error> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod helper_tests {
+    use super::{hex_decode, hex_encode};
+
+    #[test]
+    fn hex_round_trips_and_reads_either_case() {
+        assert_eq!(hex_encode(&[0x00, 0x7f, 0xab, 0xff]), "007fabff");
+        assert_eq!(hex_decode(b"007fABff").unwrap(), [0x00, 0x7f, 0xab, 0xff]);
+        assert!(hex_decode(b"abc").is_err());
+        assert!(hex_decode(b"zz").is_err());
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn parse_ascii_reads_the_leading_digits() {
+        use super::parse_ascii;
+
+        assert_eq!(parse_ascii::<u64>(b"4096"), Some(4096));
+        assert_eq!(parse_ascii::<u64>(b"12\0"), Some(12));
+        assert_eq!(parse_ascii::<u64>(b""), None);
+        assert_eq!(parse_ascii::<u64>(b"x1"), None);
     }
 }

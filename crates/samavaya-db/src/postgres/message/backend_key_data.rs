@@ -1,6 +1,6 @@
 // Ported from SQLx: sqlx-postgres/src/message/backend_key_data.rs
 
-use byteorder::{BigEndian, ByteOrder};
+use bytes::Buf;
 use bytes::Bytes;
 
 use crate::postgres::error::Error;
@@ -21,8 +21,9 @@ impl BackendMessage for BackendKeyData {
     const FORMAT: BackendMessageFormat = BackendMessageFormat::BackendKeyData;
 
     fn decode_body(buf: Bytes) -> Result<Self, Error> {
-        let process_id = BigEndian::read_u32(&buf);
-        let secret_key = BigEndian::read_u32(&buf[4..]);
+        let mut buf = &buf[..];
+        let process_id = buf.get_u32();
+        let secret_key = buf.get_u32();
 
         Ok(Self { process_id, secret_key })
     }

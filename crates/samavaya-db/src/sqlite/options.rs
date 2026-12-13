@@ -21,7 +21,7 @@ pub use synchronous::SqliteSynchronous;
 pub use transaction_mode::SqliteTransactionMode;
 
 use crate::sqlite::connection::collation::Collation;
-use indexmap::IndexMap;
+use hashlink::LinkedHashMap;
 
 /// Options and flags which can be used to configure a SQLite connection.
 ///
@@ -75,14 +75,14 @@ pub struct SqliteConnectOptions {
     pub(crate) vfs: Option<Cow<'static, str>>,
     pub(crate) thread_stack_size: Option<usize>,
 
-    pub(crate) pragmas: IndexMap<Cow<'static, str>, Option<Cow<'static, str>>>,
+    pub(crate) pragmas: LinkedHashMap<Cow<'static, str>, Option<Cow<'static, str>>>,
 
     /// Extensions are specified as a pair of \<Extension Name : Optional Entry Point>, the majority
     /// of SQLite extensions will use the default entry points specified in the docs, these should
     /// be added to the map with a `None` value.
     /// <https://www.sqlite.org/loadext.html#loading_an_extension>
     #[cfg(feature = "sqlite-load-extension")]
-    pub(crate) extensions: IndexMap<Cow<'static, str>, Option<Cow<'static, str>>>,
+    pub(crate) extensions: LinkedHashMap<Cow<'static, str>, Option<Cow<'static, str>>>,
 
     pub(crate) command_channel_size: usize,
     pub(crate) row_channel_size: usize,
@@ -117,7 +117,7 @@ impl SqliteConnectOptions {
     ///
     /// See the source of this method for the current defaults.
     pub fn new() -> Self {
-        let mut pragmas: IndexMap<Cow<'static, str>, Option<Cow<'static, str>>> = IndexMap::new();
+        let mut pragmas: LinkedHashMap<Cow<'static, str>, Option<Cow<'static, str>>> = LinkedHashMap::new();
 
         // Standard pragmas
         //
@@ -130,7 +130,7 @@ impl SqliteConnectOptions {
         // directly by `pragma()`
 
         // SQLCipher special case: if the `key` pragma is set, it must be executed first.
-        pragmas.insert("key".into(), None);
+        pragmas.replace("key".into(), None);
 
         // Other SQLCipher pragmas that has to be after the key, but before any other operation on the database.
         // https://www.zetetic.net/sqlcipher/sqlcipher-api/
@@ -138,67 +138,67 @@ impl SqliteConnectOptions {
         // Bytes of the database file that is not encrypted
         // Default for SQLCipher v4 is 0
         // If greater than zero 'cipher_salt' pragma must be also defined
-        pragmas.insert("cipher_plaintext_header_size".into(), None);
+        pragmas.replace("cipher_plaintext_header_size".into(), None);
 
         // Allows to provide salt manually
         // By default SQLCipher sets salt automatically, use only in conjunction with
         // 'cipher_plaintext_header_size' pragma
-        pragmas.insert("cipher_salt".into(), None);
+        pragmas.replace("cipher_salt".into(), None);
 
         // Number of iterations used in PBKDF2 key derivation.
         // Default for SQLCipher v4 is 256000
-        pragmas.insert("kdf_iter".into(), None);
+        pragmas.replace("kdf_iter".into(), None);
 
         // Define KDF algorithm to be used.
         // Default for SQLCipher v4 is PBKDF2_HMAC_SHA512.
-        pragmas.insert("cipher_kdf_algorithm".into(), None);
+        pragmas.replace("cipher_kdf_algorithm".into(), None);
 
         // Enable or disable HMAC functionality.
         // Default for SQLCipher v4 is 1.
-        pragmas.insert("cipher_use_hmac".into(), None);
+        pragmas.replace("cipher_use_hmac".into(), None);
 
         // Set default encryption settings depending on the version 1,2,3, or 4.
-        pragmas.insert("cipher_compatibility".into(), None);
+        pragmas.replace("cipher_compatibility".into(), None);
 
         // Page size of encrypted database.
         // Default for SQLCipher v4 is 4096.
-        pragmas.insert("cipher_page_size".into(), None);
+        pragmas.replace("cipher_page_size".into(), None);
 
         // Choose algorithm used for HMAC.
         // Default for SQLCipher v4 is HMAC_SHA512.
-        pragmas.insert("cipher_hmac_algorithm".into(), None);
+        pragmas.replace("cipher_hmac_algorithm".into(), None);
 
         // Normally, page_size must be set before any other action on the database.
         // Defaults to 4096 for new databases.
-        pragmas.insert("page_size".into(), None);
+        pragmas.replace("page_size".into(), None);
 
         // locking_mode should be set before journal_mode:
         // https://www.sqlite.org/wal.html#use_of_wal_without_shared_memory
-        pragmas.insert("locking_mode".into(), None);
+        pragmas.replace("locking_mode".into(), None);
 
         // `auto_vacuum` needs to be executed before `journal_mode`, if set.
         //
         // Otherwise, a change in the `journal_mode` setting appears to mark even an empty database as dirty,
         // requiring a `vacuum` command to be executed to actually apply the new `auto_vacuum` setting.
-        pragmas.insert("auto_vacuum".into(), None);
+        pragmas.replace("auto_vacuum".into(), None);
 
         // samavaya defaults to WAL (decision 0002), unlike SQLx, which leaves the journal mode
         // alone. WAL is a persistent setting of the database file; switching into it takes an
         // exclusive lock that `sqlite3_busy_timeout()` does not wait on, which can only fail if
         // another connection uses the file while a database is first converted.
         // https://github.com/launchbadge/sqlx/pull/1930#issuecomment-1168165414
-        pragmas.insert("journal_mode".into(), Some("WAL".into()));
+        pragmas.replace("journal_mode".into(), Some("WAL".into()));
 
         // We choose to enable foreign key enforcement by default, though SQLite normally
         // leaves it off for backward compatibility: https://www.sqlite.org/foreignkeys.html#fk_enable
-        pragmas.insert("foreign_keys".into(), Some("ON".into()));
+        pragmas.replace("foreign_keys".into(), Some("ON".into()));
 
         // The `synchronous` pragma defaults to FULL
         // https://www.sqlite.org/compile.html#default_synchronous.
-        pragmas.insert("synchronous".into(), None);
+        pragmas.replace("synchronous".into(), None);
 
         // Soft limit on the number of rows that `ANALYZE` touches per index.
-        pragmas.insert("analysis_limit".into(), None);
+        pragmas.replace("analysis_limit".into(), None);
 
         Self {
             filename: Cow::Borrowed(Path::new(":memory:")),
@@ -405,7 +405,7 @@ impl SqliteConnectOptions {
         K: Into<Cow<'static, str>>,
         V: Into<Cow<'static, str>>,
     {
-        self.pragmas.insert(key.into(), Some(value.into()));
+        self.pragmas.replace(key.into(), Some(value.into()));
         self
     }
 
@@ -558,7 +558,7 @@ impl SqliteConnectOptions {
     #[cfg(feature = "sqlite-load-extension")]
     #[cfg_attr(docsrs, doc(cfg(feature = "sqlite-load-extension")))]
     pub unsafe fn extension(mut self, extension_name: impl Into<Cow<'static, str>>) -> Self {
-        self.extensions.insert(extension_name.into(), None);
+        self.extensions.replace(extension_name.into(), None);
         self
     }
 
@@ -600,7 +600,7 @@ impl SqliteConnectOptions {
         extension_name: impl Into<Cow<'static, str>>,
         entry_point: impl Into<Cow<'static, str>>,
     ) -> Self {
-        self.extensions.insert(extension_name.into(), Some(entry_point.into()));
+        self.extensions.replace(extension_name.into(), Some(entry_point.into()));
         self
     }
 
@@ -656,7 +656,7 @@ impl SqliteConnectOptions {
         if let Some(limit) = limit.into() {
             return self.pragma("analysis_limit", limit.to_string());
         }
-        self.pragmas.insert("analysis_limit".into(), None);
+        self.pragmas.replace("analysis_limit".into(), None);
         self
     }
 

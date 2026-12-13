@@ -20,23 +20,15 @@ edition.workspace = true
 default = []
 postgres = [
     "_net",
-    "dep:atoi",
     "dep:base64",
     "dep:bitflags",
-    "dep:byteorder",
     "dep:bytes",
-    "dep:etcetera",
     "dep:hashlink",
-    "dep:hex",
-    "dep:hkdf",
     "dep:hmac",
-    "dep:itoa",
     "dep:md-5",
-    "dep:memchr",
     "dep:percent-encoding",
-    "dep:rand",
+    "dep:getrandom",
     "dep:sha2",
-    "dep:smallvec",
     "dep:stringprep",
     "dep:whoami",
     "karmaio/bytes",
@@ -45,14 +37,12 @@ postgres = [
 mysql = [
     "_net",
     "dep:bitflags",
-    "dep:byteorder",
     "dep:bytes",
     "dep:curve25519-dalek",
     "dep:hashlink",
     "dep:hmac",
-    "dep:memchr",
     "dep:percent-encoding",
-    "dep:rand",
+    "dep:getrandom",
     "dep:sha1",
     "dep:sha2",
     "karmaio/bytes",
@@ -60,7 +50,7 @@ mysql = [
 ]
 # RSA password encryption for MySQL's `caching_sha2_password` and `sha256_password` over
 # plaintext connections. Not needed over TLS.
-mysql-rsa = ["mysql", "dep:rsa"]
+mysql-rsa = ["mysql", "dep:rsa", "getrandom/sys_rng"]
 # zlib protocol compression for MySQL, enabled per connection with
 # `MySqlConnectOptions::compression`. Pure Rust; no C toolchain needed.
 mysql-compression = ["mysql", "dep:flate2"]
@@ -73,13 +63,10 @@ sqlite-unbundled = ["_sqlite", "libsqlite3-sys/buildtime_bindgen"]
 _sqlite = [
     "_backend",
     "karmaio/sync",
-    "dep:atoi",
     "dep:bytes",
     "dep:hashlink",
-    "dep:indexmap",
     "dep:libsqlite3-sys",
     "dep:percent-encoding",
-    "dep:smallvec",
 ]
 # Internal: a network backend, Postgres or MySQL.
 _net = ["_backend"]
@@ -96,7 +83,7 @@ sqlite-unlock-notify = ["libsqlite3-sys?/unlock_notify"]
 tls = ["karmaio/tls", "dep:webpki-roots"]
 
 # Type integrations.
-bigdecimal = ["dep:bigdecimal", "dep:num-bigint"]
+bigdecimal = ["dep:bigdecimal"]
 bit-vec = ["dep:bit-vec"]
 chrono = ["dep:chrono"]
 ipnet = ["dep:ipnet"]
@@ -118,11 +105,9 @@ url = { workspace = true }
 bytes = { workspace = true, optional = true }
 curve25519-dalek = { workspace = true, optional = true }
 hashlink = { workspace = true, optional = true }
-memchr = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
 
 # SQLite
-indexmap = { workspace = true, optional = true }
 libsqlite3-sys = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
 
@@ -130,21 +115,15 @@ regex = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 
 # Postgres and MySQL
-atoi = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 bitflags = { workspace = true, optional = true }
-byteorder = { workspace = true, optional = true }
-hex = { workspace = true, optional = true }
-hkdf = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
-itoa = { workspace = true, optional = true }
 md-5 = { workspace = true, optional = true }
 percent-encoding = { workspace = true, optional = true }
-rand = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 rsa = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
-smallvec = { workspace = true, optional = true }
 stringprep = { workspace = true, optional = true }
 whoami = { workspace = true, optional = true }
 
@@ -155,22 +134,15 @@ chrono = { workspace = true, optional = true }
 ipnet = { workspace = true, optional = true }
 ipnetwork = { workspace = true, optional = true }
 mac_address = { workspace = true, optional = true }
-num-bigint = { workspace = true, optional = true }
 rust_decimal = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 time = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 
-[target.'cfg(target_os = "windows")'.dependencies]
-etcetera = { workspace = true, optional = true }
-
 [dev-dependencies]
 base64 = { workspace = true }
-hex = { workspace = true }
 rustls-graviola = { workspace = true }
-tracing = { workspace = true }
-url = { workspace = true }
 
 # The cross-backend suite through `Any`, one binary per target backend.
 [[test]]

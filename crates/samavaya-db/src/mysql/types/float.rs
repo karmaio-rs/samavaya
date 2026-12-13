@@ -1,6 +1,6 @@
 // Ported from SQLx: sqlx-mysql/src/types/float.rs
 
-use byteorder::{ByteOrder, LittleEndian};
+use bytes::Buf;
 
 use crate::decode::Decode;
 use crate::encode::{Encode, IsNull};
@@ -58,11 +58,11 @@ impl Decode<'_, MySql> for f32 {
 
                 match buf.len() {
                     // These functions panic if `buf` is not exactly the right size.
-                    4 => LittleEndian::read_f32(buf),
+                    4 => { buf }.get_f32_le(),
                     // MySQL can return 8-byte DOUBLE values for a FLOAT
                     // We take and truncate to f32 as that's the same behavior as *in* MySQL,
                     #[allow(clippy::cast_possible_truncation)]
-                    8 => LittleEndian::read_f64(buf) as f32,
+                    8 => { buf }.get_f64_le() as f32,
                     other => {
                         // Users may try to decode a DECIMAL as floating point;
                         // inform them why that's a bad idea.
@@ -90,8 +90,8 @@ impl Decode<'_, MySql> for f64 {
                 // The `read_*` functions panic if `buf` is not exactly the right size.
                 match buf.len() {
                     // Allow implicit widening here
-                    4 => LittleEndian::read_f32(buf) as f64,
-                    8 => LittleEndian::read_f64(buf),
+                    4 => { buf }.get_f32_le() as f64,
+                    8 => { buf }.get_f64_le(),
                     other => {
                         // Users may try to decode a DECIMAL as floating point;
                         // inform them why that's a bad idea.

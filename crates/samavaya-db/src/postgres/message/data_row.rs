@@ -1,6 +1,6 @@
 // Ported from SQLx: sqlx-postgres/src/message/data_row.rs
 
-use byteorder::{BigEndian, ByteOrder};
+use bytes::Buf;
 use bytes::Bytes;
 use std::ops::Range;
 
@@ -35,7 +35,7 @@ impl BackendMessage for DataRow {
             return Err(err_protocol!("expected at least 2 bytes, got {}", buf.len()));
         }
 
-        let cnt = BigEndian::read_u16(&buf) as usize;
+        let cnt = (&buf[..]).get_u16() as usize;
 
         let mut values = Vec::with_capacity(cnt);
         let mut offset: u32 = 2;
@@ -59,7 +59,7 @@ impl BackendMessage for DataRow {
             //
             // we know `offset` is within range of `buf.len()` from the above check
             #[allow(clippy::cast_possible_truncation)]
-            let length = BigEndian::read_i32(&buf[(offset as usize)..]);
+            let length = (&buf[(offset as usize)..]).get_i32();
 
             if let Ok(length) = u32::try_from(length) {
                 let value_end = value_start

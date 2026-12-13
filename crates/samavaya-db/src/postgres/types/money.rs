@@ -7,7 +7,7 @@ use crate::postgres::{
     types::Type,
     {PgArgumentBuffer, PgHasArrayType, PgTypeInfo, PgValueFormat, PgValueRef, Postgres},
 };
-use byteorder::{BigEndian, ByteOrder};
+use bytes::Buf;
 use std::{
     io,
     ops::{Add, AddAssign, Sub, SubAssign},
@@ -73,7 +73,7 @@ impl PgMoney {
     /// [`BigDecimal`]: bigdecimal::BigDecimal
     #[cfg(feature = "bigdecimal")]
     pub fn to_bigdecimal(self, locale_frac_digits: i64) -> bigdecimal::BigDecimal {
-        let digits = num_bigint::BigInt::from(self.0);
+        let digits = bigdecimal::num_bigint::BigInt::from(self.0);
 
         bigdecimal::BigDecimal::new(digits, locale_frac_digits)
     }
@@ -123,7 +123,8 @@ impl PgMoney {
     pub fn from_bigdecimal(decimal: bigdecimal::BigDecimal, locale_frac_digits: u32) -> Result<Self, BoxDynError> {
         use bigdecimal::ToPrimitive;
 
-        let multiplier = bigdecimal::BigDecimal::new(num_bigint::BigInt::from(10i128.pow(locale_frac_digits)), 0);
+        let multiplier =
+            bigdecimal::BigDecimal::new(bigdecimal::num_bigint::BigInt::from(10i128.pow(locale_frac_digits)), 0);
 
         let cents = decimal * multiplier;
 
@@ -171,7 +172,7 @@ impl Decode<'_, Postgres> for PgMoney {
     fn decode(value: PgValueRef<'_>) -> Result<Self, BoxDynError> {
         match value.format() {
             PgValueFormat::Binary => {
-                let cents = BigEndian::read_i64(value.as_bytes()?);
+                let cents = value.as_bytes()?.try_get_i64()?;
 
                 Ok(PgMoney(cents))
             }
@@ -306,7 +307,7 @@ mod tests {
         let money = PgMoney(12345);
 
         assert_eq!(
-            bigdecimal::BigDecimal::new(num_bigint::BigInt::from(12345), 2),
+            bigdecimal::BigDecimal::new(bigdecimal::num_bigint::BigInt::from(12345), 2),
             money.to_bigdecimal(2)
         );
     }
@@ -344,7 +345,7 @@ mod tests {
     #[test]
     #[cfg(feature = "bigdecimal")]
     fn conversion_from_bigdecimal_works() {
-        let dec = bigdecimal::BigDecimal::new(num_bigint::BigInt::from(12345), 2);
+        let dec = bigdecimal::BigDecimal::new(bigdecimal::num_bigint::BigInt::from(12345), 2);
 
         assert_eq!(PgMoney(12345), PgMoney::from_bigdecimal(dec, 2).unwrap());
     }

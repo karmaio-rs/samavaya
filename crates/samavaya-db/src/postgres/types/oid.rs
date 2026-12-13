@@ -1,6 +1,6 @@
 // Ported from SQLx: sqlx-postgres/src/types/oid.rs
 
-use byteorder::{BigEndian, ByteOrder};
+use bytes::Buf;
 
 use crate::decode::Decode;
 use crate::encode::{Encode, IsNull};
@@ -41,7 +41,7 @@ impl Encode<Postgres> for Oid {
 impl Decode<'_, Postgres> for Oid {
     fn decode(value: PgValueRef<'_>) -> Result<Self, BoxDynError> {
         Ok(Self(match value.format() {
-            PgValueFormat::Binary => BigEndian::read_u32(value.as_bytes()?),
+            PgValueFormat::Binary => value.as_bytes()?.try_get_u32()?,
             PgValueFormat::Text => value.as_str()?.parse()?,
         }))
     }

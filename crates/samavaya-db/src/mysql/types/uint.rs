@@ -8,7 +8,7 @@ use crate::mysql::error::BoxDynError;
 use crate::mysql::protocol::text::{ColumnFlags, ColumnType};
 use crate::mysql::types::Type;
 use crate::mysql::{MySql, MySqlTypeInfo, MySqlValueFormat, MySqlValueRef};
-use byteorder::{ByteOrder, LittleEndian};
+use bytes::Buf;
 
 fn uint_type_info(ty: ColumnType) -> MySqlTypeInfo {
     MySqlTypeInfo {
@@ -143,7 +143,8 @@ fn uint_decode(value: MySqlValueRef<'_>) -> Result<u64, BoxDynError> {
                 .into());
             }
 
-            LittleEndian::read_uint(buf, buf.len())
+            let mut buf = buf;
+            buf.get_uint_le(buf.len())
         }
     })
 }

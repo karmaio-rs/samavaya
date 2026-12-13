@@ -3,7 +3,6 @@
 use std::str::from_utf8;
 
 use bytes::{Buf, Bytes};
-use memchr::memchr;
 
 use crate::postgres::error::Error;
 use crate::postgres::io::ProtocolDecode;
@@ -117,7 +116,11 @@ impl<'a> Iterator for SaslMechanisms<'a> {
             return None;
         }
 
-        let mechanism = memchr(b'\0', self.0).and_then(|nul| from_utf8(&self.0[..nul]).ok())?;
+        let mechanism = self
+            .0
+            .iter()
+            .position(|&b| b == b'\0')
+            .and_then(|nul| from_utf8(&self.0[..nul]).ok())?;
 
         self.0 = &self.0[(mechanism.len() + 1)..];
 
@@ -152,7 +155,7 @@ impl ProtocolDecode<'_> for AuthenticationSaslContinue {
                 }
 
                 b'i' => {
-                    iterations = atoi::atoi(value).unwrap_or(4096);
+                    iterations = crate::io::parse_ascii(value).unwrap_or(4096);
                 }
 
                 b's' => {

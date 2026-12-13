@@ -13,7 +13,6 @@ use crate::error::Error;
 use crate::sqlite::HashMap;
 use crate::ustr::UStr;
 use bytes::{Buf, Bytes};
-use smallvec::SmallVec;
 
 use crate::sqlite::connection::ConnectionHandle;
 use crate::sqlite::statement::StatementHandle;
@@ -37,14 +36,13 @@ pub struct VirtualStatement {
 
     /// underlying sqlite handles for each inner statement
     /// a SQL query string in SQLite is broken up into N statements
-    /// we use a [`SmallVec`] to optimize for the most likely case of a single statement
-    pub(crate) handles: SmallVec<[StatementHandle; 1]>,
+    pub(crate) handles: Vec<StatementHandle>,
 
     // each set of columns
-    pub(crate) columns: SmallVec<[Arc<Vec<SqliteColumn>>; 1]>,
+    pub(crate) columns: Vec<Arc<Vec<SqliteColumn>>>,
 
     // each set of column names
-    pub(crate) column_names: SmallVec<[Arc<HashMap<UStr, usize>>; 1]>,
+    pub(crate) column_names: Vec<Arc<HashMap<UStr, usize>>>,
 }
 
 pub struct PreparedStatement<'a> {
@@ -64,10 +62,10 @@ impl VirtualStatement {
         Ok(Self {
             persistent,
             tail: Bytes::from(String::from(query)),
-            handles: SmallVec::with_capacity(1),
+            handles: Vec::with_capacity(1),
             index: None,
-            columns: SmallVec::with_capacity(1),
-            column_names: SmallVec::with_capacity(1),
+            columns: Vec::with_capacity(1),
+            column_names: Vec::with_capacity(1),
         })
     }
 

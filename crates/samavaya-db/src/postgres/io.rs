@@ -135,7 +135,7 @@ impl IdInner {
     fn put_name_with_nul(&self, name_prefix: &str, buf: &mut BytesMut) {
         if let Some(id) = self.0 {
             buf.extend_from_slice(name_prefix.as_bytes());
-            buf.extend_from_slice(itoa::Buffer::new().format(id.get()).as_bytes());
+            buf.extend_from_slice(id.get().to_string().as_bytes());
         }
 
         buf.put_u8(0);

@@ -1,8 +1,6 @@
 // Ported from SQLx: sqlx-postgres/src/message/command_complete.rs
 
-use atoi::atoi;
 use bytes::Bytes;
-use memchr::memrchr;
 
 use crate::postgres::error::Error;
 use crate::postgres::message::{BackendMessage, BackendMessageFormat};
@@ -27,9 +25,11 @@ impl CommandComplete {
     /// If the command does not return rows (e.g., "CREATE TABLE"), returns 0.
     pub fn rows_affected(&self) -> u64 {
         // Look backwards for the first SPACE
-        memrchr(b' ', &self.tag)
+        self.tag
+            .iter()
+            .rposition(|&b| b == b' ')
             // This is either a word or the number of rows affected
-            .and_then(|i| atoi(&self.tag[(i + 1)..]))
+            .and_then(|i| crate::io::parse_ascii(&self.tag[(i + 1)..]))
             .unwrap_or(0)
     }
 }

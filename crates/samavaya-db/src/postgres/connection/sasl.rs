@@ -10,7 +10,6 @@ use sha2::{Digest, Sha256};
 use stringprep::saslprep;
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
-use rand::RngExt;
 
 const GS2_HEADER: &str = "n,,";
 const CHANNEL_ATTR: &str = "c";
@@ -66,7 +65,7 @@ pub(crate) async fn authenticate(
     };
 
     // nonce = "r=" c-nonce [s-nonce] ;; Second part provided by server.
-    let nonce = gen_nonce();
+    let nonce = gen_nonce()?;
 
     // client-first-message-bare = [reserved-mext ","] username "," nonce ["," extensions]
     let client_first_message_bare = format!("{username},{nonce}");
@@ -169,30 +168,11 @@ pub(crate) async fn authenticate(
     Ok(())
 }
 
-// nonce is a sequence of random printable bytes
-fn gen_nonce() -> String {
-    let mut rng = rand::rng();
-    let count = rng.random_range(64..128);
-
-    // printable = %x21-2B / %x2D-7E
-    // ;; Printable ASCII except ",".
-    // ;; Note that any "printable" is also
-    // ;; a valid "value".
-    let nonce: String = std::iter::repeat(())
-        .map(|()| {
-            let mut c = rng.random_range(0x21u8..0x7F);
-
-            while c == 0x2C {
-                c = rng.random_range(0x21u8..0x7F);
-            }
-
-            c
-        })
-        .take(count)
-        .map(|c| c as char)
-        .collect();
-
-    format!("{NONCE_ATTR}={nonce}")
+// The nonce is printable ASCII without ",": base64 of random bytes, as libpq makes it.
+fn gen_nonce() -> Result<String, Error> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(Error::protocol)?;
+    Ok(format!("{NONCE_ATTR}={}", BASE64_STANDARD.encode(bytes)))
 }
 
 // Hi(str, salt, i):

@@ -1,7 +1,7 @@
 // Ported from SQLx: sqlx-postgres/src/types/bigdecimal.rs
 
 use bigdecimal::BigDecimal;
-use num_bigint::{BigInt, Sign};
+use bigdecimal::num_bigint::{BigInt, Sign};
 use std::cmp;
 
 use crate::decode::Decode;

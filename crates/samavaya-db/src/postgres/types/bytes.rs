@@ -86,21 +86,19 @@ impl Decode<'_, Postgres> for Vec<u8> {
     fn decode(value: PgValueRef<'_>) -> Result<Self, BoxDynError> {
         Ok(match value.format() {
             PgValueFormat::Binary => value.as_bytes()?.to_owned(),
-            PgValueFormat::Text => hex::decode(text_hex_decode_input(value)?)?,
+            PgValueFormat::Text => crate::io::hex_decode(text_hex_decode_input(value)?)?,
         })
     }
 }
 
 impl<const N: usize> Decode<'_, Postgres> for [u8; N] {
     fn decode(value: PgValueRef<'_>) -> Result<Self, BoxDynError> {
-        let mut bytes = [0u8; N];
-        match value.format() {
-            PgValueFormat::Binary => {
-                bytes = value.as_bytes()?.try_into()?;
-            }
-            PgValueFormat::Text => hex::decode_to_slice(text_hex_decode_input(value)?, &mut bytes)?,
-        };
-        Ok(bytes)
+        Ok(match value.format() {
+            PgValueFormat::Binary => value.as_bytes()?.try_into()?,
+            PgValueFormat::Text => crate::io::hex_decode(text_hex_decode_input(value)?)?
+                .try_into()
+                .map_err(|bytes: Vec<u8>| format!("expected {N} bytes, got {}", bytes.len()))?,
+        })
     }
 }
 

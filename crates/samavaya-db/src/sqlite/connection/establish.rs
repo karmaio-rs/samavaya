@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 #[cfg(feature = "sqlite-load-extension")]
-use indexmap::IndexMap;
+use hashlink::LinkedHashMap;
 
 // This was originally `AtomicU64` but that's not supported on MIPS (or PowerPC):
 // https://github.com/launchbadge/sqlx/issues/2859
@@ -32,7 +32,7 @@ pub struct EstablishParams {
     log_settings: LogSettings,
     pub(crate) thread_stack_size: Option<usize>,
     #[cfg(feature = "sqlite-load-extension")]
-    extensions: IndexMap<CString, Option<CString>>,
+    extensions: LinkedHashMap<CString, Option<CString>>,
     pub(crate) thread_name: String,
     pub(crate) command_channel_size: usize,
     pub(crate) transaction_mode: SqliteTransactionMode,
@@ -140,7 +140,7 @@ impl EstablishParams {
                     entry,
                 ))
             })
-            .collect::<Result<IndexMap<CString, Option<CString>>, io::Error>>()?;
+            .collect::<Result<LinkedHashMap<CString, Option<CString>>, io::Error>>()?;
 
         let thread_id = THREAD_ID.fetch_add(1, Ordering::AcqRel);
 

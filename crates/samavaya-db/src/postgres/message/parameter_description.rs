@@ -1,7 +1,6 @@
 // Ported from SQLx: sqlx-postgres/src/message/parameter_description.rs
 
 use bytes::{Buf, Bytes};
-use smallvec::SmallVec;
 
 use crate::postgres::error::Error;
 use crate::postgres::message::{BackendMessage, BackendMessageFormat};
@@ -9,7 +8,7 @@ use crate::postgres::types::Oid;
 
 #[derive(Debug)]
 pub struct ParameterDescription {
-    pub types: SmallVec<[Oid; 6]>,
+    pub types: Vec<Oid>,
 }
 
 impl BackendMessage for ParameterDescription {
@@ -19,7 +18,7 @@ impl BackendMessage for ParameterDescription {
         // Note: this is correct, max parameters is 65535, not 32767
         // https://github.com/launchbadge/sqlx/issues/3464
         let cnt = buf.get_u16();
-        let mut types = SmallVec::with_capacity(cnt as usize);
+        let mut types = Vec::with_capacity(cnt as usize);
 
         for _ in 0..cnt {
             types.push(Oid(buf.get_u32()));
