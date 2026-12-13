@@ -619,7 +619,13 @@ async fn secrets() -> Result<()> {
     use samavaya::crypt::{self, Key};
     use samavaya::hash;
 
-    hash::set_rounds(4);
+    // The smallest cost Argon2 accepts, so the test stays fast.
+    const CHEAP: hash::Cost = hash::Cost {
+        memory_kib: 8,
+        iterations: 1,
+        parallelism: 1,
+    };
+    hash::set_cost(CHEAP);
     let old = Key::generate();
     crypt::set_key(old.clone(), []);
 
@@ -644,12 +650,13 @@ async fn secrets() -> Result<()> {
     assert!(!debug.contains("t0k3n") && !debug.contains("$2"), "{debug}");
 
     // Passwords check against the hash, and the hash knows its cost.
+    assert!(found.password.as_str().starts_with("$argon2id$v=19$m=8,t=1,p=1$"));
     assert!(hash::check("correct horse", &found.password).await);
     assert!(!hash::check("wrong horse", &found.password).await);
     assert!(!hash::needs_rehash(&found.password));
-    hash::set_rounds(5);
+    hash::set_cost(hash::Cost { iterations: 2, ..CHEAP });
     assert!(hash::needs_rehash(&found.password));
-    hash::set_rounds(4);
+    hash::set_cost(CHEAP);
 
     // Under a new key, old values still read and are flagged; writing them again re-encrypts.
     crypt::set_key(Key::generate(), [old]);

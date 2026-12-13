@@ -57,7 +57,7 @@ uuid = ["samavaya-db/uuid", "dep:uuid"]
 # Encrypted columns, `samavaya::crypt` (decision 0016).
 crypt = ["dep:aes-gcm", "dep:base64", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2"]
 # Password hashes, `samavaya::hash` (decision 0016).
-hash = ["dep:bcrypt"]
+hash = ["dep:argon2"]
 
 [dependencies]
 # Released in lockstep: always the exact same version (decision 0005).
@@ -71,7 +71,7 @@ base64 = { workspace = true, optional = true }
 # Version 7 keys for models with a `Uuid` key.
 uuid = { workspace = true, features = ["v7"], optional = true }
 aes-gcm = { workspace = true, optional = true }
-bcrypt = { workspace = true, optional = true }
+argon2 = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

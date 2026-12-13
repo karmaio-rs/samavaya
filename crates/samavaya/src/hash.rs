@@ -1,4 +1,4 @@
-//! Password hashes: [`PasswordHash`], made and checked with bcrypt on karmaio's blocking pool,
+//! Password hashes: [`PasswordHash`], made and checked with Argon2id on karmaio's blocking pool,
 //! so hashing never stalls a core (decision 0016).
 //!
 //! ```rust,ignore
@@ -15,11 +15,15 @@
 //! if hash::check(&attempt, &user.password).await { /* signed in */ }
 //! ```
 //!
-//! Back the column with a `text` or `varchar(60)` column.
+//! Hashes are PHC strings, `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>`, about 100
+//! characters: back the column with `text` or `varchar(255)`.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::RwLock;
 
+use argon2::password_hash::phc::PasswordHash as Phc;
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
+use argon2::{Algorithm, Argon2, Params, Version};
 use samavaya_db::encode::IsNull;
 use samavaya_db::error::BoxDynError;
 use samavaya_db::types::Type;
@@ -27,20 +31,57 @@ use samavaya_db::{Database, Decode, Encode};
 
 use crate::error::{Error, Result};
 
-/// bcrypt's cost: each step doubles the time a hash takes.
-static ROUNDS: AtomicU32 = AtomicU32::new(12);
+/// Argon2id's cost: how much memory and time each hash takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cost {
+    /// Memory per hash, in KiB.
+    pub memory_kib: u32,
+    /// Passes over that memory.
+    pub iterations: u32,
+    /// Lanes computed side by side.
+    pub parallelism: u32,
+}
 
-/// Sets bcrypt's cost for new hashes, 4 to 31; the default is 12. Tests can lower it.
+impl Cost {
+    /// OWASP's minimum for Argon2id: 19 MiB, 2 iterations, 1 lane.
+    pub const DEFAULT: Self = Self {
+        memory_kib: Params::DEFAULT_M_COST,
+        iterations: Params::DEFAULT_T_COST,
+        parallelism: Params::DEFAULT_P_COST,
+    };
+
+    fn params(self) -> std::result::Result<Params, argon2::Error> {
+        Params::new(self.memory_kib, self.iterations, self.parallelism, None)
+    }
+}
+
+impl Default for Cost {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The cost of new hashes.
+static COST: RwLock<Cost> = RwLock::new(Cost::DEFAULT);
+
+fn cost() -> Cost {
+    *COST.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Sets the cost of new hashes; the default is [`Cost::DEFAULT`]. Tests can lower it.
 ///
 /// # Panics
 ///
-/// Panics if `rounds` is outside 4 to 31.
-pub fn set_rounds(rounds: u32) {
-    assert!((4..=31).contains(&rounds), "bcrypt's cost is 4 to 31");
-    ROUNDS.store(rounds, Ordering::Relaxed);
+/// Panics if Argon2 rejects the cost: less than 8 KiB of memory per lane, no iterations, or no
+/// lanes.
+pub fn set_cost(cost: Cost) {
+    if let Err(error) = cost.params() {
+        panic!("invalid Argon2 cost {cost:?}: {error}");
+    }
+    *COST.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = cost;
 }
 
-/// A bcrypt password hash, as a model field stores it. Its `Debug` hides it, and it has no
+/// An Argon2id password hash, as a model field stores it. Its `Debug` hides it, and it has no
 /// `Serialize`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PasswordHash(String);
@@ -50,11 +91,6 @@ impl PasswordHash {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    /// The hash's bcrypt cost.
-    fn rounds(&self) -> Option<u32> {
-        self.0.split('$').nth(2)?.parse().ok()
-    }
 }
 
 impl fmt::Debug for PasswordHash {
@@ -63,33 +99,47 @@ impl fmt::Debug for PasswordHash {
     }
 }
 
-/// Hashes `password`.
+/// Hashes `password` with a random salt.
 ///
 /// # Errors
 ///
-/// Returns an error if the password is longer than bcrypt's 72 bytes, or hashing fails.
+/// Returns an error if hashing fails, for example when the system has no randomness for the salt.
 pub async fn make(password: &str) -> Result<PasswordHash> {
     let password = password.to_owned();
-    let rounds = ROUNDS.load(Ordering::Relaxed);
-    let hashed = karmaio::runtime::spawn_blocking(move || bcrypt::non_truncating_hash(password, rounds))
-        .await
-        .map_err(|_| Error::other("password hashing stopped"))?
-        .map_err(|error| Error::other(format!("couldn't hash the password: {error}")))?;
+    let params = cost().params().expect("set_cost checks the cost");
+    let hashed = karmaio::runtime::spawn_blocking(move || {
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+            .hash_password(password.as_bytes())
+            .map(|hash| hash.to_string())
+    })
+    .await
+    .map_err(|_| Error::other("password hashing stopped"))?
+    .map_err(|error| Error::other(format!("couldn't hash the password: {error}")))?;
     Ok(PasswordHash(hashed))
 }
 
-/// Whether `password` matches `hash`.
+/// Whether `password` matches `hash`. A hash that isn't a valid Argon2 PHC string matches nothing.
 pub async fn check(password: &str, hash: &PasswordHash) -> bool {
     let (password, hash) = (password.to_owned(), hash.0.clone());
-    karmaio::runtime::spawn_blocking(move || bcrypt::verify(password, &hash).unwrap_or(false))
-        .await
-        .unwrap_or(false)
+    karmaio::runtime::spawn_blocking(move || {
+        Phc::new(&hash).is_ok_and(|parsed| Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+    })
+    .await
+    .unwrap_or(false)
 }
 
-/// Whether `hash` was made with another cost than [`set_rounds`]'s, so it should be made again
-/// the next time its password is checked.
+/// Whether `hash` was made with another algorithm or cost than [`set_cost`]'s, so it should be
+/// made again the next time its password is checked.
 pub fn needs_rehash(hash: &PasswordHash) -> bool {
-    hash.rounds() != Some(ROUNDS.load(Ordering::Relaxed))
+    let Ok(parsed) = Phc::new(&hash.0) else {
+        return true;
+    };
+    let current = cost();
+    let same_cost = Params::try_from(&parsed).is_ok_and(|params| {
+        (params.m_cost(), params.t_cost(), params.p_cost())
+            == (current.memory_kib, current.iterations, current.parallelism)
+    });
+    !(same_cost && parsed.algorithm.as_str() == "argon2id" && parsed.version == Some(Version::V0x13.into()))
 }
 
 impl<DB: Database> Type<DB> for PasswordHash
