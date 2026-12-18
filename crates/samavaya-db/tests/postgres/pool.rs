@@ -40,6 +40,55 @@ fn queries_reuse_a_pooled_connection() {
     });
 }
 
+/// Terminates the backend `pid` and waits until it has exited.
+async fn terminate(admin: &PgPool, pid: i32) {
+    query("SELECT pg_terminate_backend($1)")
+        .bind(pid)
+        .execute(admin)
+        .await
+        .expect("terminate");
+    for _ in 0..100 {
+        let alive: bool = query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)")
+            .bind(pid)
+            .fetch_one(admin)
+            .await
+            .expect("activity");
+        if !alive {
+            return;
+        }
+        karmaio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("backend {pid} did not exit");
+}
+
+#[test]
+fn idle_connections_are_pinged_only_after_the_threshold() {
+    let Some(url) = url() else { return };
+    run(async {
+        let admin = pool(&url);
+        let pooled = PgPoolOptions::new()
+            .max_connections(1)
+            .test_before_acquire_after(Duration::from_millis(200))
+            .connect_lazy(&url)
+            .expect("pool");
+
+        // Released moments ago: handed out without a ping, so the query meets the dead connection.
+        let first = backend_pid(&pooled).await;
+        terminate(&admin, first).await;
+        assert!(
+            query("SELECT 1").execute(&pooled).await.is_err(),
+            "a recently released connection was pinged"
+        );
+
+        // Idle past the threshold: pinged, found dead and replaced before it is handed out.
+        let second = backend_pid(&pooled).await;
+        terminate(&admin, second).await;
+        karmaio::time::sleep(Duration::from_millis(300)).await;
+        let third = backend_pid(&pooled).await;
+        assert_ne!(second, third);
+    });
+}
+
 #[test]
 fn a_dropped_transaction_is_rolled_back_before_reuse() {
     let Some(url) = url() else { return };

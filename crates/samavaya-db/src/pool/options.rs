@@ -30,6 +30,7 @@ pub(crate) type Hook<C, T> = Arc<dyn for<'c> Fn(&'c mut C, PoolConnectionMetadat
 /// pool, whose idle connections every core shares.
 pub struct PoolOptions<DB: Database> {
     pub(crate) test_before_acquire: bool,
+    pub(crate) test_before_acquire_after: Duration,
     pub(crate) after_connect: Option<Hook<DB::Connection, ()>>,
     pub(crate) before_acquire: Option<Hook<DB::Connection, bool>>,
     pub(crate) after_release: Option<Hook<DB::Connection, bool>>,
@@ -49,6 +50,7 @@ impl<DB: Database> Clone for PoolOptions<DB> {
     fn clone(&self) -> Self {
         PoolOptions {
             test_before_acquire: self.test_before_acquire,
+            test_before_acquire_after: self.test_before_acquire_after,
             after_connect: self.after_connect.clone(),
             before_acquire: self.before_acquire.clone(),
             after_release: self.after_release.clone(),
@@ -98,6 +100,9 @@ impl<DB: Database> PoolOptions<DB> {
             before_acquire: None,
             after_release: None,
             test_before_acquire: true,
+            // A connection released this recently is almost certainly still alive, and pinging
+            // it would cost a round trip on nearly every acquire.
+            test_before_acquire_after: Duration::from_secs(1),
             // A production application will want to set a higher limit than this.
             max_connections: 10,
             max_connections_per_core: None,
@@ -239,9 +244,10 @@ impl<DB: Database> PoolOptions<DB> {
     }
 
     /// If `true`, an idle connection is pinged before it is handed out, and replaced if the
-    /// ping fails.
+    /// ping fails, once it has been idle for
+    /// [`test_before_acquire_after`](Self::test_before_acquire_after).
     ///
-    /// This costs a round trip per acquire of an idle connection. Defaults to `true`.
+    /// Each ping costs a round trip. Defaults to `true`.
     pub fn test_before_acquire(mut self, test: bool) -> Self {
         self.test_before_acquire = test;
         self
@@ -250,6 +256,21 @@ impl<DB: Database> PoolOptions<DB> {
     /// Returns whether idle connections are pinged before they are handed out.
     pub fn get_test_before_acquire(&self) -> bool {
         self.test_before_acquire
+    }
+
+    /// Sets how long a connection must have been idle before
+    /// [`test_before_acquire`](Self::test_before_acquire) pings it. Connections released more
+    /// recently are handed out without a ping.
+    ///
+    /// Defaults to 1 second. [`Duration::ZERO`] pings on every acquire of an idle connection.
+    pub fn test_before_acquire_after(mut self, idle: Duration) -> Self {
+        self.test_before_acquire_after = idle;
+        self
+    }
+
+    /// Returns how long a connection must have been idle before it is pinged.
+    pub fn get_test_before_acquire_after(&self) -> Duration {
+        self.test_before_acquire_after
     }
 
     /// Runs `callback` on every new connection before it is first handed out.
@@ -359,6 +380,7 @@ impl<DB: Database> Debug for PoolOptions<DB> {
             .field("max_lifetime", &self.max_lifetime)
             .field("idle_timeout", &self.idle_timeout)
             .field("test_before_acquire", &self.test_before_acquire)
+            .field("test_before_acquire_after", &self.test_before_acquire_after)
             .finish_non_exhaustive()
     }
 }

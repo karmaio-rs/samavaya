@@ -327,6 +327,7 @@ impl<'a> Acquire<'a> for &'_ AnyPool {
 #[derive(Debug, Clone, Default)]
 pub struct AnyPoolOptions {
     test_before_acquire: Option<bool>,
+    test_before_acquire_after: Option<Duration>,
     max_connections: Option<u32>,
     max_connections_per_core: Option<Option<u32>>,
     min_connections: Option<u32>,
@@ -404,6 +405,12 @@ impl AnyPoolOptions {
         self
     }
 
+    /// See [`PoolOptions::test_before_acquire_after`].
+    pub fn test_before_acquire_after(mut self, idle: Duration) -> Self {
+        self.test_before_acquire_after = Some(idle);
+        self
+    }
+
     /// Creates a pool and opens one connection on this core to check the options.
     ///
     /// # Errors
@@ -454,6 +461,9 @@ impl AnyPoolOptions {
     fn apply<DB: Database>(&self, mut options: PoolOptions<DB>) -> PoolOptions<DB> {
         if let Some(v) = self.test_before_acquire {
             options = options.test_before_acquire(v);
+        }
+        if let Some(v) = self.test_before_acquire_after {
+            options = options.test_before_acquire_after(v);
         }
         if let Some(v) = self.max_connections {
             options = options.max_connections(v);

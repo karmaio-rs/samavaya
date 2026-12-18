@@ -302,6 +302,7 @@ impl<DB: Database> LocalPool<DB> {
         let mut live = idle.live;
 
         if options.test_before_acquire
+            && meta.idle_for >= options.test_before_acquire_after
             && let Err(error) = live.raw.ping().await
         {
             // The other end hung up or the network failed; neither is unusual.
