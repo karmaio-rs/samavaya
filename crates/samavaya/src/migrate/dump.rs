@@ -5,7 +5,6 @@
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::pin::pin;
 use std::process::Stdio;
 
 use karmaio::process::Command;
@@ -64,8 +63,11 @@ pub(super) async fn load(run: &Run<'_>, path: &Path) -> Result<()> {
         let mut conn = run.shared.lock().await?;
         use crate::backend::sealed::Sealed;
         let name = Some(run.shared.shared_name());
-        crate::db::listener::on_connection(name, pin!(samavaya_db::any::Any::execute_unprepared(&mut conn, sql)))
-            .await?;
+        crate::db::listener::on_connection(
+            name,
+            std::pin::pin!(samavaya_db::any::Any::execute_unprepared(&mut conn, sql)),
+        )
+        .await?;
         return Ok(());
     }
     Err(Error::Schema("this database has no schema dumps".into()))
