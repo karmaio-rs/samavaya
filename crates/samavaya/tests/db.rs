@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use karmaio::stream::Stream;
 use samavaya::db::{self, Connection};
-use samavaya::driver::any::AnyPool;
+use samavaya::driver::any::{AnyKind, AnyPool};
 use samavaya::driver::{AssertSqlSafe, Executor, Row, query, raw_sql};
 use samavaya::{Error, Result};
 
@@ -133,6 +133,120 @@ async fn join<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
         }
     })
     .await
+}
+
+/// Fails the transaction `tx` the way a deadlock would, with an error the database reports as
+/// retryable. On SQLite, `other` writes while `tx` holds the write lock, and gives up at once.
+async fn fail_retryably(
+    tx: &mut db::Transaction<'_>,
+    other: &mut samavaya::driver::any::AnyPoolConnection,
+) -> Result<()> {
+    let sql = match conn().kind() {
+        AnyKind::Postgres => "DO $$ BEGIN RAISE EXCEPTION 'conflict' USING ERRCODE = '40001'; END $$",
+        AnyKind::MySql => "SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213, MESSAGE_TEXT = 'deadlock'",
+        _ => {
+            let _ = tx;
+            raw_sql("INSERT INTO t_retries_busy (id) VALUES (1)")
+                .execute(&mut **other)
+                .await?;
+            return Ok(());
+        }
+    };
+    raw_sql(sql).execute(&mut *tx).await?;
+    Ok(())
+}
+
+#[test]
+fn transactions_retry_after_retryable_errors() {
+    each_target("retries", async |t| {
+        // SQLite's failure comes from another connection, which won't wait for the lock.
+        let mut other = conn().pool().acquire().await?;
+        let busy_table = "t_retries_busy";
+        raw_sql(AssertSqlSafe(format!(
+            "DROP TABLE IF EXISTS {busy_table}; CREATE TABLE {busy_table} (id BIGINT NOT NULL)"
+        )))
+        .execute(&mut *other)
+        .await?;
+        if conn().kind() == AnyKind::Sqlite {
+            raw_sql("PRAGMA busy_timeout = 0").execute(&mut *other).await?;
+        }
+
+        // The first attempt fails and rolls back; the second commits.
+        let attempts = std::cell::Cell::new(0);
+        let committed = Rc::new(RefCell::new(Vec::new()));
+        let value = db::transaction_with_attempts(3, async |tx| {
+            attempts.set(attempts.get() + 1);
+            let attempt = attempts.get();
+            t.insert(&mut *tx, attempt).await?;
+            tx.after_commit(record_attempt(&committed, attempt));
+            if attempt == 1 {
+                fail_retryably(tx, &mut other).await?;
+            }
+            Ok(attempt * 10)
+        })
+        .await?;
+        assert_eq!((value, attempts.get()), (20, 2));
+        assert_eq!(t.ids(&conn()).await?, [2]);
+        assert_eq!(
+            *committed.borrow(),
+            [2],
+            "the failed attempt's after-commit work is dropped"
+        );
+
+        // Out of attempts: the last error.
+        attempts.set(0);
+        let result: Result<()> = db::transaction_with_attempts(2, async |tx| {
+            attempts.set(attempts.get() + 1);
+            fail_retryably(tx, &mut other).await
+        })
+        .await;
+        assert!(result.as_ref().is_err_and(Error::is_retryable), "{result:?}");
+        assert_eq!(attempts.get(), 2);
+
+        // Other errors return at once.
+        attempts.set(0);
+        let result: Result<()> = db::transaction_with_attempts(3, async |_| {
+            attempts.set(attempts.get() + 1);
+            Err(Error::other("stop"))
+        })
+        .await;
+        assert!(result.as_ref().is_err_and(|e| !e.is_retryable()));
+        assert_eq!(attempts.get(), 1);
+
+        // Inside a transaction, a savepoint runs once.
+        attempts.set(0);
+        db::transaction(async |_| {
+            let result: Result<()> = conn()
+                .transaction_with_attempts(3, async |sp| {
+                    attempts.set(attempts.get() + 1);
+                    assert_eq!(sp.depth(), 2);
+                    fail_retryably(sp, &mut other).await
+                })
+                .await;
+            assert!(result.is_err());
+            Ok(())
+        })
+        .await?;
+        assert_eq!(attempts.get(), 1);
+
+        assert!(matches!(
+            db::transaction_with_attempts(0, async |_| Ok(())).await,
+            Err(Error::InvalidQuery(_))
+        ));
+
+        raw_sql(AssertSqlSafe(format!("DROP TABLE {busy_table}")))
+            .execute(&mut *other)
+            .await?;
+        Ok(())
+    });
+}
+
+fn record_attempt(log: &Rc<RefCell<Vec<i64>>>, attempt: i64) -> impl Future<Output = Result<()>> + 'static {
+    let log = log.clone();
+    async move {
+        log.borrow_mut().push(attempt);
+        Ok(())
+    }
 }
 
 #[test]

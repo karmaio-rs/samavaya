@@ -11,7 +11,7 @@ use samavaya_db::{Either, Execute, Executor};
 use super::registry::Entry;
 use super::scope;
 use super::transaction::{self, Target, Transaction};
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// A handle to a registered connection, from [`db::connection`](super::connection) or
 /// [`db::default_connection`](super::default_connection).
@@ -77,6 +77,45 @@ impl Connection {
     /// after-commit work failed.
     pub async fn transaction<T>(&self, f: impl AsyncFnOnce(&mut Transaction<'_>) -> Result<T>) -> Result<T> {
         transaction::run(self.begin().await?, f).await
+    }
+
+    /// Runs `f` in a transaction as [`transaction`](Self::transaction) does, and runs it again
+    /// from the start, in a new transaction, when the database cancels the transaction in a way
+    /// [`Error::is_retryable`] reports, such as a deadlock or serialization failure.
+    ///
+    /// `attempts` counts the first one. A failed attempt rolls back and discards its
+    /// [`after_commit`](super::after_commit) work; attempts follow each other at once. Inside a
+    /// scope with a transaction already open on this connection, `f` runs once, in a savepoint:
+    /// only the outermost transaction can be retried.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidQuery`] if `attempts` is 0. Otherwise returns the last attempt's
+    /// error, or the first one that isn't retryable.
+    pub async fn transaction_with_attempts<T>(
+        &self,
+        attempts: u32,
+        mut f: impl AsyncFnMut(&mut Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        if attempts == 0 {
+            return Err(Error::InvalidQuery("a transaction needs at least one attempt"));
+        }
+        let attempts = if scope::transaction_for(&self.entry.name).is_some() {
+            1
+        } else {
+            attempts
+        };
+        let mut attempt = 1;
+        loop {
+            let result = match self.begin().await {
+                Ok(tx) => transaction::run(tx, async |tx| f(tx).await).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Err(error) if attempt < attempts && error.is_retryable() => attempt += 1,
+                result => return result,
+            }
+        }
     }
 }
 

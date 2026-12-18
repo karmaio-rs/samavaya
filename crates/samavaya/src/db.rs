@@ -138,6 +138,35 @@ pub async fn transaction<T>(f: impl AsyncFnOnce(&mut Transaction<'_>) -> Result<
     default_connection()?.transaction(f).await
 }
 
+/// Runs `f` in a transaction on the default connection, and runs it again from the start when
+/// the database cancels the transaction for a deadlock, a serialization failure or a lock it
+/// couldn't get. `attempts` counts the first one.
+///
+/// See [`Connection::transaction_with_attempts`].
+///
+/// ```
+/// # use samavaya::db::{self, col};
+/// # async fn example() -> samavaya::Result<()> {
+/// db::transaction_with_attempts(3, async |_| {
+///     db::table("accounts").filter(col("id").eq(1)).decrement("balance", 10).await?;
+///     db::table("accounts").filter(col("id").eq(2)).increment("balance", 10).await?;
+///     Ok(())
+/// })
+/// .await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+///
+/// Returns an error if there is no default connection or `attempts` is 0, and otherwise the
+/// last attempt's error, or the first one that isn't retryable.
+pub async fn transaction_with_attempts<T>(
+    attempts: u32,
+    f: impl AsyncFnMut(&mut Transaction<'_>) -> Result<T>,
+) -> Result<T> {
+    default_connection()?.transaction_with_attempts(attempts, f).await
+}
+
 /// Begins a transaction on the default connection, to commit or roll back by hand.
 ///
 /// See [`Connection::begin`].

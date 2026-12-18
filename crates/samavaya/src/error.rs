@@ -168,4 +168,31 @@ impl Error {
     pub fn other(error: impl Into<BoxDynError>) -> Self {
         Self::Other(error.into())
     }
+
+    /// Whether the database cancelled a statement in a way that running its transaction again
+    /// may get past: a deadlock or serialization failure on Postgres (`40P01`, `40001`), a
+    /// deadlock or lock wait timeout on MySQL and MariaDB (1213, 1205, 1020), and a busy or
+    /// locked database on SQLite. [`db::transaction_with_attempts`](crate::db::transaction_with_attempts)
+    /// retries these.
+    pub fn is_retryable(&self) -> bool {
+        let Self::Database(samavaya_db::Error::Database(error)) = self else {
+            return false;
+        };
+        #[cfg(feature = "postgres")]
+        if let Some(error) = error.try_downcast_ref::<samavaya_db::postgres::PgDatabaseError>() {
+            return matches!(error.code(), "40P01" | "40001");
+        }
+        #[cfg(feature = "mysql")]
+        if let Some(error) = error.try_downcast_ref::<samavaya_db::mysql::MySqlDatabaseError>() {
+            return matches!(error.number(), 1020 | 1205 | 1213);
+        }
+        #[cfg(feature = "_sqlite")]
+        if let Some(error) = error.try_downcast_ref::<samavaya_db::sqlite::SqliteError>() {
+            // The primary result code, under the extended one: `SQLITE_BUSY` or `SQLITE_LOCKED`.
+            let code = samavaya_db::error::DatabaseError::code(error).and_then(|code| code.parse::<i32>().ok());
+            return code.is_some_and(|code| matches!(code & 0xff, 5 | 6));
+        }
+        let _ = error;
+        false
+    }
 }
