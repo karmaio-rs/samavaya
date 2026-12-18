@@ -418,6 +418,11 @@ pub trait Model: Record + Clone + PartialEq + fmt::Debug + Sized + 'static {
         None
     }
 
+    /// Fills the `belongs_to` or `MorphTo` field that `link` points back along with `parent`,
+    /// after a nested create.
+    #[doc(hidden)]
+    fn __set_parent(&mut self, link: &__private::Link, parent: &dyn Any);
+
     /// The fields `create!` must set, as `(field, column)`.
     #[doc(hidden)]
     fn __required() -> &'static [(&'static str, &'static str)];
@@ -873,8 +878,8 @@ pub mod __private {
         key_of, reader, relation_for, through, type_id_of,
     };
     pub use super::write::{
-        AssignMethod, Assigned, ChildQuery, Children, DraftValue, Field, IntoCreate, IntoCreates, Nest, NestedModel,
-        Updatable, nested,
+        AssignMethod, Assigned, ChildQuery, Children, DraftValue, Field, IntoCreate, IntoCreates, Link, Nest,
+        NestedModel, Updatable, nested, set_morph_parent, set_parent,
     };
 
     /// Whether `names` are distinct, for `#[derive(Morph)]`'s compile-time check.

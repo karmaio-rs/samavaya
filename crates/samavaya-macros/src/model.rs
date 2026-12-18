@@ -372,6 +372,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
     )?;
     let relation_methods = &generated.methods;
     let relation_lookup = &generated.lookup;
+    let relation_parents = &generated.parents;
     let embedded: Vec<&Column> = columns.iter().filter(|c| c.embed.is_some()).collect();
     let embed_const =
         |c: &Column, what: &str| format_ident!("__samavaya_{}_{}", c.ident.to_string().trim_start_matches("r#"), what);
@@ -865,6 +866,11 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             fn __relation(id: ::core::any::TypeId) -> ::core::option::Option<&'static dyn ::core::any::Any> {
                 #relation_lookup
                 ::core::option::Option::None
+            }
+
+            #[allow(unused_variables, reason = "a model without parents ignores them")]
+            fn __set_parent(&mut self, link: &#krate::model::__private::Link, parent: &dyn ::core::any::Any) {
+                #relation_parents
             }
 
             fn __replicate<S: #krate::model::Setter<Self>>(&self, mut setter: S, except: &[&'static str]) -> S {

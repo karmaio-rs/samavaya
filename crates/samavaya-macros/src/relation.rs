@@ -375,6 +375,8 @@ pub(crate) struct Generated {
     pub(crate) column_values: Vec<TokenStream>,
     /// The body of `Model::__relation`.
     pub(crate) lookup: TokenStream,
+    /// The body of `Model::__set_parent`.
+    pub(crate) parents: TokenStream,
 }
 
 pub(crate) struct Context<'a> {
@@ -411,6 +413,7 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
     let mut column_fields = Vec::new();
     let mut column_values = Vec::new();
     let mut lookup = TokenStream::new();
+    let mut parents = TokenStream::new();
 
     for relation in relations {
         let ident = &relation.ident;
@@ -542,6 +545,7 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
             });
             column_fields.push(quote!(pub #ident: #private::MorphParent<#name, #related>));
             column_values.push(quote!(#ident: #private::MorphParent::new(#name::#static_fn)));
+            parents.extend(quote!(#private::set_morph_parent(Self::#static_fn(), self, link, parent);));
             lookup.extend(quote! {
                 if id == #private::type_id_of(&#name::#ident) {
                     return ::core::option::Option::Some(#name::#static_fn());
@@ -899,6 +903,7 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
         if relation.kind == Kind::BelongsTo {
             column_fields.push(quote!(pub #ident: #private::Parent<#name, #related>));
             column_values.push(quote!(#ident: #private::Parent::new(|| *#name::#static_fn())));
+            parents.extend(quote!(#private::set_parent(*Self::#static_fn(), self, link, parent);));
         } else {
             column_fields.push(quote!(pub #ident: #private::Children<#name, #query>));
             column_values.push(quote!(#ident: #private::Children::new(#name::#ident, || *#name::#static_fn())));
@@ -915,5 +920,6 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
         column_fields,
         column_values,
         lookup,
+        parents,
     })
 }

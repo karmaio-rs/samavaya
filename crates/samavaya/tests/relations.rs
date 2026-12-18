@@ -270,6 +270,10 @@ async fn nested_creates() -> Result<()> {
         ["nested-a", "nested-b"]
     );
     assert_eq!(post.tags().count().await?, 2);
+    // Each child holds its parent, without the parent's children.
+    let parent = &post.comments[1].post;
+    assert_eq!((parent.id, parent.user.name.as_str()), (post.id, "Nora"));
+    assert!(!parent.comments.is_loaded());
 
     // Deeper, a `has_one` taking one model, and many-to-many children read back with their
     // join rows.
@@ -297,6 +301,10 @@ async fn nested_creates() -> Result<()> {
             .collect::<Vec<_>>(),
         [("nested-role", "member")]
     );
+    let profile = user.profile.as_ref().expect("a profile");
+    assert_eq!(profile.user.name, "Nest");
+    assert_eq!(user.posts[0].user.id, user.id);
+    assert_eq!(user.posts[0].comments[0].post.title, "P1");
 
     // Nested creates through a relation.
     let created = create!(user.posts() {
@@ -307,6 +315,7 @@ async fn nested_creates() -> Result<()> {
     })
     .await?;
     assert_eq!((created.user_id, created.comments.len()), (user.id, 1));
+    assert_eq!(created.comments[0].post.title, "P2");
 
     // A failure rolls back everything, the parents too.
     let users = User::query().count().await?;

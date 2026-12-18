@@ -372,6 +372,10 @@ async fn scenario() -> Result<()> {
         [(MorphType::of::<Post>(), nested.id); 2]
     );
     assert_eq!(nested.image.as_ref().map(|i| i.url.as_str()), Some("nested.png"));
+    // Each child holds its parent in its `MorphTo` field.
+    assert!(matches!(&*nested.comments[0].commentable, Commentable::Post(p) if p.id == nested.id));
+    let image = nested.image.as_ref().expect("an image");
+    assert!(matches!(&*image.imageable, Some(Imageable::Post(p)) if p.title == "Nested"));
     assert_eq!(
         names(&nested.tags.iter().map(|t| t.model().clone()).collect::<Vec<_>>()),
         ["nested"]

@@ -10,8 +10,8 @@ use samavaya_db::query_result::QueryResult;
 
 use super::__private::spread;
 use super::many_to_many::ManyToMany;
-use super::morph::{Morph, MorphOf, MorphParent, MorphQuery, MorphValue};
-use super::relation::{AnyRelation, Parent, ParentValue, Related, RelationQuery};
+use super::morph::{Morph, MorphDef, MorphOf, MorphParent, MorphQuery, MorphValue, MorphVisitor};
+use super::relation::{AnyRelation, Kind, Parent, ParentValue, Related, RelationQuery};
 use super::{Hooks, Model, connection_of, events, key_of, target, with_trashed};
 use crate::backend::Dialect;
 use crate::backend::sealed::Sealed;
@@ -865,13 +865,83 @@ impl<M: Model, Q: ChildQuery, V: IntoCreates<Q::Related>> Nest<M, V> for Childre
                         .load(std::slice::from_mut(&mut model), &super::query::<Q::Related>(), false)
                         .await?;
                 } else {
+                    // Each child holds the parent in its own field, without the parent's children.
                     let meta = relation.meta();
+                    let link = Link {
+                        foreign_key: meta.related_column,
+                        owner_key: meta.parent_column,
+                        morph_type: meta.morph.as_ref().map(|morph| morph.column),
+                    };
+                    let mut created = created;
+                    for child in &mut created {
+                        child.__set_parent(&link, &model);
+                    }
                     meta.slot(&mut model)
                         .store(meta.name, created.into_iter().map(Related::new).collect());
                 }
                 Ok(model)
             })
         }));
+    }
+}
+
+/// How a child created through a parent's one-or-many relation points back at the parent: its
+/// foreign key, the parent's column it holds, and for a polymorphic relation, its type column.
+/// Not public API.
+#[doc(hidden)]
+pub struct Link {
+    foreign_key: &'static str,
+    owner_key: &'static str,
+    morph_type: Option<&'static str>,
+}
+
+/// Fills `child`'s `belongs_to` field with `parent` if `relation` is the one `link` points back
+/// along. Not public API.
+#[doc(hidden)]
+pub fn set_parent<P: Model, N: Model>(
+    relation: &'static dyn AnyRelation<P, N>,
+    child: &mut P,
+    link: &Link,
+    parent: &dyn Any,
+) {
+    let meta = relation.meta();
+    let matches = meta.kind == Kind::BelongsTo
+        && meta.filter.is_none()
+        && link.morph_type.is_none()
+        && meta.parent_column == link.foreign_key
+        && meta.related_column == link.owner_key;
+    if let Some(parent) = parent.downcast_ref::<N>().filter(|_| matches) {
+        meta.slot(child).store(meta.name, vec![Related::new(parent.clone())]);
+    }
+}
+
+/// Fills `child`'s `MorphTo` field with `parent` if `definition` is the one `link` points back
+/// along. Not public API.
+#[doc(hidden)]
+pub fn set_morph_parent<P: Model, E: Morph>(
+    definition: &'static MorphDef<P, E>,
+    child: &mut P,
+    link: &Link,
+    parent: &dyn Any,
+) {
+    if link.morph_type != Some(definition.type_column) || link.foreign_key != definition.id_column {
+        return;
+    }
+    struct Find<'a, E> {
+        parent: &'a dyn Any,
+        found: Option<E>,
+    }
+    impl<E: Morph> MorphVisitor<E> for Find<'_, E> {
+        fn visit<T: MorphOf<E>>(&mut self) {
+            if let Some(model) = self.parent.downcast_ref::<T>() {
+                self.found = Some(model.clone().__into_morph());
+            }
+        }
+    }
+    let mut find = Find { parent, found: None };
+    E::__each(&mut find);
+    if let Some(parent) = find.found {
+        (definition.slot)(child).store(definition.name, Some(parent));
     }
 }
 
