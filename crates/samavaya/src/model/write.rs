@@ -368,6 +368,10 @@ pub trait Setter<M: Model>: Sized {
     where
         T: IntoExpr<M::Db> + Clone + 'static,
         V: FieldValue<T>;
+
+    /// Whether `column` (a column's name, or an embedded field's) is set already.
+    #[doc(hidden)]
+    fn __has(&self, column: &'static str) -> bool;
 }
 
 /// A struct whose fields a create or update writes, from `#[derive(Fill)]`: only the columns it
@@ -392,6 +396,100 @@ pub trait Fill<M: Model> {
     /// Sets the struct's columns on `setter`.
     fn fill<S: Setter<M>>(self, setter: S) -> S;
 }
+
+/// The columns of a model to copy into a new one, which the model's `replicate` returns.
+///
+/// A replica holds every column but the key and the timestamps, which the create sets as for
+/// any model. It fills a create, `create!(Address { kind: "billing", ..shipping.replicate() })`,
+/// where the fields named replace the copied values; through a builder, fill it last, or it
+/// fills only the columns not set yet. The new model holds none of the relations the original
+/// loaded, since rows such as its children still belong to the original.
+///
+/// ```rust,ignore
+/// let copy = create!(Flight {
+///     ..flight.replicate().except((Flight::last_flown_at, Flight::pilot_id))
+/// })
+/// .await?;
+/// ```
+#[must_use = "a replica fills a create, such as `create!(Post { ..post.replicate() })`"]
+pub struct Replica<'a, M: Model> {
+    model: &'a M,
+    except: Vec<&'static str>,
+}
+
+impl<'a, M: Model> Replica<'a, M> {
+    #[doc(hidden)]
+    pub fn __new(model: &'a M) -> Self {
+        Self {
+            model,
+            except: Vec::new(),
+        }
+    }
+
+    /// Leaves out `columns`, so the new row gets their database defaults, or `NULL`: a column,
+    /// an array of columns of one type, or a tuple of columns of several.
+    pub fn except(mut self, columns: impl ColumnList<M>) -> Self {
+        columns.__names(&mut self.except);
+        self
+    }
+}
+
+impl<M: Model> Fill<M> for Replica<'_, M> {
+    fn fill<S: Setter<M>>(self, setter: S) -> S {
+        self.model.__replicate(setter, &self.except)
+    }
+}
+
+impl<M: Model> fmt::Debug for Replica<'_, M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Replica")
+            .field("model", &M::NAME)
+            .field("except", &self.except)
+            .finish()
+    }
+}
+
+/// Columns of a model: a column, an embedded field, an array of either, or a tuple of them.
+pub trait ColumnList<M: Model> {
+    #[doc(hidden)]
+    fn __names(self, names: &mut Vec<&'static str>);
+}
+
+impl<M: Model, T> ColumnList<M> for Column<M, T> {
+    #[inline]
+    fn __names(self, names: &mut Vec<&'static str>) {
+        names.push(self.name());
+    }
+}
+
+impl<M: Model, C: ColumnList<M>, const N: usize> ColumnList<M> for [C; N] {
+    fn __names(self, names: &mut Vec<&'static str>) {
+        for columns in self {
+            columns.__names(names);
+        }
+    }
+}
+
+macro_rules! column_list_tuples {
+    ($($name:ident)+) => {
+        impl<M: Model, $($name: ColumnList<M>),+> ColumnList<M> for ($($name,)+) {
+            #[allow(non_snake_case)]
+            fn __names(self, names: &mut Vec<&'static str>) {
+                let ($($name,)+) = self;
+                $($name.__names(names);)+
+            }
+        }
+    };
+}
+
+column_list_tuples!(A);
+column_list_tuples!(A B);
+column_list_tuples!(A B C);
+column_list_tuples!(A B C D);
+column_list_tuples!(A B C D E);
+column_list_tuples!(A B C D E F);
+column_list_tuples!(A B C D E F G);
+column_list_tuples!(A B C D E F G H);
 
 // Creating.
 
@@ -614,6 +712,10 @@ impl<M: Model> Setter<M> for CreateBuilder<M> {
         V: FieldValue<T>,
     {
         CreateBuilder::set(self, column, value)
+    }
+
+    fn __has(&self, column: &'static str) -> bool {
+        self.draft.contains(column)
     }
 }
 
@@ -919,6 +1021,10 @@ impl<M: Model> Setter<M> for UpdateBuilder<'_, M> {
     {
         UpdateBuilder::set(self, column, value)
     }
+
+    fn __has(&self, column: &'static str) -> bool {
+        self.sets.iter().any(|(name, _)| *name == column)
+    }
 }
 
 impl<'a, M: Model + Hooks> IntoFuture for UpdateBuilder<'a, M> {
@@ -1021,6 +1127,11 @@ impl<M: Model> Setter<M> for Updater<M> {
         V: FieldValue<T>,
     {
         Updater::set(self, column, value.into_field())
+    }
+
+    fn __has(&self, column: &'static str) -> bool {
+        let columns = M::__embedded(column).unwrap_or(std::slice::from_ref(&column));
+        self.values.columns().any(|name| columns.contains(&name))
     }
 }
 

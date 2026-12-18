@@ -157,7 +157,8 @@ fn models_read_and_write() {
                 updates().await?;
                 deletes().await?;
                 hooks().await?;
-                helpers().await
+                helpers().await?;
+                replicas().await
             })
             .await;
             let _ =
@@ -385,6 +386,85 @@ async fn helpers() -> Result<()> {
     assert!(result.is_err());
     assert!(Post::first_where(Post::title.eq("Rolled back")).await?.is_none());
     let _ = created;
+    Ok(())
+}
+
+async fn replicas() -> Result<()> {
+    let past = Timestamp::from_second(1_700_000_000).unwrap();
+    let original = create!(Post {
+        title: "Original",
+        body: "Body",
+        views: 5,
+        published_at: past,
+        created_at: past,
+        updated_at: past
+    })
+    .await?;
+    assert_eq!(original.created_at, past);
+
+    // Every column but the key and the timestamps; the fields named replace the copies.
+    let copy = create!(Post {
+        title: "Copy",
+        ..original.replicate()
+    })
+    .await?;
+    assert_ne!(copy.id, original.id);
+    assert_eq!(
+        (copy.title.as_str(), copy.body.as_deref(), copy.views, copy.published_at),
+        ("Copy", Some("Body"), 5, Some(past))
+    );
+    assert!(copy.created_at > past && copy.updated_at > past);
+
+    // Columns left out get their defaults.
+    let bare = create!(Post {
+        ..original.replicate().except((Post::body, Post::views))
+    })
+    .await?;
+    assert_eq!(
+        (bare.title.as_str(), bare.body.as_deref(), bare.views),
+        ("Original", None, 0)
+    );
+    let bare = create!(Post {
+        ..original.replicate().except([Post::published_at])
+    })
+    .await?;
+    assert_eq!(
+        (bare.body.as_deref(), bare.published_at, bare.views),
+        (Some("Body"), None, 5)
+    );
+
+    // Through a builder, a column set before or after the fill wins.
+    let built = Post::create()
+        .set(Post::title, "Before")
+        .fill(original.replicate())
+        .set(Post::views, 9)
+        .await?;
+    assert_eq!((built.title.as_str(), built.views), ("Before", 9));
+
+    // A key the input supplies is left to the create: here, the `creating` hook makes it.
+    let tag = create!(Tag {
+        name: "First Tag",
+        locked: true
+    })
+    .await?;
+    let other = create!(Tag {
+        name: "Second Tag",
+        ..tag.replicate()
+    })
+    .await?;
+    assert_eq!((other.slug.as_str(), other.locked), ("second-tag", true));
+
+    // An update fills the columns it doesn't set.
+    let mut target = create!(Post { title: "Target" }).await?;
+    update!(target {
+        title: "Kept",
+        ..original.replicate().except([Post::views])
+    })
+    .await?;
+    assert_eq!(
+        (target.title.as_str(), target.body.as_deref(), target.views),
+        ("Kept", Some("Body"), 0)
+    );
     Ok(())
 }
 

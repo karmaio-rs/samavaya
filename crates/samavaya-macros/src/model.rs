@@ -123,6 +123,7 @@ pub(crate) fn plural(name: &str) -> String {
 /// Names `#[model]` generates, which fields can't use.
 const RESERVED: &[&str] = &[
     "query",
+    "replicate",
     "all",
     "find",
     "find_or_fail",
@@ -198,6 +199,8 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         key: bool,
         /// An embedded field's prefix.
         embed: Option<String>,
+        /// `created_at` or `updated_at`, which writes set themselves.
+        managed: bool,
     }
     let mut columns = Vec::new();
     let mut relations: Vec<Relation> = Vec::new();
@@ -260,6 +263,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
                 required: !attrs.db_default,
                 key: false,
                 embed: Some(prefix.clone().unwrap_or(field_name)),
+                managed: false,
             });
             continue;
         }
@@ -305,6 +309,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             required,
             key: is_key,
             embed: None,
+            managed,
         });
     }
     let Some((key_ident, key_ty, key_column)) = key else {
@@ -476,6 +481,22 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         quote! {
             #[doc = #doc]
             #vis const #ident: #krate::db::Column<#name, #ty> = #krate::db::Column::new(#table, #column);
+        }
+    });
+
+    // A replica copies each column but the key and the timestamps, unless set already.
+    let replicate_steps = columns.iter().filter(|c| !c.key && !c.managed).map(|c| {
+        let ident = &c.ident;
+        let column = if c.embed.is_some() {
+            quote!(#name::#ident.__whole)
+        } else {
+            quote!(#name::#ident)
+        };
+        quote! {
+            let column = #column;
+            if !except.contains(&column.name()) && !#krate::model::Setter::__has(&setter, column.name()) {
+                setter = #krate::model::Setter::set(setter, column, &self.#ident);
+            }
         }
     });
 
@@ -790,6 +811,13 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
                 ::core::clone::Clone::clone(&self.#key_ident)
             }
 
+            /// A copy of this model's columns but its key and timestamps, to fill a new one:
+            /// `create!(Model { field: value, ..model.replicate() })`, where the fields named
+            /// replace the copied values. See [`Replica`](#krate::model::Replica).
+            #vis fn replicate(&self) -> #krate::model::Replica<'_, Self> {
+                #krate::model::Replica::__new(self)
+            }
+
             #[doc(hidden)]
             #vis const fn __samavaya_require(given: &[&str]) {
                 #(#required_checks)*
@@ -837,6 +865,11 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             fn __relation(id: ::core::any::TypeId) -> ::core::option::Option<&'static dyn ::core::any::Any> {
                 #relation_lookup
                 ::core::option::Option::None
+            }
+
+            fn __replicate<S: #krate::model::Setter<Self>>(&self, mut setter: S, except: &[&'static str]) -> S {
+                #(#replicate_steps)*
+                setter
             }
 
             fn __required() -> &'static [(&'static str, &'static str)] {

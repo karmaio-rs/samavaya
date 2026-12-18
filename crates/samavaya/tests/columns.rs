@@ -517,6 +517,26 @@ async fn embedded() -> Result<()> {
     update!(Order::query().filter(Order::id.eq(second.id)) { total: usd(250) }).await?;
     assert_eq!(Order::find(second.id).await?.map(|o| o.total), Some(usd(250)));
 
+    // A replica copies embedded fields whole, and leaves them out whole.
+    let copy = create!(Order {
+        total: usd(9),
+        ..found.replicate()
+    })
+    .await?;
+    assert_eq!(
+        (&copy.total, &copy.refund, &copy.address),
+        (&usd(9), &found.refund, &found.address)
+    );
+    copy.delete().await?;
+    let missing = create!(Order {
+        ..found.replicate().except(Order::refund)
+    })
+    .await;
+    assert!(
+        matches!(missing, Err(samavaya::Error::MissingColumns { ref fields, .. }) if fields == &["refund"]),
+        "{missing:?}"
+    );
+
     // Loaded through relations: a batch query, and a join.
     let ada = Customer::query()
         .filter(Customer::id.eq(ada.id))

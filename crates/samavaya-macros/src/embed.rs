@@ -136,6 +136,12 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
         }
 
+        impl<M: #krate::model::Model> #krate::model::ColumnList<M> for #columns_struct<M> {
+            fn __names(self, names: &mut ::std::vec::Vec<&'static str>) {
+                names.push(self.__whole.name());
+            }
+        }
+
         impl<M> #columns_struct<M> {
             #[doc(hidden)]
             pub const fn __new(

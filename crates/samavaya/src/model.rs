@@ -47,10 +47,10 @@
 //!
 //! The generated functions take their names from the model's API, so no field may be called
 //! `query`, `all`, `find`, `find_or_fail`, `find_many`, `first_where`, `destroy`, `create`,
-//! `update`, `delete`, `delete_quietly`, `fresh`, `refresh`, `increment`, `decrement` or `key`,
-//! nor, on a soft-deleting model, `trashed`, `restore`, `restore_quietly`, `force_delete` or
-//! `force_delete_quietly`. Name such a field otherwise and keep its column with
-//! `#[samavaya(rename = "..")]`.
+//! `update`, `delete`, `delete_quietly`, `fresh`, `refresh`, `increment`, `decrement`, `key` or
+//! `replicate`, nor, on a soft-deleting model, `trashed`, `restore`, `restore_quietly`,
+//! `force_delete` or `force_delete_quietly`. Name such a field otherwise and keep its column
+//! with `#[samavaya(rename = "..")]`.
 //!
 //! # Writes
 //!
@@ -58,6 +58,9 @@
 //! defaults. Leaving out a required column (not an `Option`, no database default, not a
 //! generated key or managed timestamp) is a compile error, unless the fields end with `..` or
 //! fill from a struct (`..input`), which checks at run time instead.
+//!
+//! `model.replicate()` fills a create with a copy of a model's columns but its key and
+//! timestamps: `create!(Address { kind: "billing", ..shipping.replicate() })`. See [`Replica`].
 //!
 //! [`update!`] changes a model and writes only the columns that changed, plus `updated_at`;
 //! `field += n` and `field -= n` write `col = col + n`. If nothing changed, nothing runs. On a
@@ -286,7 +289,7 @@ pub use relation::{
     Relation, RelationCount, RelationQuery, Scalar,
 };
 pub use samavaya_macros::{Enum, Fill, Morph, model};
-pub use write::{Changes, CreateBuilder, Draft, FieldValue, Fill, Setter, UpdateBuilder, Updater};
+pub use write::{Changes, ColumnList, CreateBuilder, Draft, FieldValue, Fill, Replica, Setter, UpdateBuilder, Updater};
 
 use crate::backend::Backend;
 use crate::db::{Builder, Column, Record};
@@ -374,6 +377,11 @@ pub trait Model: Record + Clone + PartialEq + fmt::Debug + Sized + 'static {
     /// Sets the managed timestamps a draft leaves out, and generates a key it needs.
     #[doc(hidden)]
     fn __prepare(draft: &mut Draft<Self>);
+
+    /// Sets each column on `setter` but the key, the timestamps, the columns in `except` and
+    /// those set already: a [`Replica`]'s fill.
+    #[doc(hidden)]
+    fn __replicate<S: Setter<Self>>(&self, setter: S, except: &[&'static str]) -> S;
 
     /// Sets `updated_at` to now, if the model has it.
     #[doc(hidden)]
