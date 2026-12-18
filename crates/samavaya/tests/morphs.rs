@@ -34,6 +34,7 @@ pub enum Taggable {
 
 /// A row of the polymorphic join table.
 #[derive(Table, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[samavaya(table = "mo_taggables")]
 pub struct Tagging {
     pub tag_id: i64,

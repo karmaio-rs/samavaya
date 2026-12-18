@@ -31,6 +31,7 @@ pub struct Role {
 
 /// A user's role: its level, when it expires, and when it was granted and changed.
 #[derive(Table, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[samavaya(table = "jr_role_user")]
 pub struct Membership {
     pub user_id: i64,

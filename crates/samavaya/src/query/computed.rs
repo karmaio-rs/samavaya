@@ -27,7 +27,7 @@ use crate::sql::ast::{self, Aggregate, Arithmetic, Cast, Function};
 ///
 /// ```
 /// # use samavaya::db::Typed;
-/// # #[derive(samavaya::Table)] struct Post { id: i64, user_id: i64, votes: i32 }
+/// # #[derive(samavaya::Table)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] struct Post { id: i64, user_id: i64, votes: i32 }
 /// let query = Post::query()
 ///     .select((Post::user_id, Post::id.count(), Post::votes.sum()))
 ///     .group_by([Post::user_id])
@@ -38,17 +38,17 @@ use crate::sql::ast::{self, Aggregate, Arithmetic, Cast, Function};
 /// The methods exist only for the column types they apply to:
 ///
 /// ```compile_fail
-/// # #[derive(samavaya::Table)] struct Post { id: i64, title: String }
+/// # #[derive(samavaya::Table)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] struct Post { id: i64, title: String }
 /// let query = Post::query().filter(Post::title.year().eq(2026));
 /// ```
 ///
 /// ```compile_fail
-/// # #[derive(samavaya::Table)] struct Post { id: i64, title: String }
+/// # #[derive(samavaya::Table)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] struct Post { id: i64, title: String }
 /// let query = Post::query().select(Post::title.sum());
 /// ```
 ///
 /// ```compile_fail
-/// # #[derive(samavaya::Table)] struct Post { id: i64, votes: i32 }
+/// # #[derive(samavaya::Table)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] struct Post { id: i64, votes: i32 }
 /// let query = Post::query().filter(Post::votes.add(1).eq("two"));
 /// ```
 pub struct Typed<T, DB: Backend = Any> {

@@ -79,6 +79,15 @@ pub use samavaya_db::FromRow;
 pub use samavaya_macros::FromRow;
 pub use samavaya_macros::Table;
 
+/// serde, which the `Serialize` derive `#[model]` adds names. Not public API.
+#[cfg(feature = "serde")]
+#[doc(hidden)]
+pub use serde as __serde;
+
+// Models, whose aggregates `erased-serde` serializes, need a backend.
+#[cfg(all(feature = "serde", not(feature = "_backend")))]
+use erased_serde as _;
+
 /// The procedural macros the public `macro_rules!` wrappers expand to. Not public API.
 #[doc(hidden)]
 pub mod __macros {

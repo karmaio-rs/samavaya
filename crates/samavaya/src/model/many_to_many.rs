@@ -222,9 +222,9 @@ where
 ///
 /// ```
 /// # use samavaya::model::{BelongsToMany, JoinValues, joined, model};
-/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)] #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 /// # pub struct Membership { pub user_id: i64, pub role_id: i64, pub level: String }
-/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)] #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 /// # pub struct Grant { pub user_id: i64, pub role_id: i64, pub note: String }
 /// # #[model] pub struct Role { pub id: i64 }
 /// # #[model] pub struct User { pub id: i64, pub roles: BelongsToMany<Role, Membership> }
@@ -238,9 +238,9 @@ where
 ///
 /// ```compile_fail
 /// # use samavaya::model::{BelongsToMany, JoinValues, joined, model};
-/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)] #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 /// # pub struct Membership { pub user_id: i64, pub role_id: i64, pub level: String }
-/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)] #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 /// # pub struct Grant { pub user_id: i64, pub role_id: i64, pub note: String }
 /// # #[model] pub struct Role { pub id: i64 }
 /// # #[model] pub struct User { pub id: i64, pub roles: BelongsToMany<Role, Membership> }
@@ -249,9 +249,9 @@ where
 ///
 /// ```compile_fail
 /// # use samavaya::model::{BelongsToMany, JoinValues, joined, model};
-/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)] #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 /// # pub struct Membership { pub user_id: i64, pub role_id: i64, pub level: String }
-/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)] #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 /// # pub struct Grant { pub user_id: i64, pub role_id: i64, pub note: String }
 /// # #[model] pub struct Role { pub id: i64 }
 /// # #[model] pub struct User { pub id: i64, pub roles: BelongsToMany<Role, Membership> }
@@ -260,9 +260,9 @@ where
 ///
 /// ```compile_fail
 /// # use samavaya::model::{BelongsToMany, JoinValues, joined, model};
-/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)] #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 /// # pub struct Membership { pub user_id: i64, pub role_id: i64, pub level: String }
-/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)] #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 /// # pub struct Grant { pub user_id: i64, pub role_id: i64, pub note: String }
 /// # #[model] pub struct Role { pub id: i64 }
 /// # #[model] pub struct User { pub id: i64, pub roles: BelongsToMany<Role, Membership> }

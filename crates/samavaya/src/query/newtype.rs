@@ -46,7 +46,7 @@ use super::typed::{Column, JsonColumn, TextColumn};
 /// ```
 /// # use samavaya::db::{self, Builder};
 /// # use samavaya::model::model;
-/// # #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)] pub struct UserId(i64);
+/// # #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] pub struct UserId(i64);
 /// # #[model] pub struct User { pub id: UserId, pub name: String }
 /// let query: Builder<User> = User::query().filter(User::id.eq(UserId(5)) | User::id.inner().gt(100));
 /// ```
@@ -56,7 +56,7 @@ use super::typed::{Column, JsonColumn, TextColumn};
 /// ```compile_fail
 /// # use samavaya::db::{self, Builder};
 /// # use samavaya::model::model;
-/// # #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)] pub struct UserId(i64);
+/// # #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] pub struct UserId(i64);
 /// # #[model] pub struct User { pub id: UserId, pub name: String }
 /// let query: Builder<User> = User::query().filter(User::id.eq(5));
 /// ```
@@ -64,8 +64,8 @@ use super::typed::{Column, JsonColumn, TextColumn};
 /// ```compile_fail
 /// # use samavaya::db::{self, Builder};
 /// # use samavaya::model::model;
-/// # #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)] pub struct UserId(i64);
-/// # #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)] pub struct PostId(i64);
+/// # #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] pub struct UserId(i64);
+/// # #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] pub struct PostId(i64);
 /// # #[model] pub struct User { pub id: UserId, pub name: String }
 /// let query: Builder<User> = User::query().filter(User::id.eq(PostId(5)));
 /// ```
@@ -76,7 +76,7 @@ use super::typed::{Column, JsonColumn, TextColumn};
 /// ```compile_fail
 /// # use samavaya::db::{self, Builder};
 /// # use samavaya::model::model;
-/// # #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)] pub struct UserId(i64);
+/// # #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] pub struct UserId(i64);
 /// # #[model] pub struct User { pub id: UserId, pub name: String }
 /// let query: Builder<User> = User::query().filter(User::id.like("1%"));
 /// ```
@@ -84,7 +84,7 @@ use super::typed::{Column, JsonColumn, TextColumn};
 /// ```compile_fail
 /// # use samavaya::db::{self, Builder};
 /// # use samavaya::model::model;
-/// # #[derive(Clone, Debug, PartialEq, db::Newtype)] pub struct Email(String);
+/// # #[derive(Clone, Debug, PartialEq, db::Newtype)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] pub struct Email(String);
 /// # #[model] pub struct User { pub id: i64, pub email: Email }
 /// async fn example() -> samavaya::Result<Option<i64>> {
 ///     User::query().sum(User::email).await
@@ -97,7 +97,7 @@ use super::typed::{Column, JsonColumn, TextColumn};
 /// ```compile_fail
 /// # use samavaya::db;
 /// # use samavaya::model::{create, model};
-/// # #[derive(Clone, Debug, PartialEq, Eq, Hash, db::Newtype)] pub struct Slug(String);
+/// # #[derive(Clone, Debug, PartialEq, Eq, Hash, db::Newtype)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] pub struct Slug(String);
 /// # #[model] pub struct Tag { pub id: Slug, pub name: String }
 /// async fn example() -> samavaya::Result<Tag> {
 ///     create!(Tag { name: "Rust" }).await

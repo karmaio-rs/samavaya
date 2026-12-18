@@ -35,24 +35,24 @@ use crate::sql::ast::{self, ColumnRef, InList, Select};
 /// Mismatches are compile errors:
 ///
 /// ```compile_fail
-/// # #[derive(samavaya::Table)] struct RoleUser { user_id: i64 }
+/// # #[derive(samavaya::Table)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] struct RoleUser { user_id: i64 }
 /// let query = RoleUser::query().filter(RoleUser::user_id.eq("seven"));
 /// ```
 ///
 /// `is_null` exists only for `Option` columns, and `like` only for text columns:
 ///
 /// ```compile_fail
-/// # #[derive(samavaya::Table)] struct RoleUser { user_id: i64 }
+/// # #[derive(samavaya::Table)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] struct RoleUser { user_id: i64 }
 /// let query = RoleUser::query().filter(RoleUser::user_id.is_null());
 /// ```
 ///
 /// ```compile_fail
-/// # #[derive(samavaya::Table)] struct RoleUser { user_id: i64 }
+/// # #[derive(samavaya::Table)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] struct RoleUser { user_id: i64 }
 /// let query = RoleUser::query().filter(RoleUser::user_id.like("7%"));
 /// ```
 ///
 /// ```
-/// # #[derive(samavaya::Table)] struct RoleUser { user_id: i64, note: Option<String> }
+/// # #[derive(samavaya::Table)] #[cfg_attr(feature = "serde", derive(serde::Serialize))] struct RoleUser { user_id: i64, note: Option<String> }
 /// let note = String::from("hi");
 /// let query = RoleUser::query()
 ///     .filter(RoleUser::user_id.eq(7) & RoleUser::note.eq(&note) & RoleUser::note.like("h%"));

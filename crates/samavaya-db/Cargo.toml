@@ -87,6 +87,17 @@ json = ["dep:serde", "dep:serde_json"]
 mac_address = ["dep:mac_address"]
 rust_decimal = ["dep:rust_decimal", "rust_decimal/maths"]
 uuid = ["dep:uuid"]
+# Serde support in the type integrations that are enabled.
+serde = [
+    "bigdecimal?/serde",
+    "bit-vec?/serde",
+    "ipnet?/serde",
+    "ipnetwork?/serde",
+    "jiff?/serde",
+    "mac_address?/serde",
+    "rust_decimal?/serde",
+    "uuid?/serde",
+]
 
 [dependencies]
 karmaio = { workspace = true, features = ["stream"] }

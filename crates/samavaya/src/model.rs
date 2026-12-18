@@ -87,7 +87,7 @@
 //!
 //! ```compile_fail
 //! # use samavaya::model::{create, model};
-//! # #[derive(Clone, Debug, PartialEq, samavaya::db::Embed)]
+//! # #[derive(Clone, Debug, PartialEq, samavaya::db::Embed)] #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 //! # pub struct Address { pub city: String }
 //! #[model]
 //! pub struct Order { pub id: i64, #[samavaya(embed)] pub address: Address }
@@ -99,7 +99,7 @@
 //!
 //! ```
 //! # use samavaya::model::{create, model};
-//! # #[derive(Clone, Debug, PartialEq, samavaya::db::Embed)]
+//! # #[derive(Clone, Debug, PartialEq, samavaya::db::Embed)] #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 //! # pub struct Address { pub city: String }
 //! # #[model]
 //! # pub struct Order { pub id: i64, #[samavaya(embed)] pub address: Address }
@@ -311,6 +311,47 @@
 //! pub struct Post { pub id: i64 }
 //! ```
 //!
+//! # Serialization
+//!
+//! With the `serde` feature, every model derives `Serialize`, through samavaya's own serde so an
+//! application needn't depend on it:
+//!
+//! ```rust,ignore
+//! #[model]
+//! #[serde(rename_all = "camelCase")]
+//! pub struct User {
+//!     pub id: i64,
+//!     pub display_name: String,
+//!     #[serde(skip)]
+//!     pub password: PasswordHash,
+//!
+//!     pub blog_posts: HasMany<Post>,
+//! }
+//!
+//! let users = User::query().with(User::blog_posts).with_count(User::blog_posts).get().await?;
+//! // {"id": 1, "displayName": "Ann", "blogPosts": [{..}, {..}], "blogPostsCount": 2}
+//! let json = serde_json::to_string(&users)?;
+//! ```
+//!
+//! - Every column is included; `#[serde(..)]` attributes such as `skip`, `rename`, `rename_all`
+//!   and `skip_serializing_if` apply. The column types must implement `Serialize`: derive it on
+//!   your enum, JSON, embedded and newtype columns.
+//! - A loaded relation appears under its field's name, and an unloaded one is left out. Its
+//!   aggregates appear beside it when they were queried: `blog_posts_count`,
+//!   `blog_posts_exists`, `blog_posts_sum_votes`, `blog_posts_max_published_at`. The model's
+//!   `rename_all` renames them too, so a relation field can't take `#[serde(rename)]`.
+//! - A model with its join row ([`Joined`]) has the join row under `join`; derive `Serialize`
+//!   on the join row. A [`MorphTo`] serializes as its model, without a tag; a [`MorphType`] as
+//!   its morph name, and a [`MorphKey`] as `{"type": .., "id": ..}`.
+//! - A `PasswordHash` or `Encrypted` field fails to compile unless it's marked
+//!   `#[serde(skip)]`, so secrets don't leave the server by accident.
+//! - `#[model]` derives `Serialize` itself, so a model can't derive it as well.
+//!   [`without_relations`](#method.without_relations), generated on every model, returns a copy
+//!   with only the columns.
+//! - Paginators serialize as page JSON without the URLs, which the framework adds.
+//!
+//! Models don't derive `Deserialize`.
+//!
 //! # Hooks and events
 //!
 //! `#[model(hooks)]` lets a model implement [`Hooks`], which run inside each single-model write
@@ -322,6 +363,8 @@ mod events;
 mod many_to_many;
 mod morph;
 pub(crate) mod relation;
+#[cfg(feature = "serde")]
+mod serialize;
 mod write;
 
 use std::any::{Any, TypeId};
@@ -344,9 +387,9 @@ pub use morph::{
     Morph, MorphEager, MorphKey, MorphOf, MorphOfType, MorphQuery, MorphRelation, MorphTo, MorphType, MorphValue,
 };
 pub use relation::{
-    BelongsTo, BelongsToMany, Eager, Extreme, HasMany, HasManyThrough, HasOne, HasOneThrough, IntoCount, IntoEager,
-    IntoExists, IntoRelation, JoinItem, Joined, Load, MorphMany, MorphOne, MorphToMany, MorphedByMany, ParentValue,
-    Relation, RelationCount, RelationQuery, Scalar,
+    AggregateValue, BelongsTo, BelongsToMany, Eager, Extreme, HasMany, HasManyThrough, HasOne, HasOneThrough,
+    IntoCount, IntoEager, IntoExists, IntoRelation, JoinItem, Joined, Load, MorphMany, MorphOne, MorphToMany,
+    MorphedByMany, ParentValue, Relation, RelationCount, RelationQuery, Scalar,
 };
 pub use samavaya_macros::{Enum, Fill, Morph, model};
 pub use write::{
@@ -877,6 +920,8 @@ pub mod __private {
         NotHasOneOrMany, OfMany, Parent, Pivot, Present, Related, Slot, Through, ThroughHop, ThroughSpec, check_hop,
         key_of, reader, relation_for, through, type_id_of,
     };
+    #[cfg(feature = "serde")]
+    pub use super::serialize::{RelationKeys, SerdeRename, SerializeRelation};
     pub use super::write::{
         AssignMethod, Assigned, ChildQuery, Children, DraftValue, Field, IntoCreate, IntoCreates, Link, Nest,
         NestedModel, Updatable, nested, set_morph_parent, set_parent,

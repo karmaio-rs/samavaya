@@ -86,6 +86,7 @@ pub struct Role {
 
 /// The join row of users and roles.
 #[derive(samavaya::Table, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[samavaya(table = "rl_role_user")]
 pub struct RoleUser {
     pub user_id: i64,

@@ -13,6 +13,7 @@ use samavaya::model::{Enum, HasMany, HasOne, create, model, update};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[serde(rename_all = "snake_case")]
 pub enum Plan {
     Free,
@@ -22,6 +23,7 @@ pub enum Plan {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum Priority {
     Low,
     High,
@@ -41,6 +43,7 @@ pub struct Customer {
 
 /// A value stored across two columns.
 #[derive(Clone, Debug, PartialEq, db::Embed)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Money {
     pub amount: i64,
     pub currency: String,
@@ -54,6 +57,7 @@ fn usd(amount: i64) -> Money {
 }
 
 #[derive(Clone, Debug, PartialEq, db::Embed)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Address {
     pub city: String,
     #[samavaya(rename = "postcode")]
@@ -107,18 +111,22 @@ mod newtypes {
     use samavaya::model::{BelongsTo, HasMany, model};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub struct AuthorId(pub i64);
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub struct BookId(pub Uuid);
 
     /// A newtype with a named field.
     #[derive(Clone, Debug, PartialEq, db::Newtype)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub struct Handle {
         pub value: String,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, db::Newtype)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub struct Points(pub i32);
 
     impl Add for Points {
@@ -130,6 +138,7 @@ mod newtypes {
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, db::Newtype)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub struct Day(pub Date);
 
     #[model(table = "col_authors")]
@@ -158,8 +167,11 @@ mod newtypes {
 pub struct Account {
     pub id: i64,
     pub email: String,
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub password: samavaya::hash::PasswordHash,
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub token: Option<samavaya::crypt::Encrypted<String>>,
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub backup_codes: samavaya::crypt::Encrypted<Vec<String>>,
 }
 

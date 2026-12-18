@@ -124,6 +124,7 @@ pub(crate) fn plural(name: &str) -> String {
 const RESERVED: &[&str] = &[
     "query",
     "replicate",
+    "without_relations",
     "all",
     "find",
     "find_or_fail",
@@ -327,6 +328,55 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         }
     }
     strip(&mut item.attrs);
+
+    // With samavaya's `serde` feature: the `Serialize` derive, and each relation field flattened
+    // into the model's map through a function that writes its entries.
+    #[cfg(feature = "serde")]
+    let (serde_derive, serde_functions) = {
+        crate::serialize::reject_derive(&input.attrs)?;
+        let rename = crate::serialize::rename_all(&krate, &input.attrs)?;
+        let mut functions = Vec::new();
+        if let Data::Struct(data) = &mut item.data {
+            for field in data.fields.iter_mut() {
+                match relations
+                    .iter()
+                    .find(|relation| Some(&relation.ident) == field.ident.as_ref())
+                {
+                    Some(relation) => {
+                        if crate::serialize::mark_relation(name, field)? {
+                            functions.push(crate::serialize::function(
+                                &krate,
+                                &relation.ident,
+                                &relation.ty,
+                                &rename,
+                            ));
+                        }
+                    }
+                    None => crate::serialize::reject_secret(field)?,
+                }
+            }
+        }
+        (crate::serialize::derive(&krate), quote!(#(#functions)*))
+    };
+    #[cfg(not(feature = "serde"))]
+    let (serde_derive, serde_functions) = (quote!(), quote!());
+
+    // `without_relations`: the columns, cloned, and each relation unloaded.
+    let copied_fields: Vec<TokenStream> = fields
+        .named
+        .iter()
+        .map(|field| {
+            let ident = field.ident.as_ref().expect("named fields have names");
+            match relations.iter().find(|relation| relation.ident == *ident) {
+                Some(relation) => {
+                    let ty = &relation.ty;
+                    let full_name = format!("{name}::{}", ident.unraw());
+                    quote!(#ident: <#ty>::__unloaded(#full_name))
+                }
+                None => quote!(#ident: ::core::clone::Clone::clone(&self.#ident)),
+            }
+        })
+        .collect();
 
     let inits = relations
         .iter()
@@ -700,6 +750,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
 
     Ok(quote! {
         #[derive(::core::clone::Clone, ::core::fmt::Debug, ::core::cmp::PartialEq)]
+        #serde_derive
         #item
 
         #from_row
@@ -818,6 +869,14 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             #vis fn replicate(&self) -> #krate::model::Replica<'_, Self> {
                 #krate::model::Replica::__new(self)
             }
+
+            /// A copy of this model with its columns and no relation loaded, for when the
+            /// relations shouldn't travel with it, as in a serialized response or event.
+            #vis fn without_relations(&self) -> Self {
+                Self { #(#copied_fields,)* }
+            }
+
+            #serde_functions
 
             #[doc(hidden)]
             #vis const fn __samavaya_require(given: &[&str]) {

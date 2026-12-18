@@ -19,6 +19,8 @@ mod model;
 mod morph;
 mod newtype;
 mod relation;
+#[cfg(feature = "serde")]
+mod serialize;
 mod table;
 mod template;
 mod writes;

@@ -21,6 +21,8 @@ bit-vec = "0.10"
 bitflags = { version = "2.4", default-features = false }
 bytes = "1.10"
 curve25519-dalek = "5"
+# Serializes type-erased relation aggregates (decision 0020).
+erased-serde = { version = "0.4", default-features = false, features = ["std"] }
 # zlib for MySQL protocol compression, with the pure-Rust zlib-rs backend (decision 0006).
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 getrandom = "0.4"

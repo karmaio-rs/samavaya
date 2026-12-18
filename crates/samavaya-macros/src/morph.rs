@@ -50,7 +50,26 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let message =
         format!("two models of `{name}` have one morph name: give one another with `#[model(morph = \"..\")]`");
     let variant_strs = idents.iter().map(ToString::to_string);
+    // With samavaya's `serde` feature, the enum serializes as its model, untagged.
+    let serialize = if cfg!(feature = "serde") {
+        quote! {
+            impl #krate::__serde::Serialize for #name {
+                fn serialize<S: #krate::__serde::Serializer>(
+                    &self,
+                    serializer: S,
+                ) -> ::core::result::Result<S::Ok, S::Error> {
+                    match self {
+                        #(Self::#idents(model) => #krate::__serde::Serialize::serialize(model, serializer),)*
+                    }
+                }
+            }
+        }
+    } else {
+        quote!()
+    };
     Ok(quote! {
+        #serialize
+
         impl ::core::clone::Clone for #name {
             fn clone(&self) -> Self {
                 match self {

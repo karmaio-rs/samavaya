@@ -20,7 +20,8 @@
 //!
 //! Paginators hold the page's items and where the page is; the page number or cursor comes in
 //! explicitly (`.page(..)`, `.cursor(..)`), and building URLs and links from them is the
-//! framework's. Model queries load their eager relations for each page, as `get` does.
+//! framework's. With the `serde` feature they serialize as JSON without the URLs, for
+//! the framework to add beside them. Model queries load their eager relations for each page, as `get` does.
 //!
 //! [`paginate`](crate::db::Builder::paginate) counts the rows with a second query;
 //! [`simple_paginate`](crate::db::Builder::simple_paginate) reads one extra row instead.
@@ -361,6 +362,65 @@ macro_rules! iterate {
 }
 
 iterate!(Paginator, SimplePaginator, CursorPaginator);
+
+// Serialization.
+
+/// The JSON for a page, without the URLs, which the framework adds beside it:
+/// `current_page`, `data`, `from`, `last_page`, `per_page`, `to` and `total`. `from` and `to`
+/// are `null` on an empty page.
+#[cfg(feature = "serde")]
+#[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
+impl<T: serde::Serialize> serde::Serialize for Paginator<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+
+        let mut page = serializer.serialize_struct("Paginator", 7)?;
+        page.serialize_field("current_page", &self.current_page)?;
+        page.serialize_field("data", &self.items)?;
+        page.serialize_field("from", &self.first_item())?;
+        page.serialize_field("last_page", &self.last_page())?;
+        page.serialize_field("per_page", &self.per_page)?;
+        page.serialize_field("to", &self.last_item())?;
+        page.serialize_field("total", &self.total)?;
+        page.end()
+    }
+}
+
+/// The JSON for a page, without the URLs, which the framework adds beside it:
+/// `current_page`, `data`, `from`, `per_page` and `to`. `from` and `to` are `null` on an empty
+/// page.
+#[cfg(feature = "serde")]
+#[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
+impl<T: serde::Serialize> serde::Serialize for SimplePaginator<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+
+        let mut page = serializer.serialize_struct("SimplePaginator", 5)?;
+        page.serialize_field("current_page", &self.current_page)?;
+        page.serialize_field("data", &self.items)?;
+        page.serialize_field("from", &self.first_item())?;
+        page.serialize_field("per_page", &self.per_page)?;
+        page.serialize_field("to", &self.last_item())?;
+        page.end()
+    }
+}
+
+/// The JSON for a page, without the URLs, which the framework adds beside it: `data`,
+/// `per_page`, `next_cursor` and `prev_cursor`, the cursors as their text or `null`.
+#[cfg(feature = "serde")]
+#[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
+impl<T: serde::Serialize> serde::Serialize for CursorPaginator<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+
+        let mut page = serializer.serialize_struct("CursorPaginator", 4)?;
+        page.serialize_field("data", &self.items)?;
+        page.serialize_field("per_page", &self.per_page)?;
+        page.serialize_field("next_cursor", &self.next.as_ref().map(Cursor::encode))?;
+        page.serialize_field("prev_cursor", &self.previous.as_ref().map(Cursor::encode))?;
+        page.end()
+    }
+}
 
 // Cursors.
 

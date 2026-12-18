@@ -32,7 +32,7 @@ pub(crate) type Row<DB> = <DB as Database>::Row;
 type DecodeJoin<DB> = fn(&Row<DB>, &str) -> std::result::Result<Option<Rc<dyn Any>>, samavaya_db::Error>;
 
 /// Decodes an aggregate from a row's named column.
-type DecodeValue<DB> = fn(&Row<DB>, &str) -> std::result::Result<Rc<dyn Any>, samavaya_db::Error>;
+type DecodeValue<DB> = fn(&Row<DB>, &str) -> std::result::Result<Rc<dyn AggregateValue>, samavaya_db::Error>;
 
 /// The foreign key value of a `belongs_to`, for a create.
 type DraftKey<K, DB> = fn(Option<K>) -> Option<Box<dyn DraftValue<DB>>>;
@@ -85,13 +85,31 @@ fn selection<V>(expr: ast::Expr<V>, alias: Option<String>) -> ast::Selection<V> 
 
 // Relation fields.
 
+/// A value a relation aggregate reads (`with_sum`, `with_max`, ..): any `'static` type, and with
+/// the `serde` feature, one that implements `Serialize`, so the aggregate serializes with its
+/// model.
+#[cfg(feature = "serde")]
+pub trait AggregateValue: Any + erased_serde::Serialize {}
+
+#[cfg(feature = "serde")]
+impl<T: Any + serde::Serialize> AggregateValue for T {}
+
+/// A value a relation aggregate reads (`with_sum`, `with_max`, ..): any `'static` type, and with
+/// the `serde` feature, one that implements `Serialize`, so the aggregate serializes with its
+/// model.
+#[cfg(not(feature = "serde"))]
+pub trait AggregateValue: Any {}
+
+#[cfg(not(feature = "serde"))]
+impl<T: Any> AggregateValue for T {}
+
 /// What a relation field holds: whether it's loaded, its value, and the aggregates queried
 /// for it.
 #[derive(Clone)]
 struct State<T> {
     name: &'static str,
     value: Option<T>,
-    aggregates: Vec<(Rc<str>, Rc<dyn Any>)>,
+    aggregates: Vec<(Rc<str>, Rc<dyn AggregateValue>)>,
 }
 
 impl<T> State<T> {
@@ -135,7 +153,7 @@ impl<T> State<T> {
         self.aggregates
             .iter()
             .find(|(k, _)| &**k == key)
-            .and_then(|(_, value)| value.downcast_ref::<V>())
+            .and_then(|(_, value)| (&**value as &dyn Any).downcast_ref::<V>())
             .cloned()
     }
 
@@ -147,7 +165,7 @@ impl<T> State<T> {
         })
     }
 
-    fn set_aggregate(&mut self, key: Rc<str>, value: Rc<dyn Any>) {
+    fn set_aggregate(&mut self, key: Rc<str>, value: Rc<dyn AggregateValue>) {
         match self.aggregates.iter_mut().find(|(k, _)| *k == key) {
             Some(entry) => entry.1 = value,
             None => self.aggregates.push((key, value)),
@@ -280,6 +298,17 @@ macro_rules! one {
             aggregates!();
         }
 
+        #[cfg(feature = "serde")]
+        impl<T: serde::Serialize> super::serialize::SerializeRelation for $wrapper<T> {
+            fn __serialize<S: serde::Serializer>(
+                &self,
+                keys: &super::serialize::RelationKeys,
+                serializer: S,
+            ) -> std::result::Result<S::Ok, S::Error> {
+                super::serialize::entries(serializer, keys, self.0.value.as_deref(), &self.0.aggregates)
+            }
+        }
+
         impl<T> Deref for $wrapper<T> {
             type Target = T;
 
@@ -349,7 +378,7 @@ macro_rules! one {
                 self.0.value.take().map(|model| vec![Related::new(*model)])
             }
 
-            fn set_aggregate(&mut self, name: &'static str, key: Rc<str>, value: Rc<dyn Any>) {
+            fn set_aggregate(&mut self, name: &'static str, key: Rc<str>, value: Rc<dyn AggregateValue>) {
                 self.0.name = name;
                 self.0.set_aggregate(key, value);
             }
@@ -373,7 +402,7 @@ macro_rules! one {
                     .map(|model| (*model).into_iter().map(Related::new).collect())
             }
 
-            fn set_aggregate(&mut self, name: &'static str, key: Rc<str>, value: Rc<dyn Any>) {
+            fn set_aggregate(&mut self, name: &'static str, key: Rc<str>, value: Rc<dyn AggregateValue>) {
                 self.0.name = name;
                 self.0.set_aggregate(key, value);
             }
@@ -503,6 +532,20 @@ pub struct BelongsToMany<T: Model, J: JoinItem<T> = ()>(State<Vec<J::Item>>);
 
 macro_rules! many {
     ($wrapper:ident<$t:ident $(, $j:ident)?>, $item:ty) => {
+        #[cfg(feature = "serde")]
+        impl<$t: Model $(, $j: JoinItem<$t>)?> super::serialize::SerializeRelation for $wrapper<$t $(, $j)?>
+        where
+            $item: serde::Serialize,
+        {
+            fn __serialize<S: serde::Serializer>(
+                &self,
+                keys: &super::serialize::RelationKeys,
+                serializer: S,
+            ) -> std::result::Result<S::Ok, S::Error> {
+                super::serialize::entries(serializer, keys, self.0.value.as_deref(), &self.0.aggregates)
+            }
+        }
+
         impl<$t: Model $(, $j: JoinItem<$t>)?> $wrapper<$t $(, $j)?> {
             #[doc(hidden)]
             pub const fn __unloaded(name: &'static str) -> Self {
@@ -635,7 +678,7 @@ macro_rules! many_slot {
                     .map(|models| models.into_iter().map(Related::new).collect())
             }
 
-            fn set_aggregate(&mut self, name: &'static str, key: Rc<str>, value: Rc<dyn Any>) {
+            fn set_aggregate(&mut self, name: &'static str, key: Rc<str>, value: Rc<dyn AggregateValue>) {
                 self.0.name = name;
                 self.0.set_aggregate(key, value);
             }
@@ -684,7 +727,7 @@ macro_rules! joined_slot {
                     .map(|items| items.into_iter().map(J::split).collect())
             }
 
-            fn set_aggregate(&mut self, name: &'static str, key: Rc<str>, value: Rc<dyn Any>) {
+            fn set_aggregate(&mut self, name: &'static str, key: Rc<str>, value: Rc<dyn AggregateValue>) {
                 self.0.name = name;
                 self.0.set_aggregate(key, value);
             }
@@ -722,7 +765,7 @@ pub trait Slot<N: Model> {
     /// Takes the related models out, leaving the relation unloaded.
     fn take(&mut self) -> Option<Vec<Related<N>>>;
 
-    fn set_aggregate(&mut self, name: &'static str, key: Rc<str>, value: Rc<dyn Any>);
+    fn set_aggregate(&mut self, name: &'static str, key: Rc<str>, value: Rc<dyn AggregateValue>);
 }
 
 // Join rows.
@@ -2335,19 +2378,28 @@ fn count_expr<M: Model, N: Model<Db = M::Db>>(
     )
 }
 
-fn decode_count<DB: Backend>(row: &Row<DB>, name: &str) -> std::result::Result<Rc<dyn Any>, samavaya_db::Error> {
+fn decode_count<DB: Backend>(
+    row: &Row<DB>,
+    name: &str,
+) -> std::result::Result<Rc<dyn AggregateValue>, samavaya_db::Error> {
     let count = DB::get_i64(row, name)?;
     Ok(Rc::new(u64::try_from(count).unwrap_or(0)))
 }
 
-fn decode_exists<DB: Backend>(row: &Row<DB>, name: &str) -> std::result::Result<Rc<dyn Any>, samavaya_db::Error> {
+fn decode_exists<DB: Backend>(
+    row: &Row<DB>,
+    name: &str,
+) -> std::result::Result<Rc<dyn AggregateValue>, samavaya_db::Error> {
     let exists = DB::get_i64(row, name)?;
     Ok(Rc::new(exists == 1))
 }
 
-fn decode_value<DB: Backend, T>(row: &Row<DB>, name: &str) -> std::result::Result<Rc<dyn Any>, samavaya_db::Error>
+fn decode_value<DB: Backend, T>(
+    row: &Row<DB>,
+    name: &str,
+) -> std::result::Result<Rc<dyn AggregateValue>, samavaya_db::Error>
 where
-    T: for<'r> Decode<'r, DB> + Type<DB> + 'static,
+    T: for<'r> Decode<'r, DB> + Type<DB> + AggregateValue,
 {
     let value: T = DB::get(row, name)?;
     Ok(Rc::new(value))
@@ -2722,7 +2774,7 @@ impl<M: Model> Builder<M, M::Db> {
         R::Related: Model<Db = M::Db>,
         T: Nullable,
         T::Inner: Numeric,
-        <T::Inner as Numeric>::Sum: for<'r> Decode<'r, M::Db> + Type<M::Db>,
+        <T::Inner as Numeric>::Sum: for<'r> Decode<'r, M::Db> + Type<M::Db> + AggregateValue,
     {
         let mut sum = ast::Expr::Function(
             ast::Function::Coalesce,
@@ -2771,7 +2823,7 @@ impl<M: Model> Builder<M, M::Db> {
         R: IntoRelation<M>,
         R::Related: Model<Db = M::Db>,
         T: Extreme,
-        Option<T::Value>: for<'r> Decode<'r, M::Db> + Type<M::Db>,
+        Option<T::Value>: for<'r> Decode<'r, M::Db> + Type<M::Db> + AggregateValue,
     {
         let max = ast::Expr::Aggregate(Aggregate::Max, Box::new(column.expr::<M::Db>().0));
         self.with_aggregate(
@@ -2790,7 +2842,7 @@ impl<M: Model> Builder<M, M::Db> {
         R: IntoRelation<M>,
         R::Related: Model<Db = M::Db>,
         T: Extreme,
-        Option<T::Value>: for<'r> Decode<'r, M::Db> + Type<M::Db>,
+        Option<T::Value>: for<'r> Decode<'r, M::Db> + Type<M::Db> + AggregateValue,
     {
         let min = ast::Expr::Aggregate(Aggregate::Min, Box::new(column.expr::<M::Db>().0));
         self.with_aggregate(
@@ -2956,7 +3008,7 @@ pub trait Load<M: Model> {
         R::Related: Model<Db = M::Db>,
         T: Nullable,
         T::Inner: Numeric,
-        <T::Inner as Numeric>::Sum: for<'r> Decode<'r, M::Db> + Type<M::Db>,
+        <T::Inner as Numeric>::Sum: for<'r> Decode<'r, M::Db> + Type<M::Db> + AggregateValue,
     {
         let query = with_trashed::<M>().with_sum(relation, column);
         run(self.__models(), &query.eager, false).await
@@ -2988,7 +3040,7 @@ pub trait Load<M: Model> {
         R: IntoRelation<M>,
         R::Related: Model<Db = M::Db>,
         T: Extreme,
-        Option<T::Value>: for<'r> Decode<'r, M::Db> + Type<M::Db>,
+        Option<T::Value>: for<'r> Decode<'r, M::Db> + Type<M::Db> + AggregateValue,
     {
         let query = with_trashed::<M>().with_max(relation, column);
         run(self.__models(), &query.eager, false).await
@@ -3005,7 +3057,7 @@ pub trait Load<M: Model> {
         R: IntoRelation<M>,
         R::Related: Model<Db = M::Db>,
         T: Extreme,
-        Option<T::Value>: for<'r> Decode<'r, M::Db> + Type<M::Db>,
+        Option<T::Value>: for<'r> Decode<'r, M::Db> + Type<M::Db> + AggregateValue,
     {
         let query = with_trashed::<M>().with_min(relation, column);
         run(self.__models(), &query.eager, false).await
