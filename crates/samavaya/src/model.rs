@@ -62,6 +62,10 @@
 //! `model.replicate()` fills a create with a copy of a model's columns but its key and
 //! timestamps: `create!(Address { kind: "billing", ..shipping.replicate() })`. See [`Replica`].
 //!
+//! `create!([Post { title: "One" }, Post { title: "Two" }])` creates several models of one type
+//! in one transaction and returns them in order; a relation's `create_many` does the same
+//! through the relation. See [`CreateMany`].
+//!
 //! [`update!`] changes a model and writes only the columns that changed, plus `updated_at`;
 //! `field += n` and `field -= n` write `col = col + n`. If nothing changed, nothing runs. On a
 //! query it updates every matching row in one statement, without hooks or events.
@@ -289,7 +293,9 @@ pub use relation::{
     Relation, RelationCount, RelationQuery, Scalar,
 };
 pub use samavaya_macros::{Enum, Fill, Morph, model};
-pub use write::{Changes, ColumnList, CreateBuilder, Draft, FieldValue, Fill, Replica, Setter, UpdateBuilder, Updater};
+pub use write::{
+    Changes, ColumnList, CreateBuilder, CreateMany, Draft, FieldValue, Fill, Replica, Setter, UpdateBuilder, Updater,
+};
 
 use crate::backend::Backend;
 use crate::db::{Builder, Column, Record};

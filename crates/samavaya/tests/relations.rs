@@ -721,6 +721,32 @@ async fn join_table_writes() -> Result<()> {
     assert_eq!(tag_names(&post).await?, ["rust", "sql", "new"]);
     assert_eq!(new.name, "new");
 
+    // Several creates run in one transaction and return the models in order; a failure writes
+    // none of them.
+    let many = create!([post.tags() { name: "one" }, post.tags() { name: "two" }]).await?;
+    assert_eq!(many.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+    post.tags().create_many([Tag::create().set(Tag::name, "three")]).await?;
+    assert_eq!(tag_names(&post).await?, ["rust", "sql", "new", "one", "two", "three"]);
+    let failed = create!([
+        post.tags() { name: "four" },
+        post.tags() { id: many[0].id, name: "taken" },
+    ])
+    .await;
+    assert!(failed.is_err());
+    assert!(Tag::first_where(Tag::name.eq("four")).await?.is_none());
+    assert_eq!(post.tags().count().await?, 6);
+
+    let before = post.comments().count().await?;
+    let comments = post
+        .comments()
+        .create_many([
+            Comment::create().set(Comment::body, "First"),
+            Comment::create().set(Comment::body, "Second"),
+        ])
+        .await?;
+    assert!(comments.iter().all(|c| c.post_id == post.id));
+    assert_eq!(post.comments().count().await?, before + 2);
+
     // Join-row columns, and a filtered relation's writes.
     let roles = Role::query().order_by(Role::id).get().await?;
     let [admin, editor] = &roles[..] else {

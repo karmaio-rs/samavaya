@@ -17,7 +17,6 @@ use crate::backend::sealed::Sealed;
 use crate::db::{Builder, Column, Values};
 use crate::error::{Error, Result};
 use crate::query::{Boxed, Expr, IntoExpr, Operand, compile_for, execute};
-use crate::sql::Value;
 use crate::sql::ast::{self, Arithmetic, Assignment, Insert, InsertSource, Selection, Statement, Table, Update};
 
 /// A value for a field of type `T`: a `T`, a `&T` (cloned), a `&str` for a `String` field, and a
@@ -522,15 +521,6 @@ impl<M: Model> CreateBuilder<M> {
         }
     }
 
-    /// A create with these columns set, through a relation query.
-    pub(crate) fn with_defaults(defaults: Vec<(&'static str, ast::Expr<Value<M::Db>>)>) -> Self {
-        let mut create = Self::new();
-        for (column, value) in defaults {
-            create.draft.insert(column, Box::new(Expr(value)));
-        }
-        create
-    }
-
     /// Runs `after` once inserted, in the insert's transaction.
     pub(crate) fn after(mut self, after: After<M>) -> Self {
         self.after = Some(after);
@@ -752,9 +742,98 @@ impl<M: Model> Builder<M, M::Db> {
     /// A through relation's query can't create: awaiting the create fails with
     /// [`Error::ReadOnlyRelation`] before inserting.
     pub fn create(&self) -> CreateBuilder<M> {
-        let mut create = CreateBuilder::with_defaults(self.defaults.clone());
-        create.refused = self.read_only;
+        self.through(CreateBuilder::new())
+    }
+
+    /// Creates each of `creates` through this query, as [`create`](Self::create) does, in one
+    /// transaction; the columns the query implies replace those a create sets.
+    /// `create!([post.comments() { .. }, ..])` is shorter.
+    pub fn create_many(&self, creates: impl IntoIterator<Item = CreateBuilder<M>>) -> CreateMany<M> {
+        CreateMany::new(creates.into_iter().map(|create| self.through(create)))
+    }
+
+    /// `create` with the columns this query implies.
+    fn through(&self, mut create: CreateBuilder<M>) -> CreateBuilder<M> {
+        for (column, value) in &self.defaults {
+            create.draft.insert(column, Box::new(Expr(value.clone())));
+        }
+        create.refused = create.refused.or(self.read_only);
         create
+    }
+}
+
+/// Several creates of a model, from `create!([..])` or a relation's `create_many`, which run in
+/// one transaction (a savepoint, inside another) and return the models in order. An error rolls
+/// back every one.
+///
+/// ```rust,ignore
+/// let posts = create!([
+///     user.posts() { title: "One" },
+///     user.posts() { title: "Two" },
+/// ])
+/// .await?;
+/// ```
+#[must_use = "a create does nothing until awaited"]
+pub struct CreateMany<M: Model> {
+    creates: Vec<CreateBuilder<M>>,
+    quiet: bool,
+}
+
+impl<M: Model> CreateMany<M> {
+    /// The creates of `creates`.
+    pub fn new(creates: impl IntoIterator<Item = CreateBuilder<M>>) -> Self {
+        Self {
+            creates: creates.into_iter().collect(),
+            quiet: false,
+        }
+    }
+
+    /// Reports no `Created` events, as [`CreateBuilder::quietly`] does.
+    pub fn quietly(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
+
+    async fn run(self) -> Result<Vec<M>>
+    where
+        M: Hooks,
+    {
+        let Self { creates, quiet } = self;
+        if creates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let connection = connection_of::<M>()?;
+        let created = connection.transaction(async |_| {
+            let mut created = Vec::with_capacity(creates.len());
+            // Each create is boxed, as when awaited alone, to keep this future small.
+            for create in creates {
+                created.push(create.await?);
+            }
+            Ok(created)
+        });
+        if quiet {
+            events::without_events(created).await
+        } else {
+            created.await
+        }
+    }
+}
+
+impl<M: Model + Hooks> IntoFuture for CreateMany<M> {
+    type Output = Result<Vec<M>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Result<Vec<M>>>>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(self.run())
+    }
+}
+
+impl<M: Model> fmt::Debug for CreateMany<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateMany")
+            .field("creates", &self.creates)
+            .field("quiet", &self.quiet)
+            .finish()
     }
 }
 

@@ -124,8 +124,8 @@ pub fn migrations(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn create(input: TokenStream) -> TokenStream {
     let (krate, input) = split_crate(input);
-    let input = parse_macro_input!(input as writes::Create);
-    writes::create(input, &krate).into()
+    let input = parse_macro_input!(input as writes::Creates);
+    writes::creates(input, &krate).into()
 }
 
 /// The expansion of `samavaya::model::update!`, which documents it. It takes samavaya's path

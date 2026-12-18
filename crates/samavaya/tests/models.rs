@@ -16,7 +16,7 @@ use samavaya::db::{self, col};
 use samavaya::driver::any::{AnyKind, AnyPool};
 use samavaya::driver::types::Uuid;
 use samavaya::driver::types::jiff::Timestamp;
-use samavaya::model::{Changes, Draft, Fill, Hooks, Keys, create, model, update};
+use samavaya::model::{Changes, CreateMany, Draft, Fill, Hooks, Keys, create, model, update};
 use samavaya::{Error, Result};
 
 #[model]
@@ -158,7 +158,8 @@ fn models_read_and_write() {
                 deletes().await?;
                 hooks().await?;
                 helpers().await?;
-                replicas().await
+                replicas().await?;
+                lists().await
             })
             .await;
             let _ =
@@ -466,6 +467,66 @@ async fn replicas() -> Result<()> {
         ("Kept", Some("Body"), 0)
     );
     Ok(())
+}
+
+async fn lists() -> Result<()> {
+    // `create!([..])` creates in one transaction and returns the models in order.
+    let posts = create!([Post { title: "L1" }, Post { title: "L2", views: 3 }]).await?;
+    assert_eq!(
+        posts.iter().map(|p| (p.title.as_str(), p.views)).collect::<Vec<_>>(),
+        [("L1", 0), ("L2", 3)]
+    );
+    assert!(posts[0].id < posts[1].id);
+
+    // A failure writes none of them; inside a transaction, it undoes only its own.
+    let failed = create!([
+        Post { title: "L3" },
+        Post {
+            id: posts[0].id,
+            title: "Taken"
+        }
+    ])
+    .await;
+    assert!(failed.is_err());
+    assert!(Post::first_where(Post::title.eq("L3")).await?.is_none());
+    db::transaction(async |_| {
+        let failed = create!([
+            Post { title: "L3" },
+            Post {
+                id: posts[0].id,
+                title: "Taken"
+            }
+        ])
+        .await;
+        assert!(failed.is_err());
+        create!(Post { title: "L4" }).await?;
+        Ok(())
+    })
+    .await?;
+    assert!(Post::first_where(Post::title.eq("L3")).await?.is_none());
+    assert!(Post::first_where(Post::title.eq("L4")).await?.is_some());
+
+    // Items may be builders' expansions of any form.
+    let input = NewPost {
+        title: "L5".into(),
+        text: None,
+        tags: Vec::new(),
+    };
+    let mixed = create!([
+        Post { ..&input },
+        Post {
+            title: "L6",
+            ..original_of(&posts[1])
+        }
+    ])
+    .await?;
+    assert_eq!((mixed[0].title.as_str(), mixed[1].views), ("L5", 3));
+    assert!(CreateMany::<Post>::new([]).await?.is_empty());
+    Ok(())
+}
+
+fn original_of(post: &Post) -> samavaya::model::Replica<'_, Post> {
+    post.replicate()
 }
 
 #[test]

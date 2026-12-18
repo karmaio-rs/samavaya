@@ -112,6 +112,56 @@ impl Parse for Create {
     }
 }
 
+/// `create!(..)`: one create, or `[..]`, a list of them that runs in one transaction.
+pub(crate) enum Creates {
+    One(Create),
+    Many(Vec<Create>),
+}
+
+impl Parse for Creates {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        if !input.peek(syn::token::Bracket) {
+            return input.parse().map(Self::One);
+        }
+        let content;
+        let brackets = syn::bracketed!(content in input);
+        if !input.is_empty() {
+            return Err(input.error("unexpected tokens after the list"));
+        }
+        // Each item runs to the next comma outside its own groups.
+        let mut items = Vec::new();
+        let mut item = TokenStream::new();
+        while !content.is_empty() {
+            if content.peek(Token![,]) {
+                content.parse::<Token![,]>()?;
+                items.push(syn::parse2(std::mem::take(&mut item))?);
+            } else {
+                item.extend([content.parse::<TokenTree>()?]);
+            }
+        }
+        if !item.is_empty() {
+            items.push(syn::parse2(item)?);
+        }
+        if items.is_empty() {
+            return Err(syn::Error::new(
+                brackets.span.join(),
+                "`create!([..])` needs at least one create, such as `create!([Post { title }])`",
+            ));
+        }
+        Ok(Self::Many(items))
+    }
+}
+
+pub(crate) fn creates(input: Creates, krate: &TokenStream) -> TokenStream {
+    match input {
+        Creates::One(create) => self::create(create, krate),
+        Creates::Many(creates) => {
+            let creates = creates.into_iter().map(|create| self::create(create, krate));
+            quote!(#krate::model::CreateMany::new([#(#creates),*]))
+        }
+    }
+}
+
 pub(crate) fn create(input: Create, krate: &TokenStream) -> TokenStream {
     let model = match &input.target {
         Target::Model(model) => model,

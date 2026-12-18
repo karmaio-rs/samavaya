@@ -9,8 +9,8 @@ use samavaya_db::{Decode, Type};
 use samavaya_db::any::Any;
 
 use super::relation::{AnyRelation, Joined, MorphCondition, RelationQuery, Stamps};
-use super::write::{CreateBuilder, FieldValue};
-use super::{Hooks, Model, connection_of, models, target};
+use super::write::{CreateBuilder, CreateMany, FieldValue};
+use super::{Model, connection_of, models, target};
 use crate::backend::Backend;
 use crate::backend::sealed::Sealed;
 use crate::db::{Builder, Column, Table as TableRow, Values};
@@ -574,9 +574,20 @@ impl<P: Model, N: Model, J> ManyToMany<P, N, J> {
     /// Starts an insert of a related model, which `create!(post.tags() { .. })` also does: the
     /// model and its join row are written in one transaction.
     pub fn create(&self) -> CreateBuilder<N> {
+        self.link(CreateBuilder::new())
+    }
+
+    /// Creates each of `creates` and links it, as [`create`](Self::create) does, in one
+    /// transaction; an error writes nothing. `create!([post.tags() { .. }, ..])` is shorter.
+    pub fn create_many(&self, creates: impl IntoIterator<Item = CreateBuilder<N>>) -> CreateMany<N> {
+        CreateMany::new(creates.into_iter().map(|create| self.link(create)))
+    }
+
+    /// `create`, linking the model once inserted.
+    fn link(&self, create: CreateBuilder<N>) -> CreateBuilder<N> {
         let relation = self.relation;
         let parent = self.parent.clone();
-        CreateBuilder::new().after(Box::new(move |model: N| {
+        create.after(Box::new(move |model: N| {
             Box::pin(async move {
                 let rows = JoinRows::of(relation, parent.as_ref())?;
                 rows.insert(vec![(model.key(), Values::new())]).await?;
@@ -772,28 +783,6 @@ impl<P: Model, N: Model, J> ManyToMany<P, N, J> {
     ) -> Result<u64> {
         let (key, _) = item.__item();
         self.rows()?.update(key, values.__values()).await
-    }
-}
-
-impl<P: Model, N: Model + Hooks, J> ManyToMany<P, N, J> {
-    /// Inserts several related models and their join rows, in one transaction.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if an insert or hook fails; nothing is written then.
-    pub async fn create_many(&self, creates: impl IntoIterator<Item = CreateBuilder<N>>) -> Result<Vec<N>> {
-        let creates: Vec<CreateBuilder<N>> = creates.into_iter().collect();
-        connection_of::<N>()?
-            .transaction(async |_| {
-                let mut created = Vec::with_capacity(creates.len());
-                for create in creates {
-                    let model = create.await?;
-                    self.rows()?.insert(vec![(model.key(), Values::new())]).await?;
-                    created.push(model);
-                }
-                Ok(created)
-            })
-            .await
     }
 }
 
