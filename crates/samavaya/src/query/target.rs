@@ -1,5 +1,6 @@
 //! Where a query runs: the default connection, a named one, a transaction, or a pool.
 
+use std::cell::Cell;
 use std::fmt;
 use std::pin::pin;
 use std::rc::Rc;
@@ -216,9 +217,18 @@ impl<DB: Backend> On<DB> {
         self.run_in(async |conn, _| f(conn).await).await
     }
 
-    /// Runs `f`, a read, on a connection of the target: a read replica's, if it has them.
+    /// Runs `f`, a read, on a connection of the target: a read replica's, if it has them. If the
+    /// connection is lost outside a transaction, `f` runs once more on another connection.
     pub(crate) async fn read<R>(&self, f: impl AsyncFn(&mut DB::Connection) -> Result<R>) -> Result<R> {
-        self.run_on(true, async |conn, _| f(conn).await).await
+        let in_transaction = Cell::new(false);
+        let attempt = async |conn: &mut DB::Connection, shared: bool| {
+            in_transaction.set(shared);
+            f(conn).await
+        };
+        match self.run_on(true, &attempt).await {
+            Err(error) if !in_transaction.get() && error.is_lost_connection() => self.run_on(true, &attempt).await,
+            result => result,
+        }
     }
 
     /// Runs `f`, a write, on a connection of the target, telling it whether a transaction is
@@ -238,9 +248,18 @@ impl<DB: Backend> On<DB> {
                 listener::on_connection(Some(shared.shared_name()), pin!(f(conn, true))).await
             }
             Resolved::Pool(pool, name) => {
-                let mut conn = DB::acquire(&pool).await?;
+                let mut conn = acquire::<DB>(&pool).await?;
                 listener::on_connection(name, pin!(f(&mut conn, false))).await
             }
         }
+    }
+}
+
+/// Acquires a connection from `pool`, trying once more if the connection is lost on the way: no
+/// statement has been sent yet, so this is safe for writes too.
+pub(crate) async fn acquire<DB: Backend>(pool: &DB::Pool) -> Result<DB::PoolConnection, samavaya_db::Error> {
+    match DB::acquire(pool).await {
+        Err(error) if crate::error::is_lost(&error) => DB::acquire(pool).await,
+        result => result,
     }
 }

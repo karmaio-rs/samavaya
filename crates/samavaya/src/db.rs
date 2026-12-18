@@ -42,6 +42,17 @@
 //! writer and see the write; [`db::read_from_writer`](read_from_writer) sends every read in a
 //! scope to the writer, and [`Builder::use_write_connection`] one query.
 //!
+//! # Lost connections
+//!
+//! When the server closes a connection or fails over ([`Error::is_lost_connection`]), a read
+//! outside a transaction runs once more on another connection. A write doesn't, since it may
+//! have run before the connection broke; neither does a stream, nor a query inside a
+//! transaction, whose transaction is gone with the connection. Acquiring a connection, and
+//! beginning a transaction, are tried once more too, as nothing has run yet. Make a write that
+//! must not apply twice safe to retry yourself, for example with a unique key.
+//!
+//! [`Error::is_lost_connection`]: crate::Error::is_lost_connection
+//!
 //! # Scopes and tasks
 //!
 //! A transaction's closure (or [`Transaction::scope`]) and [`using_connection`] set a scope for

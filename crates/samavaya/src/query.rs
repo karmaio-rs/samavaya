@@ -33,6 +33,7 @@ pub use newtype::Newtype;
 pub use raw::{RawBuilder, RawQuery};
 pub use search::{MySqlSearch, PostgresSearch, Search, search};
 pub(crate) use target::On;
+pub(crate) use target::acquire;
 pub use target::{Target, TargetRef};
 pub(crate) use typed::Boxed;
 pub use typed::{

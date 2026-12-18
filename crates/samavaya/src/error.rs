@@ -203,4 +203,76 @@ impl Error {
         let _ = error;
         false
     }
+
+    /// Whether the connection broke, or reached a server that can't serve it: the server closed
+    /// the connection or reset it, is shutting down or restarting (Postgres `57P01`–`57P03`,
+    /// SQLSTATE class `08`, MySQL 4031), or is a primary that failed over and became read-only
+    /// (Postgres `25006`, MySQL 1836, or MySQL's `read_only` refusal). Reads outside a transaction are tried once more
+    /// on another connection after one; see [`db`](crate::db).
+    pub fn is_lost_connection(&self) -> bool {
+        match self {
+            Self::Database(error) => is_lost(error),
+            _ => false,
+        }
+    }
+}
+
+/// Server messages that mean the connection should be replaced: a
+/// failed-over primary answers as a read-only replica, and some proxies report a backend they
+/// can't reach as an ordinary error with only its message to go on.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+const LOST_CONNECTION_MESSAGES: [&str; 14] = [
+    "read-only option so it cannot execute this statement",
+    "server is shutting down",
+    "vtgate connection error: no healthy endpoints",
+    "primary is not serving, there may be a reparent operation in progress",
+    "current keyspace is being resharded",
+    "no healthy tablet available",
+    "transaction pool connection limit exceeded",
+    "no primary available for branch",
+    "no replica available for branch",
+    "no running members available for branch",
+    "failed to connect to upstream",
+    "failed to send startup message",
+    "failed to read startup message",
+    "canceling statement due to conflict with recovery",
+];
+
+/// Whether a driver error means the connection is lost: see [`Error::is_lost_connection`].
+pub(crate) fn is_lost(error: &samavaya_db::Error) -> bool {
+    use std::io::ErrorKind;
+
+    match error {
+        samavaya_db::Error::Io(error) => matches!(
+            error.kind(),
+            ErrorKind::UnexpectedEof
+                | ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+                | ErrorKind::NotConnected
+        ),
+        samavaya_db::Error::Database(error) => {
+            #[cfg(feature = "postgres")]
+            if let Some(error) = error.try_downcast_ref::<samavaya_db::postgres::PgDatabaseError>() {
+                let code = error.code();
+                return matches!(code, "25006" | "57P01" | "57P02" | "57P03")
+                    || code.starts_with("08")
+                    || lost_message(error.message());
+            }
+            #[cfg(feature = "mysql")]
+            if let Some(error) = error.try_downcast_ref::<samavaya_db::mysql::MySqlDatabaseError>() {
+                return matches!(error.number(), 1836 | 4031)
+                    || error.code().is_some_and(|state| state.starts_with("08"))
+                    || lost_message(error.message());
+            }
+            let _ = error;
+            false
+        }
+        _ => false,
+    }
+}
+
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+fn lost_message(message: &str) -> bool {
+    LOST_CONNECTION_MESSAGES.iter().any(|needle| message.contains(needle))
 }

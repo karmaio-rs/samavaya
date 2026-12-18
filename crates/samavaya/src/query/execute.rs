@@ -861,7 +861,7 @@ where
                 listener::on_connection(name, pin!(stream_rows::<DB, T>(conn, &statement, &yielder))).await
             }
             Resolved::Pool(pool, name) => {
-                let mut conn = DB::acquire(&pool).await?;
+                let mut conn = super::target::acquire::<DB>(&pool).await?;
                 listener::on_connection(name, pin!(stream_rows::<DB, T>(&mut conn, &statement, &yielder))).await
             }
         }

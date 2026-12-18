@@ -852,3 +852,77 @@ async fn query_as_writer() -> Result<Vec<(String,)>> {
         .get()
         .await
 }
+
+/// A read whose connection the server closes is tried once more on a new connection; a write
+/// isn't, nor a read inside a transaction, and their errors report the lost connection.
+#[test]
+fn reads_survive_a_lost_connection() {
+    for (kind, url) in targets("lost") {
+        if kind == "sqlite" {
+            continue;
+        }
+        run(async {
+            // One connection, so each query reuses it; it's pinged only after a second idle.
+            let pool = samavaya::driver::any::AnyPoolOptions::new()
+                .max_connections(1)
+                .connect(&url)
+                .await
+                .unwrap();
+            let killer = AnyPool::connect(&url).await.unwrap();
+            let name = format!("lost-{kind}");
+            db::register(&name, pool);
+
+            let result = db::using_connection(&name, async {
+                let id = async || -> Result<i64> {
+                    let rows: Vec<(i64,)> = if kind == "postgres" {
+                        db::query!("SELECT CAST(pg_backend_pid() AS BIGINT)").get().await?
+                    } else {
+                        db::query!("SELECT CAST(CONNECTION_ID() AS SIGNED)").get().await?
+                    };
+                    Ok(rows[0].0)
+                };
+                let kill = async |id: i64| {
+                    let sql = if kind == "postgres" {
+                        format!("SELECT pg_terminate_backend({id})")
+                    } else {
+                        format!("KILL {id}")
+                    };
+                    raw_sql(AssertSqlSafe(sql)).execute(&killer).await.unwrap();
+                    // Let the server close it.
+                    karmaio::time::sleep(Duration::from_millis(100)).await;
+                };
+
+                let first = id().await?;
+                kill(first).await;
+                let second = id().await?;
+                assert_ne!(first, second, "the read ran on a new connection");
+
+                kill(second).await;
+                // A statement that isn't a read, which may have run before the connection broke.
+                let write = if kind == "postgres" {
+                    db::query!("SET application_name = 'samavaya'")
+                } else {
+                    db::query!("SET @samavaya = 1")
+                };
+                let error = write.execute().await.unwrap_err();
+                assert!(error.is_lost_connection(), "{error}");
+                let third = id().await?;
+
+                let error = db::transaction(async |_| {
+                    kill(third).await;
+                    id().await
+                })
+                .await
+                .unwrap_err();
+                assert!(error.is_lost_connection(), "{error}");
+                Ok::<_, Error>(())
+            })
+            .await;
+            db::unregister(&name).unwrap().close();
+            killer.close();
+            if let Err(error) = result {
+                panic!("{kind}: {error}");
+            }
+        });
+    }
+}

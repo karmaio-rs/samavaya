@@ -403,11 +403,19 @@ pub struct Transaction<'a> {
 }
 
 impl Transaction<'_> {
-    /// Begins a transaction on a connection from `entry`'s pool.
+    /// Begins a transaction on a connection from `entry`'s writer, trying once more on another
+    /// connection if the connection is lost before the transaction has begun.
     pub(crate) async fn begin_root(entry: &Entry) -> Result<Transaction<'static>> {
+        match Self::begin_on(entry).await {
+            Err(error) if error.is_lost_connection() => Self::begin_on(entry).await,
+            result => result,
+        }
+    }
+
+    async fn begin_on(entry: &Entry) -> Result<Transaction<'static>> {
         let shared = Rc::new(Shared {
             name: entry.name.clone(),
-            conn: Mutex::new(entry.writer().acquire().await?),
+            conn: Mutex::new(crate::query::acquire::<Any>(entry.writer()).await?),
             state: RefCell::default(),
         });
 
