@@ -2029,6 +2029,15 @@ impl<M: Model, N: Model> Eager<M, N> {
     }
 }
 
+impl<M: Model, N: Model> Clone for Eager<M, N> {
+    fn clone(&self) -> Self {
+        Self {
+            relation: self.relation,
+            query: self.query.clone(),
+        }
+    }
+}
+
 impl<M: Model, N: Model> fmt::Debug for Eager<M, N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Eager")
@@ -2803,6 +2812,34 @@ impl<M: Model> Builder<M, M::Db> {
     #[track_caller]
     pub fn has_where<R: IntoExists<M>>(self, relation: R, condition: impl IntoCondition<M::Db>) -> Self {
         self.filter(relation.__exists(Some(condition.into_condition()), false))
+    }
+
+    /// Keeps the models that have a related row, and eager-loads the relation:
+    /// `User::query().with_required(User::published_posts)`. A relation's `filter`, and the
+    /// clauses of a constrained relation (`User::posts.query(..)`), apply to both.
+    #[track_caller]
+    pub fn with_required<R: IntoRelation<M>>(self, relation: R) -> Self
+    where
+        R::Related: Model<Db = M::Db>,
+    {
+        let (relation, query) = relation.__into_relation();
+        let eager = Eager { relation, query };
+        self.has(eager.clone()).with(eager)
+    }
+
+    /// Keeps the models that have a related row matching `condition`, and eager-loads only the
+    /// related rows that match it.
+    #[track_caller]
+    pub fn with_required_where<R: IntoRelation<M>>(self, relation: R, condition: impl IntoCondition<M::Db>) -> Self
+    where
+        R::Related: Model<Db = M::Db>,
+    {
+        let (relation, query) = relation.__into_relation();
+        let eager = Eager {
+            relation,
+            query: query.filter(condition),
+        };
+        self.has(eager.clone()).with(eager)
     }
 
     /// Keeps the models that have no related row.

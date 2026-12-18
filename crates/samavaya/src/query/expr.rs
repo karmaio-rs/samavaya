@@ -1,5 +1,6 @@
 //! Untyped expressions and conditions: `col("votes").gt(100) & col("name").starts_with("T")`.
 
+use std::borrow::Borrow;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ops::{Add, BitAnd, BitOr, Div, Mul, Not, Rem, Sub};
@@ -781,6 +782,18 @@ impl<DB: Backend> Expr<DB> {
         self.like_with(text, LikeKind::Contains, false, false)
     }
 
+    /// `self = value` when `value` is `Some`; `None` is no condition, so `filter` adds nothing:
+    /// `filter(col("status").eq_if_some(status))`.
+    pub fn eq_if_some(self, value: Option<impl IntoExpr<DB>>) -> Option<Condition<DB>> {
+        value.map(|value| self.eq(value))
+    }
+
+    /// [`contains`](Self::contains) when `text` is `Some`; `None` is no condition:
+    /// `filter(col("title").contains_if_some(&search))`.
+    pub fn contains_if_some<S: AsRef<str>>(self, text: impl Borrow<Option<S>>) -> Option<Condition<DB>> {
+        text.borrow().as_ref().map(|text| self.contains(text.as_ref()))
+    }
+
     /// `self IS DISTINCT FROM other`: unequal, treating two `NULL`s as equal.
     pub fn is_distinct_from(self, other: impl IntoExpr<DB>) -> Condition<DB> {
         Condition(ast::Condition::DistinctFrom {
@@ -866,6 +879,53 @@ impl<DB: Backend> Expr<DB> {
     /// The time part of the timestamp `self`.
     pub fn time(self) -> Self {
         self.function(Function::Time)
+    }
+
+    /// Earlier than now, by the application's clock, bound as a `Timestamp`. A `NULL` matches
+    /// neither this nor its negation (`!`). Typed columns compare a `civil::DateTime` column with
+    /// the current time in UTC instead: [`Column::is_past`](super::Column::is_past).
+    #[cfg(feature = "jiff")]
+    pub fn is_past(self) -> Condition<DB>
+    where
+        samavaya_db::types::jiff::Timestamp: IntoExpr<DB>,
+    {
+        self.lt(samavaya_db::types::jiff::Timestamp::now())
+    }
+
+    /// Later than now, by the application's clock.
+    #[cfg(feature = "jiff")]
+    pub fn is_future(self) -> Condition<DB>
+    where
+        samavaya_db::types::jiff::Timestamp: IntoExpr<DB>,
+    {
+        self.gt(samavaya_db::types::jiff::Timestamp::now())
+    }
+
+    /// On today's date in UTC, by the application's clock.
+    #[cfg(feature = "jiff")]
+    pub fn is_today(self) -> Condition<DB>
+    where
+        samavaya_db::types::jiff::civil::Date: IntoExpr<DB>,
+    {
+        self.date().eq(super::computed::today())
+    }
+
+    /// On a date before today in UTC.
+    #[cfg(feature = "jiff")]
+    pub fn is_before_today(self) -> Condition<DB>
+    where
+        samavaya_db::types::jiff::civil::Date: IntoExpr<DB>,
+    {
+        self.date().lt(super::computed::today())
+    }
+
+    /// On a date after today in UTC.
+    #[cfg(feature = "jiff")]
+    pub fn is_after_today(self) -> Condition<DB>
+    where
+        samavaya_db::types::jiff::civil::Date: IntoExpr<DB>,
+    {
+        self.date().gt(super::computed::today())
     }
 
     /// The year of the date or timestamp `self`, as an integer.
@@ -965,8 +1025,10 @@ arithmetic!(Add add Add, Sub sub Subtract, Mul mul Multiply, Div div Divide, Rem
 
 // Conditions.
 
-/// A condition: a [`Condition`], or an [`Expr`] such as [`raw!`](crate::db::raw!) that
-/// evaluates to a boolean.
+/// A condition: a [`Condition`], an [`Expr`] such as [`raw!`](crate::db::raw!) that
+/// evaluates to a boolean, or an `Option<Condition>`, from [`eq_if_some`](Expr::eq_if_some) and
+/// the like, where `None` is no condition: `filter` and `having` add nothing for it, and
+/// elsewhere it is always true.
 pub trait IntoCondition<DB: Backend> {
     /// Converts `self` into a condition.
     fn into_condition(self) -> Condition<DB>;
@@ -981,6 +1043,12 @@ impl<DB: Backend> IntoCondition<DB> for Condition<DB> {
 impl<DB: Backend> IntoCondition<DB> for Expr<DB> {
     fn into_condition(self) -> Condition<DB> {
         Condition(ast::Condition::Expr(self.0))
+    }
+}
+
+impl<DB: Backend> IntoCondition<DB> for Option<Condition<DB>> {
+    fn into_condition(self) -> Condition<DB> {
+        self.unwrap_or_else(|| Condition(ast::Condition::All(Vec::new())))
     }
 }
 

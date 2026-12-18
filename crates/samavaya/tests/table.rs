@@ -434,6 +434,110 @@ fn streams_and_chunks() {
         }
         assert_eq!(seen, [1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(t.users().count().await?, 0);
+
+        let rows: Vec<_> = (1..=5)
+            .map(|n| values! { name: format!("again {n}"), email: format!("again{n}@example.com"), votes: n })
+            .collect();
+        t.users().insert(rows).await?;
+        let votes = || t.users().select(["id", "votes"]);
+
+        let pages: Vec<Vec<(i64, i64)>> = votes().chunk_by_id_desc(2, "id").try_collect().await?;
+        assert_eq!(
+            pages
+                .iter()
+                .map(|p| p.iter().map(|r| r.1).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            [vec![5, 4], vec![3, 2], vec![1]]
+        );
+
+        // One row at a time, a page per query; deleting the row just read skips none.
+        let mut seen = Vec::new();
+        let mut rows = votes().lazy_by_id::<(i64, i64)>(2, "id");
+        while let Some((id, votes)) = rows.next().await.transpose()? {
+            seen.push(votes);
+            t.users().filter(col("id").eq(id)).delete().await?;
+        }
+        assert_eq!(seen, [1, 2, 3, 4, 5]);
+
+        t.users()
+            .insert([
+                values! { name: "a", email: "a@example.com", votes: 1 },
+                values! { name: "b", email: "b@example.com", votes: 2 },
+            ])
+            .await?;
+        let down: Vec<(i64, i64)> = votes().lazy_by_id_desc::<(i64, i64)>(1, "id").try_collect().await?;
+        assert_eq!(down.iter().map(|r| r.1).collect::<Vec<_>>(), [2, 1]);
+        assert!(matches!(
+            votes().lazy_by_id::<(i64, i64)>(0, "id").try_collect::<Vec<_>>().await,
+            Err(Error::InvalidQuery(_))
+        ));
+        Ok(())
+    });
+}
+
+#[test]
+fn optional_filters_custom_orders_and_inserts_from_queries() {
+    each_target("conveniences", async |t| {
+        t.seed().await?;
+        let names = |q: db::Builder| async move { q.pluck::<String>("name").await };
+
+        // A `None` filter adds nothing; a `Some` one filters.
+        let (none, some): (Option<i64>, Option<i64>) = (None, Some(7));
+        assert_eq!(t.users().filter(col("votes").eq_if_some(none)).count().await?, 3);
+        assert_eq!(names(t.users().filter(col("votes").eq_if_some(some))).await?, ["James"]);
+        let search: Option<String> = Some("AYL".into());
+        assert_eq!(
+            names(t.users().filter(col("name").contains_if_some(&search))).await?,
+            ["Taylor"]
+        );
+        assert_eq!(
+            t.users()
+                .filter(col("name").contains_if_some(None::<&str>))
+                .to_sql(samavaya::Dialect::Postgres)?,
+            format!(r#"SELECT * FROM "{}""#, t.users)
+        );
+
+        // Listed values first, in the list's order, then the rest.
+        assert_eq!(
+            names(t.users().in_order_of("name", ["James", "Taylor"])).await?,
+            ["James", "Taylor", "Abigail"]
+        );
+        assert_eq!(
+            names(t.users().in_order_of("votes", [3_i64, 10, 7])).await?,
+            ["Abigail", "Taylor", "James"]
+        );
+        assert_eq!(
+            names(t.users().in_order_of("name", Vec::<&str>::new()).order_by("name")).await?,
+            ["Abigail", "James", "Taylor"]
+        );
+        // `NULL` takes the place of `None`.
+        assert_eq!(
+            names(t.users().in_order_of("score", [None, Some(2.5)])).await?[..2],
+            ["James", "Abigail"]
+        );
+
+        // Insert the rows of a query.
+        let inserted = t
+            .posts()
+            .insert_using(
+                ["user_id", "title"],
+                t.users().select(["id", "name"]).filter(col("votes").gt(5)),
+            )
+            .await?;
+        assert_eq!(inserted, 2);
+        let copied: Vec<String> = t
+            .posts()
+            .filter(col("title").is_in(["James", "Taylor"]))
+            .order_by("title")
+            .pluck("title")
+            .await?;
+        assert_eq!(copied, ["James", "Taylor"]);
+        assert!(matches!(
+            t.posts()
+                .insert_using([col("title").lower()], t.users().select(["name"]))
+                .await,
+            Err(Error::InvalidQuery(_))
+        ));
         Ok(())
     });
 }

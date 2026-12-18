@@ -393,14 +393,15 @@ impl<M, DB: Backend> Builder<M, DB> {
     }
 
     /// Streams the rows in pages of `size`, ordered by the integer column `key` and read after
-    /// the last key of the previous page, so rows can be updated or deleted while reading them.
-    /// The selection must include `key`.
+    /// the last key of the previous page, so rows can be updated or deleted while reading them;
+    /// from the highest key down if `descending`. The selection must include `key`.
     ///
     /// The stream's first item is an error if `size` is 0.
     pub(crate) fn chunk_by_id_as<T>(
         &self,
         size: u64,
         key: &str,
+        descending: bool,
         loader: Option<(Reader<T, DB>, Rc<dyn AnyType>)>,
     ) -> TryAsyncStream<'static, Vec<T>, Error>
     where
@@ -424,9 +425,15 @@ impl<M, DB: Backend> Builder<M, DB> {
                     return Ok(());
                 }
 
-                let mut page = query.clone().reorder().order_by(key.as_str()).limit(take);
+                let order = if descending { col(&key).desc() } else { col(&key).asc() };
+                let mut page = query.clone().reorder().order_by(order).limit(take);
                 if let Some(after) = after {
-                    page = page.filter(col(&key).gt(super::Expr(ast::Expr::Value(DB::int(after)))));
+                    let after = super::Expr(ast::Expr::Value(DB::int(after)));
+                    page = page.filter(if descending {
+                        col(&key).lt(after)
+                    } else {
+                        col(&key).gt(after)
+                    });
                 }
                 let rows = page.fetch_all(page.select.clone()).await?;
                 let count = rows.len() as u64;
@@ -444,6 +451,30 @@ impl<M, DB: Backend> Builder<M, DB> {
                     return Ok(());
                 }
             }
+        })
+    }
+
+    /// Streams the rows one by one, reading them in pages as
+    /// [`chunk_by_id_as`](Self::chunk_by_id_as) does.
+    pub(crate) fn lazy_by_id_as<T>(
+        &self,
+        size: u64,
+        key: &str,
+        descending: bool,
+        loader: Option<(Reader<T, DB>, Rc<dyn AnyType>)>,
+    ) -> TryAsyncStream<'static, T, Error>
+    where
+        T: for<'r> FromRow<'r, DB::Row> + 'static,
+    {
+        let mut pages = self.chunk_by_id_as(size, key, descending, loader);
+
+        TryAsyncStream::new(move |yielder: Yielder<T>| async move {
+            while let Some(page) = pages.next().await.transpose()? {
+                for row in page {
+                    yielder.r#yield(row).await;
+                }
+            }
+            Ok(())
         })
     }
 
@@ -535,6 +566,47 @@ impl<M, DB: Backend> Builder<M, DB> {
         };
         self.execute(Statement::Insert(self.insert_statement(rows, Some(conflict))?))
             .await
+    }
+
+    /// Inserts the rows `query` returns, its columns in the order of `columns`, and returns how
+    /// many were inserted: `INSERT INTO .. (columns) SELECT ..`.
+    ///
+    /// ```
+    /// # use samavaya::db::{self, col};
+    /// # async fn example() -> samavaya::Result<()> {
+    /// let archived = db::table("archived_posts")
+    ///     .insert_using(
+    ///         ["id", "title"],
+    ///         db::table("posts").select(["id", "title"]).filter(col("published").eq(false)),
+    ///     )
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a column isn't a plain column name, or the insert fails.
+    pub async fn insert_using<C: IntoColumn<DB>, N>(
+        &self,
+        columns: impl IntoIterator<Item = C>,
+        query: Builder<N, DB>,
+    ) -> Result<u64> {
+        let table = self.write_table("an insert needs a query on one table")?;
+        let columns = columns
+            .into_iter()
+            .map(|column| match column.into_column().0 {
+                ast::Expr::Column(column) => Ok(column.name),
+                _ => Err(Error::InvalidQuery("`insert_using` inserts into plain columns")),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.execute(Statement::Insert(Insert {
+            table,
+            columns,
+            source: InsertSource::Query(Box::new(ast::Query::Select(Box::new(query.select)))),
+            conflict: None,
+            returning: Vec::new(),
+        }))
+        .await
     }
 
     /// Inserts a row and returns the value of its auto-incrementing `key` column.

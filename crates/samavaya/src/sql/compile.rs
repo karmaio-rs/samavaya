@@ -1026,6 +1026,10 @@ impl<DB: Sealed> Compiler<'_, DB> {
                     " DEFAULT VALUES"
                 });
             }
+            InsertSource::Query(query) => {
+                self.sql.push(' ');
+                self.query(query)?;
+            }
         }
         if let Some(conflict) = &insert.conflict {
             let target = |c: &mut Self| -> Result {

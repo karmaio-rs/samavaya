@@ -20,7 +20,7 @@ mod values;
 mod tests;
 
 pub use builder::{Builder, union, union_all};
-pub use computed::{DateLike, Numeric, TimeLike, Typed};
+pub use computed::{DateLike, DateTimeLike, Numeric, TimeLike, Typed};
 pub(crate) use computed::{Nullable, sum_cast};
 pub(crate) use execute::{compile_for, execute};
 #[cfg(feature = "schema")]
@@ -36,8 +36,8 @@ pub(crate) use target::On;
 pub use target::{Target, TargetRef};
 pub(crate) use typed::Boxed;
 pub use typed::{
-    Column, ColumnOf, Embed, JoinStamps, JoinWrite, JsonColumn, Operand, OperandList, Prefixed, Reader, Record, SumOf,
-    Table, TextColumn,
+    Column, ColumnOf, Embed, InOrderOfColumn, JoinStamps, JoinWrite, JsonColumn, Operand, OperandList, Prefixed,
+    Reader, Record, SumOf, Table, TextColumn,
 };
 pub use values::{IntoRows, Values};
 

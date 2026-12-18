@@ -689,6 +689,42 @@ impl<P: Model, N: Model, J> ManyToMany<P, N, J> {
             .await
     }
 
+    /// Links the `items` that aren't related, and updates the join rows of those that are with
+    /// the values given for them; unlinks nothing. One transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a query fails; nothing changes then.
+    pub async fn attach_missing(&self, items: impl AttachItems<N, J>) -> Result<SyncChanges<N::Key>>
+    where
+        N::Key: for<'r> Decode<'r, N::Db> + Type<N::Db>,
+    {
+        let items = distinct(items.__items());
+        let rows = self.rows()?;
+        connection_of::<N>()?
+            .transaction(async |_| {
+                let current: HashSet<N::Key> = self.current().await?.into_iter().collect();
+                let mut changes = SyncChanges::default();
+                let mut inserts = Vec::new();
+                for (key, values) in items {
+                    if current.contains(&key) {
+                        if !values.is_empty() {
+                            rows.update(key.clone(), values).await?;
+                            changes.updated.push(key);
+                        }
+                    } else {
+                        changes.attached.push(key.clone());
+                        inserts.push((key, values));
+                    }
+                }
+                if !inserts.is_empty() {
+                    rows.insert(inserts).await?;
+                }
+                Ok(changes)
+            })
+            .await
+    }
+
     /// Links the `items` that aren't related and unlinks those that are. One transaction.
     ///
     /// # Errors

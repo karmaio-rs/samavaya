@@ -57,6 +57,19 @@ fn typed_conditions_compile_to_qualified_columns() {
 }
 
 #[test]
+fn custom_orders_compile_to_case_expressions() {
+    let query = RoleUser::query().in_order_of(RoleUser::note, [Some("b".to_owned()), None]);
+    assert_eq!(
+        sql(&query),
+        r#"SELECT "role_user".* FROM "role_user" ORDER BY CASE WHEN "role_user"."note" IS NOT DISTINCT FROM $1 THEN $2 WHEN "role_user"."note" IS NOT DISTINCT FROM NULL THEN $3 ELSE $4 END"#
+    );
+    assert_eq!(
+        sql(&RoleUser::query().in_order_of(RoleUser::user_id, Vec::<i64>::new())),
+        r#"SELECT "role_user".* FROM "role_user""#
+    );
+}
+
+#[test]
 fn typed_projections_and_subqueries() {
     let admins = Role::query().filter(Role::level.ge(5)).select(Role::id);
     let query = RoleUser::query()
@@ -233,6 +246,24 @@ async fn scenario() -> Result<()> {
         .try_collect()
         .await?;
     assert_eq!(by_role.iter().map(|p| p[0].id).collect::<Vec<_>>(), [10, 20]);
+    let down: Vec<Vec<Role>> = Role::query()
+        .filter(Role::level.lt(100))
+        .chunk_by_id_desc(1, Role::id)
+        .try_collect()
+        .await?;
+    assert_eq!(down.iter().map(|p| p[0].id).collect::<Vec<_>>(), [20, 10]);
+    let lazy: Vec<Role> = Role::query()
+        .filter(Role::level.lt(100))
+        .lazy_by_id(1, Role::id)
+        .try_collect()
+        .await?;
+    assert_eq!(lazy.iter().map(|r| r.id).collect::<Vec<_>>(), [10, 20]);
+    let lazy: Vec<Role> = Role::query()
+        .filter(Role::level.lt(100))
+        .lazy_by_id_desc(5, Role::id)
+        .try_collect()
+        .await?;
+    assert_eq!(lazy.iter().map(|r| r.id).collect::<Vec<_>>(), [20, 10]);
 
     // Writes through the typed query, and narrowing.
     RoleUser::query().filter(RoleUser::user_id.eq(3)).delete().await?;
@@ -429,5 +460,105 @@ async fn expressions() -> Result<()> {
             .await?,
         [3]
     );
+    Ok(())
+}
+
+// Comparisons with the current time.
+
+#[cfg(feature = "jiff")]
+#[derive(Debug, Clone, PartialEq, Table)]
+#[samavaya(table = "tt_deadlines")]
+struct Deadline {
+    id: i64,
+    due: samavaya::driver::types::jiff::civil::DateTime,
+    stamp: Option<samavaya::driver::types::jiff::Timestamp>,
+}
+
+#[cfg(feature = "jiff")]
+#[test]
+fn date_conditions_compare_with_the_current_time() {
+    for (kind, url) in targets("typed-now") {
+        run(async {
+            let name = format!("typed-now-{kind}");
+            db::register(&name, AnyPool::connect(&url).await.unwrap());
+            let result = db::using_connection(&name, deadlines()).await;
+            let _ = db::query!("DROP TABLE IF EXISTS tt_deadlines")
+                .connection(&name)
+                .unprepared()
+                .await;
+            db::unregister(&name).unwrap().close();
+            if let Err(error) = result {
+                panic!("{kind}: {error}");
+            }
+        });
+    }
+}
+
+#[cfg(feature = "jiff")]
+async fn deadlines() -> Result<()> {
+    use samavaya::driver::types::jiff::{SignedDuration, Timestamp, tz::Offset};
+
+    let conn = db::default_connection()?;
+    let (due, stamp) = match conn.kind() {
+        samavaya::driver::any::AnyKind::Postgres => ("TIMESTAMP", "TIMESTAMPTZ"),
+        samavaya::driver::any::AnyKind::MySql => ("DATETIME(6)", "DATETIME(6)"),
+        _ => ("TEXT", "TEXT"),
+    };
+    raw_sql(AssertSqlSafe(format!(
+        "DROP TABLE IF EXISTS tt_deadlines; \
+         CREATE TABLE tt_deadlines (id BIGINT NOT NULL, due {due} NOT NULL, stamp {stamp})"
+    )))
+    .execute(&conn)
+    .await?;
+
+    // Two days ago, a second ago, now (today, and past by the time it is read), and in two days.
+    let now = Timestamp::now();
+    let days = |n: i64| SignedDuration::from_hours(24 * n);
+    let stamps = [
+        (1, now - days(2)),
+        (2, now - SignedDuration::from_secs(1)),
+        (3, now),
+        (4, now + days(2)),
+    ];
+    for (id, at) in stamps {
+        let due = Offset::UTC.to_datetime(at);
+        let stamp = (id != 2).then_some(at);
+        db::table(Deadline::NAME)
+            .insert(values! { id: id as i64, due: due, stamp: stamp })
+            .await?;
+    }
+
+    let ids = async |query: db::Builder<Deadline>| query.order_by(Deadline::id).pluck(Deadline::id).await;
+    let q = Deadline::query;
+    assert_eq!(ids(q().filter(Deadline::due.is_past())).await?, [1, 2, 3]);
+    assert_eq!(ids(q().filter(Deadline::due.is_future())).await?, [4]);
+    assert_eq!(ids(q().filter(!Deadline::due.is_future())).await?, [1, 2, 3]);
+    assert_eq!(ids(q().filter(Deadline::stamp.is_past())).await?, [1, 3]);
+    assert_eq!(ids(q().filter(Deadline::stamp.is_future())).await?, [4]);
+    // A `NULL` matches neither a condition nor its negation.
+    assert_eq!(ids(q().filter(!Deadline::stamp.is_past())).await?, [4]);
+    assert_eq!(ids(q().filter(Deadline::due.is_before_today())).await?, [1]);
+    assert_eq!(ids(q().filter(Deadline::due.is_after_today())).await?, [4]);
+    assert_eq!(ids(q().filter(Deadline::stamp.is_after_today())).await?, [4]);
+
+    // Today in UTC, unless the clock passed midnight since `now`.
+    let today = Offset::UTC.to_datetime(now).date() == Offset::UTC.to_datetime(Timestamp::now()).date();
+    if today {
+        let on_today = ids(q().filter(Deadline::due.is_today())).await?;
+        assert!(on_today.contains(&3) && !on_today.contains(&1) && !on_today.contains(&4));
+        assert!(ids(q().filter(Deadline::stamp.is_today())).await?.contains(&3));
+    }
+
+    // Untyped expressions compare with a `Timestamp`.
+    assert_eq!(ids(q().filter(col("stamp").is_past())).await?, [1, 3]);
+
+    // Typed `eq_if_some` and `in_order_of` on the same table.
+    assert_eq!(
+        ids(q().filter(Deadline::id.eq_if_some(None::<i64>))).await?,
+        [1, 2, 3, 4]
+    );
+    assert_eq!(ids(q().filter(Deadline::id.eq_if_some(Some(2)))).await?, [2]);
+    let ordered = q().in_order_of(Deadline::id, [3, 1]).pluck(Deadline::id).await?;
+    assert_eq!(ordered[..2], [3, 1]);
     Ok(())
 }

@@ -10,6 +10,7 @@ use samavaya_db::any::Any;
 
 use super::expr::{IntoColumn, IntoCondition, IntoOrder, IntoSelections, IntoSource};
 use super::target::{On, Target};
+use super::typed::InOrderOfColumn;
 use super::values::Values;
 use crate::backend::Backend;
 use crate::sql::Value;
@@ -138,7 +139,11 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// Keeps the rows that match `condition`. Several filters must all match; combine conditions
     /// with `|` for "or".
     pub fn filter(self, condition: impl IntoCondition<DB>) -> Self {
-        self.map(|s| s.filter.push(condition.into_condition().0))
+        let condition = condition.into_condition().0;
+        if is_true(&condition) {
+            return self;
+        }
+        self.map(|s| s.filter.push(condition))
     }
 
     /// Groups rows by these columns or expressions: `group_by(["status"])`.
@@ -148,7 +153,11 @@ impl<M, DB: Backend> Builder<M, DB> {
 
     /// Keeps the groups that match `condition`.
     pub fn having(self, condition: impl IntoCondition<DB>) -> Self {
-        self.map(|s| s.having.push(condition.into_condition().0))
+        let condition = condition.into_condition().0;
+        if is_true(&condition) {
+            return self;
+        }
+        self.map(|s| s.having.push(condition))
     }
 
     /// Sorts by a column (`"name"`, ascending) or an [`Order`](super::Order):
@@ -165,6 +174,32 @@ impl<M, DB: Backend> Builder<M, DB> {
     /// Sorts by `column`, oldest first.
     pub fn oldest(self, column: impl IntoColumn<DB>) -> Self {
         self.order_by(column.into_column().asc())
+    }
+
+    /// Sorts by the position of `column`'s value in `values`, first to last; rows whose value
+    /// isn't listed come after them. A typed column takes values of its own type, and `None`
+    /// matches `NULL`. An empty list adds no order.
+    ///
+    /// ```
+    /// # use samavaya::db;
+    /// let orders = db::table("orders").in_order_of("status", ["shipped", "delivered", "cancelled"]);
+    /// ```
+    pub fn in_order_of<V>(self, column: impl InOrderOfColumn<DB, V>, values: impl IntoIterator<Item = V>) -> Self {
+        let arms: Vec<_> = values
+            .into_iter()
+            .enumerate()
+            .map(|(position, value)| (column.__holds(value).0, ast::Expr::Value(DB::int(position as i64))))
+            .collect();
+        if arms.is_empty() {
+            return self;
+        }
+        let unlisted = ast::Expr::Value(DB::int(arms.len() as i64));
+        self.map(|s| {
+            s.order_by.push(ast::Order {
+                expr: ast::Expr::Case(arms, Some(Box::new(unlisted))),
+                descending: false,
+            });
+        })
     }
 
     /// Sorts randomly.
@@ -404,4 +439,9 @@ fn combine<M, DB: Backend>(queries: impl IntoIterator<Item = Builder<M, DB>>, al
     let mut queries = queries.into_iter();
     let first = queries.next().expect("a union needs at least one query");
     queries.fold(first, |union, query| union.union_with(query, all))
+}
+
+/// Whether `condition` is the empty conjunction, which a `None` condition becomes.
+fn is_true<V>(condition: &ast::Condition<V>) -> bool {
+    matches!(condition, ast::Condition::All(all) if all.is_empty())
 }

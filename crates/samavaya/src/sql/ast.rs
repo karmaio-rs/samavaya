@@ -446,6 +446,8 @@ pub(crate) enum InsertSource<V> {
     Values(Vec<Vec<Expr<V>>>),
     /// One row of the columns' defaults.
     Defaults,
+    /// The rows of a query, one column per inserted column.
+    Query(Box<Query<V>>),
 }
 
 /// What an insert does when it would violate a unique index.

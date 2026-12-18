@@ -716,6 +716,18 @@ fn inserts_rows_defaults_and_selects() {
         r#"INSERT INTO "flights" DEFAULT VALUES"#,
     );
 
+    let mut from_query = insert(&["departure", "price"], vec![]);
+    let mut cheap = select("fares");
+    cheap.columns = vec![sel(bare("origin")), sel(bare("price"))];
+    cheap.filter = vec![cmp(bare("price"), Compare::Lt, val(100_i64))];
+    from_query.source = InsertSource::Query(sub(cheap));
+    check(
+        &Statement::Insert(from_query),
+        r#"INSERT INTO "flights" ("departure", "price") SELECT "origin", "price" FROM "fares" WHERE "price" < $1"#,
+        "INSERT INTO `flights` (`departure`, `price`) SELECT `origin`, `price` FROM `fares` WHERE `price` < ?",
+        r#"INSERT INTO "flights" ("departure", "price") SELECT "origin", "price" FROM "fares" WHERE "price" < ?"#,
+    );
+
     assert_eq!(
         invalid(&Statement::Insert(insert(&["a"], vec![])), Dialect::Postgres),
         "an insert needs at least one row"

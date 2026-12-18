@@ -58,8 +58,8 @@ pub use crate::query::{
     not_exists, now, raw, sub, table, union, union_all, val,
 };
 pub use crate::query::{
-    Column, ColumnOf, DateLike, Embed, JsonColumn, Newtype, Numeric, Operand, OperandList, Record, SumOf, Table,
-    TextColumn, TimeLike, Typed,
+    Column, ColumnOf, DateLike, DateTimeLike, Embed, InOrderOfColumn, JsonColumn, Newtype, Numeric, Operand,
+    OperandList, Record, SumOf, Table, TextColumn, TimeLike, Typed,
 };
 pub use crate::query::{MySqlSearch, PostgresSearch, Search, search};
 #[doc(inline)]

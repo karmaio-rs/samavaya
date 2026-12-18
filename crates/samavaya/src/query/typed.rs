@@ -2,6 +2,7 @@
 //! return `RoleUser`s or typed tuples.
 
 use std::any::Any as AnyType;
+use std::borrow::Borrow;
 use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
@@ -211,6 +212,12 @@ impl<M, T> Column<M, T> {
     /// `self = other`.
     pub fn eq<DB: Backend>(self, other: impl Operand<T, DB>) -> Condition<DB> {
         self.compare(other, Expr::eq)
+    }
+
+    /// `self = value` when `value` is `Some`; `None` is no condition, so `filter` adds nothing:
+    /// `filter(Post::status.eq_if_some(status))`.
+    pub fn eq_if_some<DB: Backend>(self, value: Option<impl Operand<T, DB>>) -> Option<Condition<DB>> {
+        value.map(|value| self.eq(value))
     }
 
     /// `self <> other`.
@@ -436,6 +443,12 @@ impl<M, T: TextColumn> Column<M, T> {
     pub fn contains<DB: Backend>(self, text: &str) -> Condition<DB> {
         self.expr().contains(text)
     }
+
+    /// [`contains`](Self::contains) when `text` is `Some`; `None` is no condition:
+    /// `filter(Post::title.contains_if_some(&search))`.
+    pub fn contains_if_some<DB: Backend, S: AsRef<str>>(self, text: impl Borrow<Option<S>>) -> Option<Condition<DB>> {
+        self.expr().contains_if_some(text)
+    }
 }
 
 // Columns in untyped positions.
@@ -455,6 +468,38 @@ impl<M, T, DB: Backend> IntoOrder<DB> for Column<M, T> {
 impl<M, T, DB: Backend> IntoExpr<DB> for Column<M, T> {
     fn into_expr(self) -> Expr<DB> {
         self.expr()
+    }
+}
+
+/// A column for [`in_order_of`](super::Builder::in_order_of): an untyped name or expression,
+/// which takes any values, or a typed [`Column`], which takes values of its own type.
+pub trait InOrderOfColumn<DB: Backend, V> {
+    /// Whether the column holds `value`, treating `NULL`s as equal.
+    #[doc(hidden)]
+    fn __holds(&self, value: V) -> Condition<DB>;
+}
+
+impl<DB: Backend, V: IntoExpr<DB>> InOrderOfColumn<DB, V> for &str {
+    fn __holds(&self, value: V) -> Condition<DB> {
+        Expr::<DB>(parse_column(self)).is_not_distinct_from(value)
+    }
+}
+
+impl<DB: Backend, V: IntoExpr<DB>> InOrderOfColumn<DB, V> for String {
+    fn __holds(&self, value: V) -> Condition<DB> {
+        self.as_str().__holds(value)
+    }
+}
+
+impl<DB: Backend, V: IntoExpr<DB>> InOrderOfColumn<DB, V> for Expr<DB> {
+    fn __holds(&self, value: V) -> Condition<DB> {
+        self.clone().is_not_distinct_from(value)
+    }
+}
+
+impl<M, T, DB: Backend, V: Operand<T, DB>> InOrderOfColumn<DB, V> for Column<M, T> {
+    fn __holds(&self, value: V) -> Condition<DB> {
+        self.is_not_distinct_from(value)
     }
 }
 
@@ -825,7 +870,35 @@ impl<DB: Backend> Builder<(), DB> {
     where
         T: for<'r> FromRow<'r, DB::Row> + 'static,
     {
-        self.chunk_by_id_as(size, key, None)
+        self.chunk_by_id_as(size, key, false, None)
+    }
+
+    /// [`chunk_by_id`](Self::chunk_by_id) from the highest key down.
+    pub fn chunk_by_id_desc<T>(&self, size: u64, key: &str) -> impl Stream<Item = Result<Vec<T>>> + use<DB, T>
+    where
+        T: for<'r> FromRow<'r, DB::Row> + 'static,
+    {
+        self.chunk_by_id_as(size, key, true, None)
+    }
+
+    /// Streams the rows one by one, querying a page of `size` at a time as
+    /// [`chunk_by_id`](Self::chunk_by_id) does, so rows can be changed while reading them and no
+    /// connection is held between pages.
+    ///
+    /// The stream's first item is an error if `size` is 0.
+    pub fn lazy_by_id<T>(&self, size: u64, key: &str) -> impl Stream<Item = Result<T>> + use<DB, T>
+    where
+        T: for<'r> FromRow<'r, DB::Row> + 'static,
+    {
+        self.lazy_by_id_as(size, key, false, None)
+    }
+
+    /// [`lazy_by_id`](Self::lazy_by_id) from the highest key down.
+    pub fn lazy_by_id_desc<T>(&self, size: u64, key: &str) -> impl Stream<Item = Result<T>> + use<DB, T>
+    where
+        T: for<'r> FromRow<'r, DB::Row> + 'static,
+    {
+        self.lazy_by_id_as(size, key, true, None)
     }
 }
 
@@ -956,10 +1029,48 @@ impl<M: Record, DB: Backend> Builder<M, DB> {
     where
         M: for<'r> FromRow<'r, DB::Row> + 'static,
     {
-        let key = match key.column_of().0 {
-            ast::Expr::Column(column) => column.name.into_owned(),
-            _ => String::new(),
-        };
-        self.chunk_by_id_as(size, &key, self.page_loader(M::__reader::<DB>()))
+        self.chunk_by_id_as(size, &key_name(key), false, self.page_loader(M::__reader::<DB>()))
+    }
+
+    /// [`chunk_by_id`](Self::chunk_by_id) from the highest key down.
+    pub fn chunk_by_id_desc<K: ColumnOf<DB, i64>>(
+        &self,
+        size: u64,
+        key: K,
+    ) -> impl Stream<Item = Result<Vec<M>>> + use<M, DB, K>
+    where
+        M: for<'r> FromRow<'r, DB::Row> + 'static,
+    {
+        self.chunk_by_id_as(size, &key_name(key), true, self.page_loader(M::__reader::<DB>()))
+    }
+
+    /// Streams the rows one by one, querying a page of `size` at a time ordered by the integer
+    /// column `key`, and loading the query's relations for each page. See
+    /// [`Builder::lazy_by_id`](Builder::<(), DB>::lazy_by_id).
+    pub fn lazy_by_id<K: ColumnOf<DB, i64>>(&self, size: u64, key: K) -> impl Stream<Item = Result<M>> + use<M, DB, K>
+    where
+        M: for<'r> FromRow<'r, DB::Row> + 'static,
+    {
+        self.lazy_by_id_as(size, &key_name(key), false, self.page_loader(M::__reader::<DB>()))
+    }
+
+    /// [`lazy_by_id`](Self::lazy_by_id) from the highest key down.
+    pub fn lazy_by_id_desc<K: ColumnOf<DB, i64>>(
+        &self,
+        size: u64,
+        key: K,
+    ) -> impl Stream<Item = Result<M>> + use<M, DB, K>
+    where
+        M: for<'r> FromRow<'r, DB::Row> + 'static,
+    {
+        self.lazy_by_id_as(size, &key_name(key), true, self.page_loader(M::__reader::<DB>()))
+    }
+}
+
+/// The unqualified name of a key column, for paging by it.
+fn key_name<DB: Backend, K: ColumnOf<DB, i64>>(key: K) -> String {
+    match key.column_of().0 {
+        ast::Expr::Column(column) => column.name.into_owned(),
+        _ => String::new(),
     }
 }

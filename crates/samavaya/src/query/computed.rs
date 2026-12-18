@@ -214,6 +214,59 @@ pub trait TimeLike: Scalar + sealed::Temporal {
     type Time;
 }
 
+/// A date and time column type, for [`is_past`](Column::is_past),
+/// [`is_future`](Column::is_future), [`is_today`](Column::is_today),
+/// [`is_before_today`](Column::is_before_today) and [`is_after_today`](Column::is_after_today):
+/// jiff's `civil::DateTime` and `Timestamp`, with the `jiff` feature. A `civil::DateTime` is
+/// compared with the current time in UTC.
+#[diagnostic::on_unimplemented(message = "`{Self}` isn't a date and time column type")]
+pub trait DateTimeLike: DateLike + TimeLike {
+    /// The current time, as the type the column compares with.
+    #[doc(hidden)]
+    type Now: 'static;
+
+    /// The current time, by the application's clock.
+    #[doc(hidden)]
+    fn __now() -> Self::Now;
+}
+
+#[diagnostic::do_not_recommend]
+impl<T> DateTimeLike for T
+where
+    T: Newtype + Clone + 'static,
+    T::Inner: DateTimeLike,
+{
+    type Now = <T::Inner as DateTimeLike>::Now;
+
+    fn __now() -> Self::Now {
+        <T::Inner as DateTimeLike>::__now()
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl DateTimeLike for Timestamp {
+    type Now = Timestamp;
+
+    fn __now() -> Timestamp {
+        Timestamp::now()
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl DateTimeLike for civil::DateTime {
+    type Now = civil::DateTime;
+
+    fn __now() -> civil::DateTime {
+        Offset::UTC.to_datetime(Timestamp::now())
+    }
+}
+
+/// Today's date in UTC, by the application's clock.
+#[cfg(feature = "jiff")]
+pub(crate) fn today() -> civil::Date {
+    Offset::UTC.to_datetime(Timestamp::now()).date()
+}
+
 macro_rules! temporals {
     ($feature:literal: $($ty:ty => $(date $date:ty)? $(, time $time:ty)?;)*) => {$(
         #[cfg(feature = $feature)]
@@ -236,7 +289,7 @@ macro_rules! temporals {
 }
 
 #[cfg(feature = "jiff")]
-use samavaya_db::types::jiff::{Timestamp, civil};
+use samavaya_db::types::jiff::{Timestamp, civil, tz::Offset};
 
 temporals! { "jiff":
     civil::Date => date civil::Date;
@@ -708,6 +761,56 @@ where
     /// The date, without the time of day.
     pub fn date<DB: Backend>(self) -> Typed<T::Or<<T::Inner as DateLike>::Date>, DB> {
         self.typed().date()
+    }
+}
+
+/// Comparisons with the current time, which is read from the application's clock when the
+/// condition is built and bound as a value. A `NULL` matches neither a condition nor its negation
+/// (`!`).
+#[cfg(feature = "jiff")]
+impl<M, T: Nullable> Column<M, T>
+where
+    T::Inner: DateTimeLike,
+{
+    /// Earlier than now. `!Invoice::due_at.is_past()` matches now or later.
+    pub fn is_past<DB: Backend>(self) -> Condition<DB>
+    where
+        <T::Inner as DateTimeLike>::Now: IntoExpr<DB>,
+    {
+        self.expr().lt(<T::Inner as DateTimeLike>::__now())
+    }
+
+    /// Later than now.
+    pub fn is_future<DB: Backend>(self) -> Condition<DB>
+    where
+        <T::Inner as DateTimeLike>::Now: IntoExpr<DB>,
+    {
+        self.expr().gt(<T::Inner as DateTimeLike>::__now())
+    }
+
+    /// On today's date in UTC.
+    pub fn is_today<DB: Backend>(self) -> Condition<DB>
+    where
+        civil::Date: IntoExpr<DB>,
+    {
+        self.expr::<DB>().date().eq(today())
+    }
+
+    /// On a date before today in UTC. `!Event::starts_at.is_before_today()` matches today or
+    /// later.
+    pub fn is_before_today<DB: Backend>(self) -> Condition<DB>
+    where
+        civil::Date: IntoExpr<DB>,
+    {
+        self.expr::<DB>().date().lt(today())
+    }
+
+    /// On a date after today in UTC.
+    pub fn is_after_today<DB: Backend>(self) -> Condition<DB>
+    where
+        civil::Date: IntoExpr<DB>,
+    {
+        self.expr::<DB>().date().gt(today())
     }
 }
 

@@ -441,6 +441,44 @@ async fn conditions() -> Result<()> {
     let names = |users: Vec<User>| users.into_iter().map(|u| u.name).collect::<Vec<_>>();
     let query = || User::query().order_by(User::id);
 
+    // `with_required` filters and loads alike, including the relation's own filter.
+    let loaded = |users: Vec<User>| {
+        users
+            .into_iter()
+            .map(|u| {
+                let posts = if u.posts.is_loaded() {
+                    &u.posts
+                } else {
+                    &u.published_posts
+                };
+                let mut titles: Vec<String> = posts.iter().map(|p| p.title.clone()).collect();
+                titles.sort();
+                (u.name, titles)
+            })
+            .collect::<Vec<_>>()
+    };
+    let required = query().with_required(User::published_posts).get().await?;
+    assert_eq!(
+        loaded(required),
+        [
+            ("Alice".to_owned(), vec!["A1".to_owned(), "A3".to_owned()]),
+            ("Bob".to_owned(), vec!["B1".to_owned()])
+        ]
+    );
+    let required = query()
+        .with_required_where(User::posts, Post::votes.gt(6))
+        .get()
+        .await?;
+    assert_eq!(
+        loaded(required),
+        [("Alice".to_owned(), vec!["A2".to_owned(), "A3".to_owned()])]
+    );
+    let required = query()
+        .with_required(User::posts.query(|q| q.filter(Post::votes.lt(4))))
+        .get()
+        .await?;
+    assert_eq!(loaded(required), [("Alice".to_owned(), vec!["A1".to_owned()])]);
+
     assert_eq!(names(query().has(User::posts).get().await?), ["Alice", "Bob"]);
     assert_eq!(names(query().doesnt_have(User::posts).get().await?), ["Carol"]);
     assert_eq!(
@@ -729,6 +767,36 @@ async fn join_table_writes() -> Result<()> {
     let failed = admin.users().sync([(3_i64, values! { missing_column: 1 })]).await;
     assert!(failed.is_err());
     assert_eq!(admin.users().count().await?, users_before);
+
+    // `attach_missing` links the missing, updates the given join values of the linked, and
+    // unlinks nothing.
+    let alice = User::first_where(User::name.eq("Alice")).await?.expect("alice");
+    let carol = User::first_where(User::name.eq("Carol")).await?.expect("carol");
+    let changes = admin
+        .users()
+        .attach_missing([
+            (alice.id, values! { level: "owner" }),
+            (bob.id, values! { level: "admin" }),
+        ])
+        .await?;
+    assert_eq!(
+        (changes.attached, changes.detached, changes.updated),
+        (vec![bob.id], vec![], vec![alice.id])
+    );
+    let changes = admin.users().attach_missing([alice.id, carol.id]).await?;
+    assert_eq!(
+        (changes.attached, changes.detached, changes.updated),
+        (vec![carol.id], vec![], vec![])
+    );
+    admin.load(Role::users.query(|q| q.order_by(User::id))).await?;
+    assert_eq!(
+        admin
+            .users
+            .iter()
+            .map(|u| (u.name.as_str(), u.join.level.as_str()))
+            .collect::<Vec<_>>(),
+        [("Alice", "owner"), ("Bob", "admin"), ("Carol", "member")]
+    );
     Ok(())
 }
 
