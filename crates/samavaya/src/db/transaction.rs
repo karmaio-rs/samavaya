@@ -656,10 +656,15 @@ impl Transaction<'_> {
 
 /// Runs `f` in the transaction or savepoint `tx`, committing it when `f` returns `Ok` and rolling
 /// it back otherwise.
-pub(crate) async fn run<T>(
+pub(crate) async fn run<T>(tx: Transaction<'_>, f: impl AsyncFnOnce(&mut Transaction<'_>) -> Result<T>) -> Result<T> {
+    run_with(tx, f).await
+}
+
+/// Runs `f` in `tx` as [`run`] does, for an `f` with an error type of its own.
+pub(crate) async fn run_with<T, E: From<Error>>(
     mut tx: Transaction<'_>,
-    f: impl AsyncFnOnce(&mut Transaction<'_>) -> Result<T>,
-) -> Result<T> {
+    f: impl AsyncFnOnce(&mut Transaction<'_>) -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
     let frame = tx.frame();
 
     match scope::run(Some(frame), f(&mut tx)).await {

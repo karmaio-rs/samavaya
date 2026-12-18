@@ -34,6 +34,13 @@
 //! # }
 //! ```
 //!
+//! # Seeders
+//!
+//! With the `seeders` feature, `#[seeder]` marks an async function that fills the database, and
+//! `Seeders` finds a crate's seeders and runs one by name in a transaction.
+//! A seeder can call others; each runs at most once in a run. The framework's `db:seed`
+//! command runs them; seeders work outside a run too, as plain functions.
+//!
 //! # Read replicas
 //!
 //! A connection registered with [`Pools`] sends its reads to read replicas in turn, and its
@@ -64,6 +71,8 @@ pub(crate) mod listener;
 mod observer;
 pub(crate) mod registry;
 pub(crate) mod scope;
+#[cfg(feature = "seeders")]
+mod seeders;
 pub(crate) mod stream;
 pub(crate) mod transaction;
 
@@ -72,6 +81,13 @@ pub use listener::{Binding, QueryInfo, listen};
 pub use observer::{TransactionObserver, TransactionOutcome};
 pub use registry::{Pools, register, set_default, unregister};
 pub use transaction::Transaction;
+
+#[cfg(feature = "seeders")]
+#[cfg_attr(docsrs, doc(cfg(feature = "seeders")))]
+pub use samavaya_macros::seeder;
+#[cfg(feature = "seeders")]
+#[cfg_attr(docsrs, doc(cfg(feature = "seeders")))]
+pub use seeders::{SeedError, SeedRun, Seeded, SeederResult, Seeders};
 
 #[doc(inline)]
 pub use crate::__samavaya_values as values;
@@ -106,6 +122,8 @@ pub use samavaya_macros::Table;
 /// What the macros expand to. Not public API.
 #[doc(hidden)]
 pub mod __private {
+    #[cfg(feature = "seeders")]
+    pub use super::seeders::{__Info, __Seeder, __seed, __submit};
     pub use crate::query::{JoinStamps, JoinWrite, Prefixed, RawBuilder, Reader, TargetRef};
 
     /// A value bound to a query, as `IntoExpr`'s hidden key-array method returns it.

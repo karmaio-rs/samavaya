@@ -26,6 +26,9 @@ pub(crate) enum Kind {
     Sticky(RefCell<HashSet<Arc<str>>>),
     /// Reads use the writer ([`db::read_from_writer`](super::read_from_writer)).
     Writer,
+    /// A seeding run, which runs each seeder at most once.
+    #[cfg(feature = "seeders")]
+    Seeding(Rc<super::seeders::RunState>),
 }
 
 /// One link of a scope.
@@ -92,7 +95,7 @@ pub(crate) fn transaction_for(name: &str) -> Option<Rc<Shared>> {
 pub(crate) fn innermost_transaction() -> Option<(Rc<Shared>, usize)> {
     find(|kind| match kind {
         Kind::Transaction { shared, depth } => Some((shared.clone(), *depth)),
-        Kind::Default(_) | Kind::Quiet | Kind::Sticky(_) | Kind::Writer => None,
+        _ => None,
     })
 }
 
@@ -100,7 +103,7 @@ pub(crate) fn innermost_transaction() -> Option<(Rc<Shared>, usize)> {
 pub(crate) fn default_name() -> Option<Arc<str>> {
     find(|kind| match kind {
         Kind::Default(name) => Some(name.clone()),
-        Kind::Transaction { .. } | Kind::Quiet | Kind::Sticky(_) | Kind::Writer => None,
+        _ => None,
     })
 }
 
@@ -112,6 +115,15 @@ pub(crate) fn without_transactions() -> Option<Rc<Frame>> {
             kind: Kind::Default(name),
             parent: None,
         })
+    })
+}
+
+/// The seeding run the scope is in, if any.
+#[cfg(feature = "seeders")]
+pub(crate) fn seeding() -> Option<Rc<super::seeders::RunState>> {
+    find(|kind| match kind {
+        Kind::Seeding(run) => Some(run.clone()),
+        _ => None,
     })
 }
 

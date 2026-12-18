@@ -61,6 +61,8 @@ hash = ["dep:argon2"]
 serde = ["dep:serde", "dep:erased-serde", "samavaya-db/serde", "samavaya-macros/serde", "uuid?/serde"]
 # Model factories and fake data, `samavaya::model::factory` (decision 0020).
 factory = ["dep:fake"]
+# Seeders, `samavaya::db::seeders` and `#[seeder]` (decision 0020).
+seeders = ["dep:inventory"]
 
 [dependencies]
 # Released in lockstep: always the exact same version (decision 0005).
@@ -78,6 +80,7 @@ argon2 = { workspace = true, optional = true }
 erased-serde = { workspace = true, optional = true }
 fake = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
+inventory = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }

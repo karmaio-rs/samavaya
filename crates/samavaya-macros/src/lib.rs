@@ -20,6 +20,7 @@ mod model;
 mod morph;
 mod newtype;
 mod relation;
+mod seeder;
 #[cfg(feature = "serde")]
 mod serialize;
 mod table;
@@ -117,6 +118,16 @@ pub fn factory(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as factory::Args);
     let input = parse_macro_input!(input as syn::ItemStruct);
     factory::expand(args, input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Makes an async function a seeder. See `samavaya::db::Seeders`.
+#[proc_macro_attribute]
+pub fn seeder(args: TokenStream, input: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(args as seeder::Args);
+    let input = parse_macro_input!(input as syn::ItemFn);
+    seeder::expand(args, input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
