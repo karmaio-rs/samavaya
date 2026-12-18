@@ -66,6 +66,62 @@
 //! in one transaction and returns them in order; a relation's `create_many` does the same
 //! through the relation. See [`CreateMany`].
 //!
+//! A struct literal in a relation field creates the related model too, all in one transaction:
+//! `belongs_to` and `MorphTo` parents before the model, and `has_one`, `has_many`, polymorphic
+//! and many-to-many children (one, or a list) after it. The model comes back with those
+//! relations loaded, and a nested model's required columns are checked when it is inserted,
+//! since the relation sets its foreign key.
+//!
+//! ```rust,ignore
+//! let post = create!(Post {
+//!     title: "Hello",
+//!     user: User { name: "Abigail" },
+//!     comments: [Comment { body: "First" }, Comment { body: "Second" }],
+//! })
+//! .await?;
+//! ```
+//!
+//! A struct written to a column, such as an embedded field or a JSON value, is therefore
+//! wrapped in parentheses, `address: (Address { .. })`; a bare struct literal there fails to
+//! compile:
+//!
+//! ```compile_fail
+//! # use samavaya::model::{create, model};
+//! # #[derive(Clone, Debug, PartialEq, samavaya::db::Embed)]
+//! # pub struct Address { pub city: String }
+//! #[model]
+//! pub struct Order { pub id: i64, #[samavaya(embed)] pub address: Address }
+//!
+//! async fn example() -> samavaya::Result<Order> {
+//!     create!(Order { address: Address { city: "Paris".into() } }).await
+//! }
+//! ```
+//!
+//! ```
+//! # use samavaya::model::{create, model};
+//! # #[derive(Clone, Debug, PartialEq, samavaya::db::Embed)]
+//! # pub struct Address { pub city: String }
+//! # #[model]
+//! # pub struct Order { pub id: i64, #[samavaya(embed)] pub address: Address }
+//! async fn example() -> samavaya::Result<Order> {
+//!     create!(Order { address: (Address { city: "Paris".into() }) }).await
+//! }
+//! ```
+//!
+//! as does a list in a `belongs_to` field:
+//!
+//! ```compile_fail
+//! # use samavaya::model::{BelongsTo, create, model};
+//! # #[model]
+//! # pub struct User { pub id: i64, pub name: String }
+//! #[model]
+//! pub struct Post { pub id: i64, pub user_id: i64, pub user: BelongsTo<User> }
+//!
+//! async fn example() -> samavaya::Result<Post> {
+//!     create!(Post { user: [User { name: "A".into() }] }).await
+//! }
+//! ```
+//!
 //! [`update!`] changes a model and writes only the columns that changed, plus `updated_at`;
 //! `field += n` and `field -= n` write `col = col + n`. If nothing changed, nothing runs. On a
 //! query it updates every matching row in one statement, without hooks or events.
@@ -816,7 +872,10 @@ pub mod __private {
         NotHasOneOrMany, OfMany, Parent, Pivot, Present, Related, Slot, Through, ThroughHop, ThroughSpec, check_hop,
         key_of, reader, relation_for, through, type_id_of,
     };
-    pub use super::write::{AssignMethod, Assigned, DraftValue, Field, IntoCreate, Updatable};
+    pub use super::write::{
+        AssignMethod, Assigned, ChildQuery, Children, DraftValue, Field, IntoCreate, IntoCreates, Nest, NestedModel,
+        Updatable, nested,
+    };
 
     /// Whether `names` are distinct, for `#[derive(Morph)]`'s compile-time check.
     pub const fn distinct(names: &[&str]) -> bool {

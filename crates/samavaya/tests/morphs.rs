@@ -346,6 +346,50 @@ async fn scenario() -> Result<()> {
     blue.videos().detach(&video).await?;
     assert_eq!(Tagging::query().count().await?, 0);
 
+    // Nested creates: a `MorphTo` parent first, polymorphic children after.
+    let reply = create!(Comment {
+        body: "On a new clip",
+        commentable: Video { title: "Clip" }
+    })
+    .await?;
+    assert_eq!(reply.commentable_type, MorphType::of::<Video>());
+    assert!(matches!(&*reply.commentable, Commentable::Video(v) if v.id == reply.commentable_id && v.title == "Clip"));
+    let nested = create!(Post {
+        title: "Nested",
+        author: Author { name: "Nell" },
+        comments: [Comment { body: "c1" }, Comment { body: "c2" }],
+        image: Image { url: "nested.png" },
+        tags: [Tag { name: "nested" }],
+    })
+    .await?;
+    assert_eq!(nested.author.name, "Nell");
+    assert_eq!(
+        nested
+            .comments
+            .iter()
+            .map(|c| (c.commentable_type, c.commentable_id))
+            .collect::<Vec<_>>(),
+        [(MorphType::of::<Post>(), nested.id); 2]
+    );
+    assert_eq!(nested.image.as_ref().map(|i| i.url.as_str()), Some("nested.png"));
+    assert_eq!(
+        names(&nested.tags.iter().map(|t| t.model().clone()).collect::<Vec<_>>()),
+        ["nested"]
+    );
+    let tag = create!(Tag {
+        name: "both",
+        posts: [Post {
+            title: "Tagged",
+            author_id: nested.author_id
+        }],
+        videos: [Video { title: "Tagged clip" }],
+    })
+    .await?;
+    assert_eq!(
+        (tag.posts[0].title.as_str(), tag.videos[0].title.as_str()),
+        ("Tagged", "Tagged clip")
+    );
+
     // Updating the relation changes both columns.
     let mut moved = first.clone();
     update!(moved { commentable: &video }).await?;

@@ -873,27 +873,35 @@ pub(crate) fn generate(cx: &Context<'_>, relations: &[Relation]) -> syn::Result<
                 unreachable!("through and `MorphTo` relations return above")
             }
         };
-        methods.extend(match relation.kind {
+        let query = match relation.kind {
             Kind::BelongsToMany | Kind::MorphToMany | Kind::MorphedByMany => {
                 let join = relation.join.clone().unwrap_or_else(|| syn::parse_quote!(()));
-                quote! {
-                    #[doc = #doc]
-                    #vis fn #ident(&self) -> #krate::model::ManyToMany<Self, #related, #join> {
-                        #krate::model::ManyToMany::__new(*Self::#static_fn(), self)
-                    }
-                }
+                quote!(#krate::model::ManyToMany<#name, #related, #join>)
             }
+            _ => quote!(#krate::db::Builder<#related, #related_db>),
+        };
+        methods.extend(match relation.kind {
+            Kind::BelongsToMany | Kind::MorphToMany | Kind::MorphedByMany => quote! {
+                #[doc = #doc]
+                #vis fn #ident(&self) -> #query {
+                    #krate::model::ManyToMany::__new(*Self::#static_fn(), self)
+                }
+            },
             _ => quote! {
                 #[doc = #doc]
-                #vis fn #ident(&self) -> #krate::db::Builder<#related, #related_db> {
+                #vis fn #ident(&self) -> #query {
                     #private::AnyRelation::scoped(*Self::#static_fn(), self)
                 }
             },
         });
 
+        // The field as `create!` sets it: a parent, or children to create with the model.
         if relation.kind == Kind::BelongsTo {
             column_fields.push(quote!(pub #ident: #private::Parent<#name, #related>));
             column_values.push(quote!(#ident: #private::Parent::new(|| *#name::#static_fn())));
+        } else {
+            column_fields.push(quote!(pub #ident: #private::Children<#name, #query>));
+            column_values.push(quote!(#ident: #private::Children::new(#name::#ident, || *#name::#static_fn())));
         }
         lookup.extend(quote! {
             if id == #private::type_id_of(&#name::#ident) {

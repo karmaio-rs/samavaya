@@ -86,8 +86,10 @@ macro_rules! __samavaya_raw {
 /// `belongs_to` field takes the parent (`user: &user`), which sets its foreign key. A required
 /// column left out fails to compile, unless the fields end with `..` or fill from a struct
 /// (`..input`), which checks when the insert runs. Through a relation, `create!(post.comments()
-/// { body })` also sets the foreign key. A list, `create!([Post { title: "One" }, Post { title:
-/// "Two" }])`, creates each in one transaction and returns them in order. See
+/// { body })` also sets the foreign key. A struct literal in a relation field creates the related
+/// model as well, `user: User { name }` or `comments: [Comment { body }]`, so a struct written to
+/// a column goes in parentheses. A list, `create!([Post { title: "One" }, Post { title: "Two"
+/// }])`, creates each in one transaction and returns them in order. See
 /// [`model`](crate::model) for the rules.
 #[doc(hidden)]
 #[macro_export]

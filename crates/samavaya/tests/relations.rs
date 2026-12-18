@@ -222,7 +222,8 @@ fn relations_load_filter_and_write() {
                 aggregates().await?;
                 relation_queries().await?;
                 join_table_writes().await?;
-                assigning_parents().await
+                assigning_parents().await?;
+                nested_creates().await
             })
             .await;
             if let Ok(conn) = db::connection(&name) {
@@ -236,6 +237,95 @@ fn relations_load_filter_and_write() {
             }
         });
     }
+}
+
+async fn nested_creates() -> Result<()> {
+    // A struct literal in a `belongs_to` field creates the parent first; a list in a child
+    // relation field creates the children after. The relations come back loaded.
+    let post = create!(Post {
+        title: "Nested",
+        votes: 1,
+        published: true,
+        user: User { name: "Nora" },
+        comments: [
+            Comment { body: "First" },
+            Comment {
+                body: "Second",
+                approved: true
+            }
+        ],
+        tags: [Tag { name: "nested-a" }, Tag { name: "nested-b" }],
+    })
+    .await?;
+    assert_eq!((post.user_id, post.user.name.as_str()), (post.user.id, "Nora"));
+    assert_eq!(
+        post.comments
+            .iter()
+            .map(|c| (c.post_id, c.body.as_str(), c.approved))
+            .collect::<Vec<_>>(),
+        [(post.id, "First", false), (post.id, "Second", true)]
+    );
+    assert_eq!(
+        post.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["nested-a", "nested-b"]
+    );
+    assert_eq!(post.tags().count().await?, 2);
+
+    // Deeper, a `has_one` taking one model, and many-to-many children read back with their
+    // join rows.
+    let user = create!(User {
+        name: "Nest",
+        profile: Profile { bio: "Hi" },
+        posts: [Post {
+            title: "P1",
+            votes: 0,
+            published: false,
+            comments: [Comment { body: "Deep" }],
+        }],
+        roles: [Role { name: "nested-role" }],
+    })
+    .await?;
+    assert_eq!(user.profile.as_ref().map(|p| p.bio.as_str()), Some("Hi"));
+    assert_eq!(
+        (user.posts[0].user_id, user.posts[0].comments[0].body.as_str()),
+        (user.id, "Deep")
+    );
+    assert_eq!(
+        user.roles
+            .iter()
+            .map(|r| (r.name.as_str(), r.join.level.as_str()))
+            .collect::<Vec<_>>(),
+        [("nested-role", "member")]
+    );
+
+    // Nested creates through a relation.
+    let created = create!(user.posts() {
+        title: "P2",
+        votes: 0,
+        published: true,
+        comments: [Comment { body: "Via relation" }],
+    })
+    .await?;
+    assert_eq!((created.user_id, created.comments.len()), (user.id, 1));
+
+    // A failure rolls back everything, the parents too.
+    let users = User::query().count().await?;
+    let taken = post.comments[0].id;
+    let failed = create!(Post {
+        title: "Bad",
+        votes: 0,
+        published: false,
+        user: User { name: "Ghost" },
+        comments: [Comment {
+            id: taken,
+            body: "Taken"
+        }],
+    })
+    .await;
+    assert!(failed.is_err());
+    assert_eq!(User::query().count().await?, users);
+    assert!(Post::first_where(Post::title.eq("Bad")).await?.is_none());
+    Ok(())
 }
 
 async fn seed() -> Result<()> {

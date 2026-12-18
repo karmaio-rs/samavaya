@@ -9,8 +9,9 @@ use std::pin::Pin;
 use samavaya_db::query_result::QueryResult;
 
 use super::__private::spread;
-use super::morph::{Morph, MorphParent, MorphQuery, MorphValue};
-use super::relation::{AnyRelation, Parent, ParentValue, RelationQuery};
+use super::many_to_many::ManyToMany;
+use super::morph::{Morph, MorphOf, MorphParent, MorphQuery, MorphValue};
+use super::relation::{AnyRelation, Parent, ParentValue, Related, RelationQuery};
 use super::{Hooks, Model, connection_of, events, key_of, target, with_trashed};
 use crate::backend::Dialect;
 use crate::backend::sealed::Sealed;
@@ -500,14 +501,20 @@ pub struct CreateBuilder<M: Model> {
     quiet: bool,
     /// Sets relations assigned to the model, once inserted.
     hydrate: Vec<Apply<M>>,
-    /// Runs after the insert, in its transaction: a many-to-many create's join row.
-    after: Option<After<M>>,
+    /// Create parents before the insert, in its transaction: nested `belongs_to` creates.
+    parents: Vec<Pending<M>>,
+    /// Run after the insert, in its transaction: a many-to-many create's join row, and nested
+    /// creates of children.
+    after: Vec<After<M>>,
     /// Set through a through relation, which can't create: its name, and the relation that can.
     refused: Option<(&'static str, &'static str)>,
 }
 
 /// What runs after an insert, in its transaction.
 pub(crate) type After<M> = Box<dyn FnOnce(M) -> Boxed<'static, Result<M>>>;
+
+/// What creates a parent before an insert, in its transaction, and assigns it.
+type Pending<M> = Box<dyn FnOnce() -> Boxed<'static, Result<Assigned<M>>>>;
 
 impl<M: Model> CreateBuilder<M> {
     #[doc(hidden)]
@@ -516,21 +523,26 @@ impl<M: Model> CreateBuilder<M> {
             draft: Draft::new(),
             quiet: false,
             hydrate: Vec::new(),
-            after: None,
+            parents: Vec::new(),
+            after: Vec::new(),
             refused: None,
         }
     }
 
     /// Runs `after` once inserted, in the insert's transaction.
     pub(crate) fn after(mut self, after: After<M>) -> Self {
-        self.after = Some(after);
+        self.after.push(after);
         self
     }
 
     /// Sets `field` to `value`: a column (`Post::title`, `"Hello"`), or a `belongs_to`
     /// relation (`Post::user`, `&user`), which sets its foreign key and loads it.
     pub fn set<F: Field<M, V>, V>(mut self, field: F, value: V) -> Self {
-        let assigned = field.__assign(value);
+        self.assign(field.__assign(value));
+        self
+    }
+
+    fn assign(&mut self, assigned: Assigned<M>) {
         self.draft.insert(assigned.column, assigned.value);
         if let Some((column, value)) = assigned.extra {
             self.draft.insert(column, value);
@@ -538,6 +550,13 @@ impl<M: Model> CreateBuilder<M> {
         if let Some(apply) = assigned.apply {
             self.hydrate.push(apply);
         }
+    }
+
+    /// Creates related models with this one, in its transaction: what `create!` does with a
+    /// struct literal in a relation field.
+    #[doc(hidden)]
+    pub fn __nest<F: Nest<M, V>, V>(mut self, field: impl FnOnce(&M::Columns) -> F, value: V) -> Self {
+        field(M::__columns()).__nest(&mut self, value);
         self
     }
 
@@ -588,17 +607,25 @@ impl<M: Model> CreateBuilder<M> {
         if let Some((relation, through)) = self.refused {
             return Err(Error::ReadOnlyRelation { relation, through });
         }
-        match self.after.take() {
-            None => self.insert().await,
-            Some(after) => {
-                connection_of::<M>()?
-                    .transaction(async |_| {
-                        let model = self.insert().await?;
-                        after(model).await
-                    })
-                    .await
-            }
+        if self.parents.is_empty() && self.after.is_empty() {
+            return self.insert().await;
         }
+        let parents = std::mem::take(&mut self.parents);
+        let after = std::mem::take(&mut self.after);
+        let connection = connection_of::<M>()?;
+        connection
+            .transaction(async |_| {
+                for parent in parents {
+                    self.assign(parent().await?);
+                }
+                // Boxed, to keep this future small.
+                let mut model = Box::pin(self.insert()).await?;
+                for after in after {
+                    model = after(model).await?;
+                }
+                Ok(model)
+            })
+            .await
     }
 
     async fn insert(self) -> Result<M>
@@ -609,6 +636,7 @@ impl<M: Model> CreateBuilder<M> {
             mut draft,
             quiet: _,
             hydrate,
+            parents: _,
             after: _,
             refused: _,
         } = self;
@@ -707,6 +735,161 @@ impl<M: Model> Setter<M> for CreateBuilder<M> {
     fn __has(&self, column: &'static str) -> bool {
         self.draft.contains(column)
     }
+}
+
+// Nested creates.
+
+/// A relation field `create!` creates related models in. Not public API.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`create!` can't create a related model in this field",
+    label = "a struct literal here creates a related model",
+    note = "a `belongs_to` or `morph_to` field takes one model, `user: User {{ .. }}`, and a `has_one`, `has_many` or \
+            many-to-many field one or a list, `comments: [Comment {{ .. }}, ..]`; to write a struct to a column, wrap it \
+            in parentheses: `field: (Value {{ .. }})`"
+)]
+pub trait Nest<M: Model, V> {
+    fn __nest(self, create: &mut CreateBuilder<M>, value: V);
+}
+
+impl<M: Model, N: Model + Hooks> Nest<M, CreateBuilder<N>> for Parent<M, N> {
+    fn __nest(self, create: &mut CreateBuilder<M>, value: CreateBuilder<N>) {
+        let relation = self.relation();
+        create.parents.push(Box::new(move || {
+            Box::pin(async move {
+                let created = value.await?;
+                Ok(parent(relation, Some(created)))
+            })
+        }));
+    }
+}
+
+impl<M: Model, E: Morph, N: MorphOf<E> + Hooks> Nest<M, CreateBuilder<N>> for MorphParent<M, E> {
+    fn __nest(self, create: &mut CreateBuilder<M>, value: CreateBuilder<N>) {
+        let definition = self.definition();
+        create.parents.push(Box::new(move || {
+            Box::pin(async move {
+                let created = value.await?;
+                Ok(definition.assignment(Some(created.__into_morph())))
+            })
+        }));
+    }
+}
+
+/// A `has_one`, `has_many`, morph or many-to-many relation field, in `create!`. Not public API.
+#[doc(hidden)]
+pub struct Children<M: Model, Q: ChildQuery> {
+    method: fn(&M) -> Q,
+    relation: fn() -> &'static dyn AnyRelation<M, Q::Related>,
+}
+
+impl<M: Model, Q: ChildQuery> Children<M, Q> {
+    pub const fn new(method: fn(&M) -> Q, relation: fn() -> &'static dyn AnyRelation<M, Q::Related>) -> Self {
+        Self { method, relation }
+    }
+}
+
+impl<M: Model, Q: ChildQuery> Clone for Children<M, Q> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M: Model, Q: ChildQuery> Copy for Children<M, Q> {}
+
+/// What a child relation's method returns: a relation query, or a many-to-many relation. Not
+/// public API.
+#[doc(hidden)]
+pub trait ChildQuery: 'static {
+    type Related: Model + Hooks;
+
+    /// Whether the relation reads join rows, so the models created are read back with theirs.
+    const JOINED: bool;
+
+    fn __create_many(&self, creates: Vec<CreateBuilder<Self::Related>>) -> CreateMany<Self::Related>;
+}
+
+impl<N: Model + Hooks> ChildQuery for Builder<N, N::Db> {
+    type Related = N;
+    const JOINED: bool = false;
+
+    fn __create_many(&self, creates: Vec<CreateBuilder<N>>) -> CreateMany<N> {
+        self.create_many(creates)
+    }
+}
+
+impl<P: Model, N: Model + Hooks, J: 'static> ChildQuery for ManyToMany<P, N, J> {
+    type Related = N;
+    const JOINED: bool = true;
+
+    fn __create_many(&self, creates: Vec<CreateBuilder<N>>) -> CreateMany<N> {
+        self.create_many(creates)
+    }
+}
+
+/// The creates of a child relation: one, an array or a `Vec`. Not public API.
+#[doc(hidden)]
+pub trait IntoCreates<N: Model> {
+    fn __creates(self) -> Vec<CreateBuilder<N>>;
+}
+
+impl<N: Model> IntoCreates<N> for CreateBuilder<N> {
+    fn __creates(self) -> Vec<CreateBuilder<N>> {
+        vec![self]
+    }
+}
+
+impl<N: Model, const K: usize> IntoCreates<N> for [CreateBuilder<N>; K] {
+    fn __creates(self) -> Vec<CreateBuilder<N>> {
+        self.into()
+    }
+}
+
+impl<N: Model> IntoCreates<N> for Vec<CreateBuilder<N>> {
+    fn __creates(self) -> Vec<CreateBuilder<N>> {
+        self
+    }
+}
+
+impl<M: Model, Q: ChildQuery, V: IntoCreates<Q::Related>> Nest<M, V> for Children<M, Q> {
+    fn __nest(self, create: &mut CreateBuilder<M>, value: V) {
+        let creates = value.__creates();
+        let Self { method, relation } = self;
+        create.after.push(Box::new(move |mut model: M| {
+            Box::pin(async move {
+                let relation = relation();
+                let created = method(&model).__create_many(creates).await?;
+                if Q::JOINED {
+                    // Read back with their join rows.
+                    relation
+                        .load(std::slice::from_mut(&mut model), &super::query::<Q::Related>(), false)
+                        .await?;
+                } else {
+                    let meta = relation.meta();
+                    meta.slot(&mut model)
+                        .store(meta.name, created.into_iter().map(Related::new).collect());
+                }
+                Ok(model)
+            })
+        }));
+    }
+}
+
+/// A model `create!` creates in a relation field. Not public API.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't a model, so `create!` can't create it in a relation field",
+    label = "a struct literal here creates a related model",
+    note = "to write a struct to a column, wrap it in parentheses: `field: ({Self} {{ .. }})`"
+)]
+pub trait NestedModel: Model + Hooks {}
+
+impl<M: Model + Hooks> NestedModel for M {}
+
+/// The create of a model in a relation field. Not public API.
+#[doc(hidden)]
+pub fn nested<N: NestedModel>() -> CreateBuilder<N> {
+    CreateBuilder::new()
 }
 
 /// What `create!` creates through: a relation query (`post.comments()`), whose create sets the

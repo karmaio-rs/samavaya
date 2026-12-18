@@ -705,7 +705,7 @@ pub struct Related<N> {
 }
 
 impl<N> Related<N> {
-    fn new(model: N) -> Self {
+    pub(crate) fn new(model: N) -> Self {
         Self { model, join: None }
     }
 }

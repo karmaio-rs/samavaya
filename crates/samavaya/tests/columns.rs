@@ -452,27 +452,29 @@ async fn ids(query: db::Builder<Order>) -> Result<Vec<i64>> {
 
 async fn embedded() -> Result<()> {
     let ada = Customer::first_where(Customer::name.eq("Ada")).await?.expect("ada");
+    // A struct value for a column is wrapped in parentheses: a bare struct literal creates a
+    // related model.
     let mut first = create!(Order {
         customer_id: ada.id,
         total: usd(1500),
         refund: usd(0),
-        address: Address {
+        address: (Address {
             city: "Paris".to_owned(),
             zip: Some("75001".to_owned()),
-        }
+        })
     })
     .await?;
     let second = create!(Order {
         customer_id: ada.id,
-        total: Money {
+        total: (Money {
             amount: 200,
             currency: "EUR".to_owned(),
-        },
+        }),
         refund: usd(0),
-        address: Address {
+        address: (Address {
             city: "Lyon".to_owned(),
             zip: None,
-        }
+        })
     })
     .await?;
 

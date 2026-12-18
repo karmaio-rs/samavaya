@@ -4,7 +4,7 @@ use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use quote::quote;
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::spanned::Spanned;
-use syn::{Data, DeriveInput, Expr, Fields, Ident, Path, Token, braced, parse_quote};
+use syn::{Data, DeriveInput, Expr, ExprStruct, Fields, Ident, Member, Path, Token, braced, parse_quote};
 
 /// One entry between the braces.
 enum Entry {
@@ -163,14 +163,58 @@ pub(crate) fn creates(input: Creates, krate: &TokenStream) -> TokenStream {
 }
 
 pub(crate) fn create(input: Create, krate: &TokenStream) -> TokenStream {
-    let model = match &input.target {
+    expand_create(&input.target, &input.entries, krate, false)
+}
+
+/// The creates of a value in a relation field: a struct literal, `User { .. }`, creates one
+/// related model, and an array of them several. Any other value is written as it is.
+fn nested(value: &Expr, krate: &TokenStream) -> Option<TokenStream> {
+    match value {
+        Expr::Struct(literal) => Some(nested_create(literal, krate)),
+        Expr::Array(array) if !array.elems.is_empty() && array.elems.iter().all(|e| matches!(e, Expr::Struct(_))) => {
+            let creates = array.elems.iter().map(|element| match element {
+                Expr::Struct(literal) => nested_create(literal, krate),
+                _ => unreachable!("checked above"),
+            });
+            Some(quote!([#(#creates),*]))
+        }
+        _ => None,
+    }
+}
+
+fn nested_create(literal: &ExprStruct, krate: &TokenStream) -> TokenStream {
+    if literal.qself.is_some() {
+        return syn::Error::new(literal.span(), "expected a model's name, such as `User { .. }`").to_compile_error();
+    }
+    let mut entries = Vec::new();
+    for field in &literal.fields {
+        match &field.member {
+            Member::Named(ident) => entries.push(Entry::Set(ident.clone(), field.expr.clone())),
+            Member::Unnamed(_) => {
+                return syn::Error::new(field.span(), "a model's fields have names").to_compile_error();
+            }
+        }
+    }
+    if let Some(rest) = &literal.rest {
+        entries.push(Entry::Fill((**rest).clone()));
+    }
+    expand_create(&Target::Model(literal.path.clone()), &entries, krate, true)
+}
+
+/// A create's expansion. A nested one (`nested`) is checked at run time, since the relation
+/// sets its foreign key.
+fn expand_create(target: &Target, entries: &[Entry], krate: &TokenStream, nested_create: bool) -> TokenStream {
+    let columns = Ident::new("__samavaya_columns", Span::mixed_site());
+    let model = match target {
         Target::Model(model) => model,
         Target::Relation(target) => {
             // Through a relation the model's type isn't known here: fields resolve through its
             // columns struct, and required fields are checked at run time.
-            let columns = Ident::new("__samavaya_columns", Span::mixed_site());
-            let steps = input.entries.iter().map(|entry| match entry {
-                Entry::Set(field, value) => quote!(.__set(|#columns| #columns.#field, #value)),
+            let steps = entries.iter().map(|entry| match entry {
+                Entry::Set(field, value) => match nested(value, krate) {
+                    Some(creates) => quote!(.__nest(|#columns| #columns.#field, #creates)),
+                    None => quote!(.__set(|#columns| #columns.#field, #value)),
+                },
                 Entry::Fill(input) => quote!(.fill(#input)),
                 Entry::Rest => quote!(),
                 Entry::Add(..) | Entry::Sub(..) => unreachable!("only updates parse `+=` and `-=`"),
@@ -181,14 +225,16 @@ pub(crate) fn create(input: Create, krate: &TokenStream) -> TokenStream {
         }
     };
     let mut given = Vec::new();
-    let mut checked = true;
-    let steps: Vec<TokenStream> = input
-        .entries
+    let mut checked = !nested_create;
+    let steps: Vec<TokenStream> = entries
         .iter()
         .map(|entry| match entry {
             Entry::Set(field, value) => {
                 given.push(field.to_string().trim_start_matches("r#").to_owned());
-                quote!(.set(#model::#field, #value))
+                match nested(value, krate) {
+                    Some(creates) => quote!(.__nest(|#columns| #columns.#field, #creates)),
+                    None => quote!(.set(#model::#field, #value)),
+                }
             }
             Entry::Fill(input) => {
                 checked = false;
@@ -204,9 +250,14 @@ pub(crate) fn create(input: Create, krate: &TokenStream) -> TokenStream {
 
     // A missing required field fails to compile; with `..` the insert checks at run time.
     let check = checked.then(|| quote!(const _: () = #model::__samavaya_require(&[#(#given),*]);));
+    let start = if nested_create {
+        quote!(#krate::model::__private::nested::<#model>())
+    } else {
+        quote!(#model::create())
+    };
     quote! {{
         #check
-        #model::create() #(#steps)*
+        #start #(#steps)*
     }}
 }
 
