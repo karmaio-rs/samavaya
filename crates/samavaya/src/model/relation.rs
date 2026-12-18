@@ -3121,6 +3121,16 @@ impl<M: Model, N: Model> Copy for Parent<M, N> {}
 pub trait ParentValue<N> {
     #[doc(hidden)]
     fn __parent(self) -> Option<N>;
+
+    /// The assignment of `self` to `relation`: a factory's creates its parent first.
+    #[doc(hidden)]
+    fn __assign_parent<M: Model>(self, relation: &'static dyn AnyRelation<M, N>) -> super::write::Assigned<M>
+    where
+        Self: Sized,
+        N: Model,
+    {
+        super::write::parent(relation, self.__parent())
+    }
 }
 
 impl<N: Model> ParentValue<N> for &N {

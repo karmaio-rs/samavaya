@@ -23,9 +23,11 @@ bytes = "1.10"
 curve25519-dalek = "5"
 # Serializes type-erased relation aggregates (decision 0020).
 erased-serde = { version = "0.4", default-features = false, features = ["std"] }
+fake = { version = "5.1", default-features = false }
 # zlib for MySQL protocol compression, with the pure-Rust zlib-rs backend (decision 0006).
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 getrandom = "0.4"
+inventory = "0.3"
 hmac = { version = "0.13", default-features = false }
 ipnet = "2.3"
 ipnetwork = "0.21.1"

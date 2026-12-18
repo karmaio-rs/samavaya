@@ -1,10 +1,11 @@
 //! Creating and updating models.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::ops::{Add, Sub};
 use std::pin::Pin;
+use std::rc::Rc;
 
 use samavaya_db::query_result::QueryResult;
 
@@ -271,10 +272,13 @@ pub(crate) type ColumnValue<M> = (&'static str, Box<dyn DraftValue<<M as Model>:
 #[doc(hidden)]
 pub struct Assigned<M: Model> {
     column: &'static str,
-    value: Box<dyn DraftValue<M::Db>>,
+    /// The column's value; none for a parent created before the insert.
+    value: Option<Box<dyn DraftValue<M::Db>>>,
     /// A second column a `MorphTo` sets: its key column.
     extra: Option<ColumnValue<M>>,
     apply: Option<Apply<M>>,
+    /// A parent a factory creates before the insert, which sets `column`.
+    pending: Option<Box<dyn PendingParent<M>>>,
 }
 
 impl<M: Model> Assigned<M> {
@@ -282,10 +286,79 @@ impl<M: Model> Assigned<M> {
     pub(crate) fn morph(first: ColumnValue<M>, second: ColumnValue<M>, apply: Apply<M>) -> Self {
         Self {
             column: first.0,
-            value: first.1,
+            value: Some(first.1),
             extra: Some(second),
             apply: Some(apply),
+            pending: None,
         }
+    }
+
+    /// A relation whose parent is created, or found among recycled models, before the insert.
+    pub(crate) fn pending(column: &'static str, pending: Box<dyn PendingParent<M>>) -> Self {
+        Self {
+            column,
+            value: None,
+            extra: None,
+            apply: None,
+            pending: Some(pending),
+        }
+    }
+}
+
+/// A parent a create makes before its insert, in its transaction: a nested `create!`, or a
+/// factory's. It sets the relation's columns. Not public API.
+pub(crate) trait PendingParent<M: Model> {
+    /// The assignment from a recycled model, without creating one: what a bulk insert uses.
+    #[cfg_attr(not(feature = "factory"), allow(dead_code))]
+    fn recycled(&self, recycle: &Recycle) -> Option<Assigned<M>>;
+
+    /// Creates the parent, or picks a recycled one, and assigns it.
+    fn create(self: Box<Self>, recycle: Recycle) -> Boxed<'static, Result<Assigned<M>>>;
+}
+
+/// Models a factory reuses wherever its create tree would create a model of their type, by type.
+/// Not public API.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct Recycle(Option<Rc<Vec<Recycled>>>);
+
+/// Models of one type: a `Vec` of them, and its type.
+type Recycled = (TypeId, Rc<dyn Any>);
+
+#[cfg_attr(not(feature = "factory"), allow(dead_code))]
+impl Recycle {
+    /// These models with `models` added, which replace earlier models of their type.
+    pub(crate) fn with<N: 'static>(&self, models: Vec<N>) -> Self {
+        let mut all: Vec<Recycled> = self.0.as_deref().cloned().unwrap_or_default();
+        all.retain(|(id, _)| *id != TypeId::of::<N>());
+        all.push((TypeId::of::<N>(), Rc::new(models)));
+        Self(Some(Rc::new(all)))
+    }
+
+    /// These models and `outer`'s, these winning for a type both have.
+    pub(crate) fn over(&self, outer: &Self) -> Self {
+        match (&self.0, &outer.0) {
+            (None, _) => outer.clone(),
+            (_, None) => self.clone(),
+            (Some(inner), Some(outer)) => {
+                let mut all: Vec<Recycled> = outer
+                    .iter()
+                    .filter(|(id, _)| inner.iter().all(|(inner, _)| inner != id))
+                    .cloned()
+                    .collect();
+                all.extend(inner.iter().cloned());
+                Self(Some(Rc::new(all)))
+            }
+        }
+    }
+
+    /// The models of type `N`, if any.
+    pub(crate) fn models<N: 'static>(&self) -> Option<&[N]> {
+        let (_, models) = self.0.as_deref()?.iter().find(|(id, _)| *id == TypeId::of::<N>())?;
+        models
+            .downcast_ref::<Vec<N>>()
+            .map(Vec::as_slice)
+            .filter(|models| !models.is_empty())
     }
 }
 
@@ -297,32 +370,35 @@ where
     fn __assign(self, value: V) -> Assigned<M> {
         Assigned {
             column: self.name(),
-            value: Box::new(value.into_field()),
+            value: Some(Box::new(value.into_field())),
             extra: None,
             apply: None,
+            pending: None,
         }
     }
 }
 
-fn parent<M: Model, N: Model>(relation: &'static dyn AnyRelation<M, N>, value: Option<N>) -> Assigned<M> {
+/// The assignment of `value` to a `belongs_to` relation.
+pub(crate) fn parent<M: Model, N: Model>(relation: &'static dyn AnyRelation<M, N>, value: Option<N>) -> Assigned<M> {
     let (column, value, apply) = relation.assignment(value);
     Assigned {
         column,
-        value,
+        value: Some(value),
         extra: None,
         apply: Some(apply),
+        pending: None,
     }
 }
 
 impl<M: Model, N: Model, V: ParentValue<N>> Field<M, V> for Parent<M, N> {
     fn __assign(self, value: V) -> Assigned<M> {
-        parent(self.relation(), value.__parent())
+        value.__assign_parent(self.relation())
     }
 }
 
 impl<M: Model, E: Morph, V: MorphValue<E>> Field<M, V> for MorphParent<M, E> {
     fn __assign(self, value: V) -> Assigned<M> {
-        self.definition().assignment(value.__morph())
+        value.__assign_morph(self.definition())
     }
 }
 
@@ -335,14 +411,14 @@ pub trait AssignMethod<M: Model, V> {
 impl<M: Model, Q: RelationQuery, V: ParentValue<Q::Related>> AssignMethod<M, V> for Q {
     #[track_caller]
     fn __assign<F: 'static>(value: V) -> Assigned<M> {
-        parent(super::relation::relation_of::<M, Q::Related, F>(), value.__parent())
+        value.__assign_parent(super::relation::relation_of::<M, Q::Related, F>())
     }
 }
 
 impl<M: Model, E: Morph, V: MorphValue<E>> AssignMethod<M, V> for MorphQuery<M, E> {
     #[track_caller]
     fn __assign<F: 'static>(value: V) -> Assigned<M> {
-        super::morph::morph_of::<M, E, F>().assignment(value.__morph())
+        value.__assign_morph(super::morph::morph_of::<M, E, F>())
     }
 }
 
@@ -501,8 +577,11 @@ pub struct CreateBuilder<M: Model> {
     quiet: bool,
     /// Sets relations assigned to the model, once inserted.
     hydrate: Vec<Apply<M>>,
-    /// Create parents before the insert, in its transaction: nested `belongs_to` creates.
-    parents: Vec<Pending<M>>,
+    /// Create parents before the insert, in its transaction: nested `belongs_to` creates and
+    /// factories, by the column each sets.
+    parents: Vec<(&'static str, Box<dyn PendingParent<M>>)>,
+    /// Models factories reuse rather than create.
+    recycle: Recycle,
     /// Run after the insert, in its transaction: a many-to-many create's join row, and nested
     /// creates of children.
     after: Vec<After<M>>,
@@ -510,11 +589,8 @@ pub struct CreateBuilder<M: Model> {
     refused: Option<(&'static str, &'static str)>,
 }
 
-/// What runs after an insert, in its transaction.
-pub(crate) type After<M> = Box<dyn FnOnce(M) -> Boxed<'static, Result<M>>>;
-
-/// What creates a parent before an insert, in its transaction, and assigns it.
-type Pending<M> = Box<dyn FnOnce() -> Boxed<'static, Result<Assigned<M>>>>;
+/// What runs after an insert, in its transaction, given the models factories recycle.
+pub(crate) type After<M> = Box<dyn FnOnce(M, Recycle) -> Boxed<'static, Result<M>>>;
 
 impl<M: Model> CreateBuilder<M> {
     #[doc(hidden)]
@@ -524,9 +600,17 @@ impl<M: Model> CreateBuilder<M> {
             quiet: false,
             hydrate: Vec::new(),
             parents: Vec::new(),
+            recycle: Recycle::default(),
             after: Vec::new(),
             refused: None,
         }
+    }
+
+    /// Recycles `recycle`'s models in this create and the creates it makes.
+    #[cfg_attr(not(feature = "factory"), allow(dead_code))]
+    pub(crate) fn recycling(mut self, recycle: &Recycle) -> Self {
+        self.recycle = self.recycle.over(recycle);
+        self
     }
 
     /// Runs `after` once inserted, in the insert's transaction.
@@ -543,7 +627,16 @@ impl<M: Model> CreateBuilder<M> {
     }
 
     fn assign(&mut self, assigned: Assigned<M>) {
-        self.draft.insert(assigned.column, assigned.value);
+        // A later value for a column replaces a parent that would have set it.
+        self.parents.retain(|(column, _)| *column != assigned.column);
+        if let Some(pending) = assigned.pending {
+            self.draft.entries.retain(|(column, _)| *column != assigned.column);
+            self.parents.push((assigned.column, pending));
+            return;
+        }
+        if let Some(value) = assigned.value {
+            self.draft.insert(assigned.column, value);
+        }
         if let Some((column, value)) = assigned.extra {
             self.draft.insert(column, value);
         }
@@ -612,16 +705,17 @@ impl<M: Model> CreateBuilder<M> {
         }
         let parents = std::mem::take(&mut self.parents);
         let after = std::mem::take(&mut self.after);
+        let recycle = self.recycle.clone();
         let connection = connection_of::<M>()?;
         connection
             .transaction(async |_| {
-                for parent in parents {
-                    self.assign(parent().await?);
+                for (_, parent) in parents {
+                    self.assign(parent.create(recycle.clone()).await?);
                 }
                 // Boxed, to keep this future small.
                 let mut model = Box::pin(self.insert()).await?;
                 for after in after {
-                    model = after(model).await?;
+                    model = after(model, recycle.clone()).await?;
                 }
                 Ok(model)
             })
@@ -637,25 +731,13 @@ impl<M: Model> CreateBuilder<M> {
             quiet: _,
             hydrate,
             parents: _,
+            recycle: _,
             after: _,
             refused: _,
         } = self;
         M::__prepare(&mut draft);
         M::creating(&mut draft).await?;
-
-        let missing: Vec<&'static str> = M::__required()
-            .iter()
-            // A key the database assigns may be left out; a generated one was filled in above.
-            .filter(|(_, column)| *column != M::KEY || super::__private::key_required::<M::Key>())
-            .filter(|(_, column)| !draft.contains(column))
-            .map(|(field, _)| *field)
-            .collect();
-        if !missing.is_empty() {
-            return Err(Error::MissingColumns {
-                model: M::NAME,
-                fields: missing,
-            });
-        }
+        check_required(&draft)?;
 
         let key = draft
             .entries
@@ -723,6 +805,112 @@ impl<M: Model> CreateBuilder<M> {
     }
 }
 
+/// Fails if `draft` leaves out a required column.
+fn check_required<M: Model>(draft: &Draft<M>) -> Result<()> {
+    let missing: Vec<&'static str> = M::__required()
+        .iter()
+        // A key the database assigns may be left out; a generated one was filled in already.
+        .filter(|(_, column)| *column != M::KEY || super::__private::key_required::<M::Key>())
+        .filter(|(_, column)| !draft.contains(column))
+        .map(|(field, _)| *field)
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::MissingColumns {
+            model: M::NAME,
+            fields: missing,
+        })
+    }
+}
+
+#[cfg(feature = "factory")]
+impl<M: Model> CreateBuilder<M> {
+    /// The row this create inserts, for a bulk insert: its parents must be recycled models, and
+    /// it may create no related models.
+    pub(crate) fn into_row(mut self) -> Result<Draft<M>> {
+        if let Some((relation, through)) = self.refused {
+            return Err(Error::ReadOnlyRelation { relation, through });
+        }
+        if !self.after.is_empty() {
+            return Err(Error::InvalidQuery(
+                "a factory's `insert` can't create related models or run `after_creating`; use `create`",
+            ));
+        }
+        for (_, parent) in std::mem::take(&mut self.parents) {
+            match parent.recycled(&self.recycle) {
+                Some(assigned) => self.assign(assigned),
+                None => {
+                    return Err(Error::InvalidQuery(
+                        "a factory's `insert` can't create parents; give it them with `recycle`, `for_` or a \
+                         foreign key",
+                    ));
+                }
+            }
+        }
+        let mut draft = self.draft;
+        M::__prepare(&mut draft);
+        check_required(&draft)?;
+        Ok(draft)
+    }
+}
+
+/// Inserts `rows` in multi-row statements, in one transaction, without hooks or events, and
+/// returns how many rows were inserted.
+#[cfg(feature = "factory")]
+pub(crate) async fn insert_rows<M: Model>(rows: Vec<Draft<M>>) -> Result<u64> {
+    // Rows that set the same columns share statements.
+    /// Rows that set the same columns: the columns, and each row's values.
+    type Group<DB> = (Vec<&'static str>, Vec<Vec<ast::Expr<crate::sql::Value<DB>>>>);
+    let mut groups: Vec<Group<M::Db>> = Vec::new();
+    for row in rows {
+        let (columns, values): (Vec<_>, Vec<_>) = row
+            .entries
+            .iter()
+            .flat_map(|(name, value)| spread::<M>(name, value.expr()))
+            .map(|(column, value)| (column, value.0))
+            .unzip();
+        match groups.iter_mut().find(|(set, _)| *set == columns) {
+            Some((_, group)) => group.push(values),
+            None => groups.push((columns, vec![values])),
+        }
+    }
+    connection_of::<M>()?
+        .transaction(async |_| {
+            let mut inserted = 0;
+            for (columns, rows) in groups {
+                // Within every backend's limit on bound values.
+                let per_statement = (30_000 / columns.len().max(1)).max(1);
+                let mut rows = rows.into_iter().peekable();
+                while rows.peek().is_some() {
+                    let batch: Vec<_> = rows
+                        .by_ref()
+                        .take(if columns.is_empty() { 1 } else { per_statement })
+                        .collect();
+                    let insert = Insert {
+                        table: Table::new(M::TABLE),
+                        columns: columns.iter().map(|&column| column.into()).collect(),
+                        source: if columns.is_empty() {
+                            InsertSource::Defaults
+                        } else {
+                            InsertSource::Values(batch)
+                        },
+                        conflict: None,
+                        returning: Vec::new(),
+                    };
+                    inserted += target::<M>()
+                        .run(async |conn| {
+                            let compiled = compile_for::<M::Db>(conn, &Statement::Insert(insert))?;
+                            Ok(M::Db::execute(conn, compiled).await?.rows_affected())
+                        })
+                        .await?;
+                }
+            }
+            Ok(inserted)
+        })
+        .await
+}
+
 impl<M: Model> Setter<M> for CreateBuilder<M> {
     fn set<T, V>(self, column: Column<M, T>, value: V) -> Self
     where
@@ -755,24 +943,41 @@ pub trait Nest<M: Model, V> {
 impl<M: Model, N: Model + Hooks> Nest<M, CreateBuilder<N>> for Parent<M, N> {
     fn __nest(self, create: &mut CreateBuilder<M>, value: CreateBuilder<N>) {
         let relation = self.relation();
-        create.parents.push(Box::new(move || {
-            Box::pin(async move {
-                let created = value.await?;
-                Ok(parent(relation, Some(created)))
-            })
-        }));
+        let assign = move |created: N| parent(relation, Some(created));
+        create.assign(Assigned::pending(
+            relation.meta().parent_column,
+            Box::new(Nested { create: value, assign }),
+        ));
     }
 }
 
 impl<M: Model, E: Morph, N: MorphOf<E> + Hooks> Nest<M, CreateBuilder<N>> for MorphParent<M, E> {
     fn __nest(self, create: &mut CreateBuilder<M>, value: CreateBuilder<N>) {
         let definition = self.definition();
-        create.parents.push(Box::new(move || {
-            Box::pin(async move {
-                let created = value.await?;
-                Ok(definition.assignment(Some(created.__into_morph())))
-            })
-        }));
+        let assign = move |created: N| definition.assignment(Some(created.__into_morph()));
+        create.assign(Assigned::pending(
+            definition.type_column,
+            Box::new(Nested { create: value, assign }),
+        ));
+    }
+}
+
+/// A parent created from a struct literal in a `create!` relation field.
+struct Nested<N: Model, F> {
+    create: CreateBuilder<N>,
+    assign: F,
+}
+
+impl<M: Model, N: Model + Hooks, F: FnOnce(N) -> Assigned<M> + 'static> PendingParent<M> for Nested<N, F> {
+    fn recycled(&self, _: &Recycle) -> Option<Assigned<M>> {
+        None
+    }
+
+    fn create(self: Box<Self>, recycle: Recycle) -> Boxed<'static, Result<Assigned<M>>> {
+        Box::pin(async move {
+            let created = self.create.recycling(&recycle).await?;
+            Ok((self.assign)(created))
+        })
     }
 }
 
@@ -855,9 +1060,10 @@ impl<M: Model, Q: ChildQuery, V: IntoCreates<Q::Related>> Nest<M, V> for Childre
     fn __nest(self, create: &mut CreateBuilder<M>, value: V) {
         let creates = value.__creates();
         let Self { method, relation } = self;
-        create.after.push(Box::new(move |mut model: M| {
+        create.after.push(Box::new(move |mut model: M, recycle: Recycle| {
             Box::pin(async move {
                 let relation = relation();
+                let creates = creates.into_iter().map(|create| create.recycling(&recycle)).collect();
                 let created = method(&model).__create_many(creates).await?;
                 if Q::JOINED {
                     // Read back with their join rows.
@@ -865,24 +1071,32 @@ impl<M: Model, Q: ChildQuery, V: IntoCreates<Q::Related>> Nest<M, V> for Childre
                         .load(std::slice::from_mut(&mut model), &super::query::<Q::Related>(), false)
                         .await?;
                 } else {
-                    // Each child holds the parent in its own field, without the parent's children.
-                    let meta = relation.meta();
-                    let link = Link {
-                        foreign_key: meta.related_column,
-                        owner_key: meta.parent_column,
-                        morph_type: meta.morph.as_ref().map(|morph| morph.column),
-                    };
-                    let mut created = created;
-                    for child in &mut created {
-                        child.__set_parent(&link, &model);
-                    }
-                    meta.slot(&mut model)
-                        .store(meta.name, created.into_iter().map(Related::new).collect());
+                    store_children(relation, &mut model, created);
                 }
                 Ok(model)
             })
         }));
     }
+}
+
+/// Stores `created`, children of `model` through `relation`, in its relation field, each holding
+/// `model` in its own field, without `model`'s children.
+pub(crate) fn store_children<M: Model, N: Model>(
+    relation: &'static dyn AnyRelation<M, N>,
+    model: &mut M,
+    mut created: Vec<N>,
+) {
+    let meta = relation.meta();
+    let link = Link {
+        foreign_key: meta.related_column,
+        owner_key: meta.parent_column,
+        morph_type: meta.morph.as_ref().map(|morph| morph.column),
+    };
+    for child in &mut created {
+        child.__set_parent(&link, &*model);
+    }
+    meta.slot(model)
+        .store(meta.name, created.into_iter().map(Related::new).collect());
 }
 
 /// How a child created through a parent's one-or-many relation points back at the parent: its
@@ -972,6 +1186,14 @@ pub trait IntoCreate {
     fn into_create(self) -> CreateBuilder<Self::Model>;
 }
 
+impl<M: Model> IntoCreate for CreateBuilder<M> {
+    type Model = M;
+
+    fn into_create(self) -> CreateBuilder<M> {
+        self
+    }
+}
+
 impl<N: Model> IntoCreate for Builder<N, N::Db> {
     type Model = N;
 
@@ -1008,6 +1230,7 @@ impl<M: Model> Builder<M, M::Db> {
     /// `create` with the columns this query implies.
     fn through(&self, mut create: CreateBuilder<M>) -> CreateBuilder<M> {
         for (column, value) in &self.defaults {
+            create.parents.retain(|(pending, _)| pending != column);
             create.draft.insert(column, Box::new(Expr(value.clone())));
         }
         create.refused = create.refused.or(self.read_only);
@@ -1157,14 +1380,25 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
 
     /// Sets `field` to `value`: a column, or a `belongs_to` relation (`Post::user`, `&user`),
     /// which sets its foreign key and loads it.
+    ///
+    /// # Panics
+    ///
+    /// If `value` is a factory, which creates a parent only in a create.
+    #[track_caller]
     pub fn set<F: Field<M, V>, V>(mut self, field: F, value: V) -> Self {
         let assigned = field.__assign(value);
-        match assigned.apply {
-            Some(apply) => self.assigns.push(apply),
-            None => {
+        assert!(
+            assigned.pending.is_none(),
+            "a factory sets `{}` only in a create; an update takes a model",
+            assigned.column
+        );
+        match (assigned.apply, assigned.value) {
+            (Some(apply), _) => self.assigns.push(apply),
+            (None, Some(value)) => {
                 self.sets.retain(|(name, _)| *name != assigned.column);
-                self.sets.push((assigned.column, assigned.value));
+                self.sets.push((assigned.column, value));
             }
+            (None, None) => {}
         }
         self
     }

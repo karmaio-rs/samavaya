@@ -59,6 +59,8 @@ crypt = ["dep:aes-gcm", "dep:base64", "dep:getrandom", "dep:serde", "dep:serde_j
 hash = ["dep:argon2"]
 # `Serialize` for models, relations and paginators (decision 0020).
 serde = ["dep:serde", "dep:erased-serde", "samavaya-db/serde", "samavaya-macros/serde", "uuid?/serde"]
+# Model factories and fake data, `samavaya::model::factory` (decision 0020).
+factory = ["dep:fake"]
 
 [dependencies]
 # Released in lockstep: always the exact same version (decision 0005).
@@ -74,6 +76,7 @@ uuid = { workspace = true, features = ["v7"], optional = true }
 aes-gcm = { workspace = true, optional = true }
 argon2 = { workspace = true, optional = true }
 erased-serde = { workspace = true, optional = true }
+fake = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

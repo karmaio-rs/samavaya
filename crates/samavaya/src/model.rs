@@ -358,8 +358,19 @@
 //! and may change or reject it. Each write then reports a [`Created`], [`Updated`],
 //! [`Deleted`], [`ForceDeleted`] or [`Restored`] event to the [`EventSink`] the application
 //! installs, such as kavi's event bus.
+//!
+//! # Factories
+//!
+//! With the `factory` feature, `#[factory(User)]` on a unit struct makes it the model's factory:
+//! its `definition` gives every column a default, often from fake data, and `User::factory()`
+//! creates models from it, with states, sequences, related models and recycled parents. See
+//! `Factory` and `Faker`.
 
 mod events;
+#[cfg(feature = "factory")]
+mod factory;
+#[cfg(feature = "factory")]
+mod faker;
 mod many_to_many;
 mod morph;
 pub(crate) mod relation;
@@ -382,6 +393,12 @@ pub use crate::{__samavaya_create as create, __samavaya_update as update};
 pub use events::{
     Created, Deleted, Event, EventKind, EventSink, ForceDeleted, Restored, Updated, set_event_sink, without_events,
 };
+#[cfg(feature = "factory")]
+#[cfg_attr(docsrs, doc(cfg(feature = "factory")))]
+pub use factory::{Factory, ForParent, IntoChildren, IntoModels, Many};
+#[cfg(feature = "factory")]
+#[cfg_attr(docsrs, doc(cfg(feature = "factory")))]
+pub use faker::{FakeInteger, Faker, Unique};
 pub use many_to_many::{AttachItem, AttachItems, JoinRowValues, JoinValues, ManyToMany, SyncChanges};
 pub use morph::{
     Morph, MorphEager, MorphKey, MorphOf, MorphOfType, MorphQuery, MorphRelation, MorphTo, MorphType, MorphValue,
@@ -391,6 +408,9 @@ pub use relation::{
     IntoCount, IntoEager, IntoExists, IntoRelation, JoinItem, Joined, Load, MorphMany, MorphOne, MorphToMany,
     MorphedByMany, ParentValue, Relation, RelationCount, RelationQuery, Scalar,
 };
+#[cfg(feature = "factory")]
+#[cfg_attr(docsrs, doc(cfg(feature = "factory")))]
+pub use samavaya_macros::factory;
 pub use samavaya_macros::{Enum, Fill, Morph, model};
 pub use write::{
     Changes, ColumnList, CreateBuilder, CreateMany, Draft, FieldValue, Fill, Replica, Setter, UpdateBuilder, Updater,
@@ -914,7 +934,10 @@ pub mod __private {
 
     impl<DB: crate::Backend, T: super::Timestamp + crate::db::IntoExpr<DB> + Clone> StampValue<DB> for T {}
 
+    #[cfg(feature = "factory")]
+    pub use super::factory::{ChildRows, HasQuery, Shared};
     pub use super::morph::{MorphDef, MorphParent, MorphSlot, MorphVisitor};
+    pub use super::relation::RelationQuery;
     pub use super::relation::{
         AnyRelation, Definition, EagerMethod, ExistsMethod, ForeignKey, HasOneOrMany, Hop, Kind, Meta, MorphCondition,
         NotHasOneOrMany, OfMany, Parent, Pivot, Present, Related, Slot, Through, ThroughHop, ThroughSpec, check_hop,

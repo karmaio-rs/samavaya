@@ -11,6 +11,7 @@ use syn::{DeriveInput, Ident, parse_macro_input};
 
 mod embed;
 mod enums;
+mod factory;
 mod from_row;
 mod json;
 mod krate;
@@ -106,6 +107,16 @@ pub fn model(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as model::Args);
     let input = parse_macro_input!(input as DeriveInput);
     model::expand(args, input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Makes a unit struct a model's factory. See `samavaya::model::Factory`.
+#[proc_macro_attribute]
+pub fn factory(args: TokenStream, input: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(args as factory::Args);
+    let input = parse_macro_input!(input as syn::ItemStruct);
+    factory::expand(args, input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

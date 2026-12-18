@@ -295,6 +295,14 @@ impl<J: TableRow, DB: Backend> JoinValues<J, DB> {
     }
 }
 
+impl<J, DB: Backend> JoinValues<J, DB> {
+    /// The columns' values.
+    #[cfg(feature = "factory")]
+    pub(crate) fn into_values(self) -> Values<DB> {
+        self.values
+    }
+}
+
 impl<J, DB: Backend> fmt::Debug for JoinValues<J, DB> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self.values.columns()).finish()
@@ -587,7 +595,7 @@ impl<P: Model, N: Model, J> ManyToMany<P, N, J> {
     fn link(&self, create: CreateBuilder<N>) -> CreateBuilder<N> {
         let relation = self.relation;
         let parent = self.parent.clone();
-        create.after(Box::new(move |model: N| {
+        create.after(Box::new(move |model: N, _| {
             Box::pin(async move {
                 let rows = JoinRows::of(relation, parent.as_ref())?;
                 rows.insert(vec![(model.key(), Values::new())]).await?;

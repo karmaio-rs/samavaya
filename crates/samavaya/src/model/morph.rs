@@ -948,6 +948,15 @@ impl<M: Model, E: Morph, T> fmt::Debug for MorphOfType<M, E, T> {
 pub trait MorphValue<E: Morph> {
     #[doc(hidden)]
     fn __morph(self) -> Option<E>;
+
+    /// The assignment of `self` to `definition`: a factory's creates its parent first.
+    #[doc(hidden)]
+    fn __assign_morph<M: Model>(self, definition: &'static MorphDef<M, E>) -> super::write::Assigned<M>
+    where
+        Self: Sized,
+    {
+        definition.assignment(self.__morph())
+    }
 }
 
 impl<E: Morph, T: MorphOf<E>> MorphValue<E> for &T {
