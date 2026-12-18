@@ -96,6 +96,14 @@ pub enum Error {
     #[error("a savepoint begun inside this transaction is still open")]
     SavepointOpen,
 
+    /// The transaction couldn't commit and was rolled back: a statement in it failed, and
+    /// Postgres refuses everything after a failed statement until the transaction ends. Return
+    /// the statement's error from the transaction's closure instead, or run the statement in a
+    /// savepoint (a nested [`transaction`](crate::db::Transaction::transaction)) to recover from
+    /// it.
+    #[error("the transaction was rolled back: a statement in it failed, so the database refused the commit")]
+    TransactionAborted,
+
     /// A savepoint was committed after a level around it was dropped, which rolled it back.
     #[error("the savepoint was rolled back with a level around it")]
     RolledBack,

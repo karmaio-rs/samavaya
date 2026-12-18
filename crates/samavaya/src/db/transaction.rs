@@ -467,8 +467,10 @@ impl Transaction<'_> {
     ///
     /// Returns an error if the database can't commit, or [`Error::SavepointOpen`] if a savepoint
     /// begun inside this level is still open, in which case this level rolls back.
-    /// [`Error::RolledBack`] means a savepoint was rolled back already, with a level around it. An
-    /// [`Error::AfterCommit`] means the data is committed but after-commit work failed.
+    /// [`Error::RolledBack`] means a savepoint was rolled back already, with a level around it, and
+    /// [`Error::TransactionAborted`] that a statement failed in a Postgres transaction, which then
+    /// rolls back. An [`Error::AfterCommit`] means the data is committed but after-commit work
+    /// failed.
     pub async fn commit(mut self) -> Result<()> {
         let shared = self.shared.clone();
 
@@ -519,14 +521,25 @@ impl Transaction<'_> {
                     return Err(Error::SavepointOpen);
                 }
 
+                // Postgres refuses to commit a transaction whose statement failed: its `COMMIT`
+                // rolls back without an error. Roll back openly instead, and say so.
+                if is_transaction_failed(&mut conn).await {
+                    let observation =
+                        listener::control(&shared.name, || rollback_ansi_transaction_sql(1).as_str().to_owned());
+                    let rolled_back = Manager::rollback(&mut conn).await;
+                    listener::finish(observation, &rolled_back);
+                    shared.settle_observers(1, TransactionOutcome::RolledBack);
+                    // A failed rollback leaves the level open, for `Shared`'s drop to roll back.
+                    rolled_back?;
+                    shared.state.borrow_mut().depth = 0;
+                    return Err(Error::TransactionAborted);
+                }
+
                 let observation =
                     listener::control(&shared.name, || commit_ansi_transaction_sql(1).as_str().to_owned());
-                // A Postgres transaction whose statement failed rolls back on `COMMIT`.
-                let failed = is_transaction_failed(&mut conn).await;
                 let committed = Manager::commit(&mut conn).await;
                 listener::finish(observation, &committed);
                 let outcome = match &committed {
-                    Ok(()) if failed => TransactionOutcome::RolledBack,
                     Ok(()) => TransactionOutcome::Committed,
                     Err(samavaya_db::Error::Database(_)) => TransactionOutcome::RolledBack,
                     Err(_) => TransactionOutcome::Unknown,

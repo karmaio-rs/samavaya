@@ -316,19 +316,58 @@ fn observers_report_how_transactions_end() {
         drop(tx);
         assert_eq!(outer.outcome(), Some(RolledBack));
 
-        // A Postgres transaction whose statement failed rolls back on commit.
+        Ok(())
+    });
+}
+
+#[test]
+fn postgres_refuses_to_commit_after_a_failed_statement() {
+    each_target("aborted", async |t| {
         #[cfg(feature = "postgres")]
         if conn().kind() == AnyKind::Postgres {
-            let mut observer = None;
-            let _ = db::transaction(async |tx| {
-                observer = Some(tx.observe());
+            let fail = async |tx: &mut db::Transaction<'_>| {
                 let failed = raw_sql("SELECT * FROM missing_table").execute(&mut *tx).await;
                 assert!(failed.is_err());
+            };
+
+            // The closure swallows the error: the commit fails, and nothing is kept.
+            let ran = Rc::new(RefCell::new(Vec::new()));
+            let mut observer = None;
+            let result = db::transaction(async |tx| {
+                observer = Some(tx.observe());
+                t.insert(&mut *tx, 1).await?;
+                tx.after_commit(record_attempt(&ran, 1));
+                fail(tx).await;
                 Ok(())
             })
             .await;
-            assert_eq!(observer.unwrap().outcome(), Some(RolledBack));
+            assert!(matches!(result, Err(Error::TransactionAborted)), "{result:?}");
+            assert_eq!(observer.unwrap().outcome(), Some(db::TransactionOutcome::RolledBack));
+            assert!(ran.borrow().is_empty(), "after-commit work doesn't run");
+            assert_eq!(t.ids(&conn()).await?, [] as [i64; 0]);
+
+            // By hand too, and the connection is usable afterwards.
+            let mut tx = db::begin().await?;
+            fail(&mut tx).await;
+            assert!(matches!(tx.commit().await, Err(Error::TransactionAborted)));
+            t.insert(&conn(), 2).await?;
+
+            // A statement that fails in a savepoint leaves the transaction around it whole.
+            db::transaction(async |tx| {
+                t.insert(&mut *tx, 3).await?;
+                let failed: Result<()> = tx
+                    .transaction(async |sp| {
+                        fail(sp).await;
+                        Err(Error::other("undo"))
+                    })
+                    .await;
+                assert!(failed.is_err());
+                t.insert(&mut *tx, 4).await
+            })
+            .await?;
+            assert_eq!(t.ids(&conn()).await?, [2, 3, 4]);
         }
+        let _ = t;
         Ok(())
     });
 }
