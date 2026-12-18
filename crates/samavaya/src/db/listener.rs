@@ -53,7 +53,7 @@ pub struct QueryInfo {
     /// The SQL as sent, with placeholders.
     pub sql: String,
     /// The bound values, in placeholder order. Raw driver queries, such as
-    /// [`raw_sql`](samavaya_db::raw_sql) run on a [`Connection`](super::Connection), report none:
+    /// [`raw_sql`](fn@samavaya_db::raw_sql) run on a [`Connection`](super::Connection), report none:
     /// the driver encodes their values before samavaya sees them.
     pub bindings: Vec<Binding>,
     /// How long it took, from sending it to receiving its last row, not counting the wait for a
