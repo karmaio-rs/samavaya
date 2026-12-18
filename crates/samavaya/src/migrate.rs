@@ -87,7 +87,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::rc::Rc;
 
 use samavaya_db::any::{Any, AnyConnection, AnyRow};
@@ -591,7 +591,8 @@ struct Run<'m> {
 impl Run<'_> {
     async fn query(&self, sql: &str, params: &[String]) -> Result<Vec<AnyRow>> {
         let mut conn = self.shared.lock().await?;
-        inspect::query(&mut conn, self.dialect, sql, params).await
+        let name = Some(self.shared.shared_name());
+        crate::db::listener::on_connection(name, pin!(inspect::query(&mut conn, self.dialect, sql, params))).await
     }
 
     async fn statement(&self, sql: &str, params: &[String]) -> Result<()> {
@@ -670,7 +671,8 @@ impl Run<'_> {
 
     async fn applied(&self) -> Result<Vec<Applied>> {
         let mut conn = self.shared.lock().await?;
-        read_applied(&mut conn, self.dialect, &self.table).await
+        let name = Some(self.shared.shared_name());
+        crate::db::listener::on_connection(name, pin!(read_applied(&mut conn, self.dialect, &self.table))).await
     }
 
     async fn migrate(&self) -> Result<Vec<String>> {

@@ -1,6 +1,7 @@
 //! Where a query runs: the default connection, a named one, a transaction, or a pool.
 
 use std::fmt;
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -8,7 +9,7 @@ use samavaya_db::any::{Any, AnyPool};
 
 use crate::backend::Backend;
 use crate::db::transaction::Shared;
-use crate::db::{self, Connection, Transaction, registry, scope};
+use crate::db::{self, Connection, Transaction, listener, registry, scope};
 use crate::error::{Error, Result};
 
 /// Where a query runs, for [`Builder::on`](super::Builder::on): a [`Connection`], a
@@ -172,7 +173,8 @@ impl<DB: Backend> TargetRef<DB> for AnyPool {
 pub(crate) enum Resolved<DB: Backend> {
     /// A transaction's connection; the level, if the query was given the transaction itself.
     Shared(Rc<Shared>, Option<usize>),
-    Pool(DB::Pool),
+    /// A pool, and the registry name of its connection, if it has one.
+    Pool(DB::Pool, Option<Arc<str>>),
 }
 
 fn wrong_backend<DB: Backend>(connection: &str) -> Error {
@@ -193,10 +195,10 @@ impl<DB: Backend> On<DB> {
             Self::Transaction { shared, depth } => return Ok(Resolved::Shared(shared.clone(), Some(*depth))),
             Self::AnyPool(pool) => {
                 return DB::pool(pool)
-                    .map(Resolved::Pool)
+                    .map(|pool| Resolved::Pool(pool, None))
                     .ok_or_else(|| wrong_backend::<DB>("(pool)"));
             }
-            Self::Pool(pool) => return Ok(Resolved::Pool(pool.clone())),
+            Self::Pool(pool) => return Ok(Resolved::Pool(pool.clone(), None)),
         };
 
         if let Some(shared) = scope::transaction_for(&entry.name) {
@@ -204,7 +206,7 @@ impl<DB: Backend> On<DB> {
         }
 
         DB::pool(&entry.pool)
-            .map(Resolved::Pool)
+            .map(|pool| Resolved::Pool(pool, Some(entry.name.clone())))
             .ok_or_else(|| wrong_backend::<DB>(&entry.name))
     }
 
@@ -222,11 +224,11 @@ impl<DB: Backend> On<DB> {
                     return Err(Error::TransactionFinished);
                 }
                 let conn = DB::connection(&mut conn).ok_or_else(|| wrong_backend::<DB>(shared.name()))?;
-                f(conn, true).await
+                listener::on_connection(Some(shared.shared_name()), pin!(f(conn, true))).await
             }
-            Resolved::Pool(pool) => {
+            Resolved::Pool(pool, name) => {
                 let mut conn = DB::acquire(&pool).await?;
-                f(&mut conn, false).await
+                listener::on_connection(name, pin!(f(&mut conn, false))).await
             }
         }
     }

@@ -571,15 +571,15 @@ impl<M: Model> CreateBuilder<M> {
                         expr: ast::Expr::All(None),
                         alias: None,
                     }];
-                    let (sql, arguments) = compile_for::<M::Db>(conn, &Statement::Insert(insert))?;
-                    return M::Db::fetch_optional(conn, sql, arguments)
+                    let compiled = compile_for::<M::Db>(conn, &Statement::Insert(insert))?;
+                    return M::Db::fetch_optional(conn, compiled)
                         .await?
                         .ok_or_else(|| samavaya_db::Error::RowNotFound.into());
                 }
 
                 // MySQL has no `RETURNING`: read the row back by its key.
-                let (sql, arguments) = compile_for::<M::Db>(conn, &Statement::Insert(insert))?;
-                let result = M::Db::execute(conn, sql, arguments).await?;
+                let compiled = compile_for::<M::Db>(conn, &Statement::Insert(insert))?;
+                let result = M::Db::execute(conn, compiled).await?;
                 let key = match key {
                     Some(key) => key,
                     None => {
@@ -590,9 +590,9 @@ impl<M: Model> CreateBuilder<M> {
                     }
                 };
                 let select = with_trashed::<M>().filter(Column::<M, M::Key>::new(M::TABLE, M::KEY).expr().eq(key));
-                let (sql, arguments) =
+                let compiled =
                     compile_for::<M::Db>(conn, &Statement::Query(ast::Query::Select(Box::new(select.select))))?;
-                M::Db::fetch_optional(conn, sql, arguments)
+                M::Db::fetch_optional(conn, compiled)
                     .await?
                     .ok_or_else(|| samavaya_db::Error::RowNotFound.into())
             })

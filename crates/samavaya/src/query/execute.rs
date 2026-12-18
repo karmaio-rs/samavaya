@@ -1,6 +1,7 @@
 //! Running queries: reading rows, aggregates, streams, and writes.
 
 use std::any::Any as AnyType;
+use std::pin::pin;
 use std::rc::Rc;
 
 use karmaio::stream::Stream;
@@ -14,22 +15,30 @@ use super::typed::{ColumnOf, Reader, SumOf};
 use super::values::{IntoRows, Values};
 
 use crate::backend::{Backend, Dialect};
+use crate::db::listener;
 use crate::db::stream::{TryAsyncStream, Yielder};
 use crate::error::{Error, Result};
 use crate::sql::ast::{
     self, Aggregate, Assignment, Cast, ColumnRef, Condition, Conflict, ConflictAction, Delete, Distinct, Insert,
     InsertSource, Name, Select, Selection, Source, Statement, Table, Update,
 };
-use crate::sql::{Value, compile};
+use crate::sql::{Compiled, Value, compile, compile_noting};
 
-/// Compiles `statement` for `conn`.
+/// Compiles `statement` for `conn`, noting its bound values' types while a query listener is
+/// registered.
 pub(crate) fn compile_for<DB: Backend>(
     conn: &DB::Connection,
     statement: &Statement<Value<DB>>,
-) -> Result<(String, DB::Arguments)> {
+) -> Result<Compiled<DB>> {
     let mut arguments = DB::arguments(conn);
-    let sql = compile(statement, DB::dialect(conn), &mut arguments)?;
-    Ok((sql, arguments))
+    let mut bindings = Vec::new();
+    let noting = listener::listening().then_some(&mut bindings);
+    let sql = compile_noting(statement, DB::dialect(conn), &mut arguments, noting)?;
+    Ok(Compiled {
+        sql,
+        arguments,
+        bindings,
+    })
 }
 
 fn query<DB: Backend>(select: Select<Value<DB>>) -> Statement<Value<DB>> {
@@ -622,8 +631,8 @@ impl<M, DB: Backend> Builder<M, DB> {
             .run(async |conn| {
                 let mut insert = insert;
                 if DB::dialect(conn) == Dialect::MySql {
-                    let (sql, arguments) = compile_for::<DB>(conn, &Statement::Insert(insert))?;
-                    let result = DB::execute(conn, sql, arguments).await?;
+                    let compiled = compile_for::<DB>(conn, &Statement::Insert(insert))?;
+                    let result = DB::execute(conn, compiled).await?;
                     return result
                         .last_insert_id()
                         .ok_or(Error::InvalidQuery("the insert returned no id"));
@@ -633,8 +642,8 @@ impl<M, DB: Backend> Builder<M, DB> {
                     expr: ast::Expr::Column(ColumnRef::new(None, key)),
                     alias: None,
                 }];
-                let (sql, arguments) = compile_for::<DB>(conn, &Statement::Insert(insert))?;
-                let row = DB::fetch_optional(conn, sql, arguments)
+                let compiled = compile_for::<DB>(conn, &Statement::Insert(insert))?;
+                let row = DB::fetch_optional(conn, compiled)
                     .await?
                     .ok_or(samavaya_db::Error::RowNotFound)?;
                 Ok(DB::first_i64(&row)?)
@@ -785,8 +794,8 @@ impl<M, DB: Backend> Builder<M, DB> {
 /// Runs `statement` on `on` and returns its rows.
 pub(crate) async fn fetch_all<DB: Backend>(on: &On<DB>, statement: &Statement<Value<DB>>) -> Result<Vec<DB::Row>> {
     on.run(async |conn| {
-        let (sql, arguments) = compile_for::<DB>(conn, statement)?;
-        Ok(DB::fetch_all(conn, sql, arguments).await?)
+        let compiled = compile_for::<DB>(conn, statement)?;
+        Ok(DB::fetch_all(conn, compiled).await?)
     })
     .await
 }
@@ -797,8 +806,8 @@ pub(crate) async fn fetch_optional<DB: Backend>(
     statement: &Statement<Value<DB>>,
 ) -> Result<Option<DB::Row>> {
     on.run(async |conn| {
-        let (sql, arguments) = compile_for::<DB>(conn, statement)?;
-        Ok(DB::fetch_optional(conn, sql, arguments).await?)
+        let compiled = compile_for::<DB>(conn, statement)?;
+        Ok(DB::fetch_optional(conn, compiled).await?)
     })
     .await
 }
@@ -806,8 +815,8 @@ pub(crate) async fn fetch_optional<DB: Backend>(
 /// Runs `statement` on `on` and returns the rows it affected.
 pub(crate) async fn execute<DB: Backend>(on: &On<DB>, statement: &Statement<Value<DB>>) -> Result<u64> {
     on.run(async |conn| {
-        let (sql, arguments) = compile_for::<DB>(conn, statement)?;
-        Ok(DB::execute(conn, sql, arguments).await?.rows_affected())
+        let compiled = compile_for::<DB>(conn, statement)?;
+        Ok(DB::execute(conn, compiled).await?.rows_affected())
     })
     .await
 }
@@ -829,11 +838,12 @@ where
                     connection: shared.name().to_owned(),
                     expected: <DB as samavaya_db::Database>::NAME,
                 })?;
-                stream_rows::<DB, T>(conn, &statement, &yielder).await
+                let name = Some(shared.shared_name());
+                listener::on_connection(name, pin!(stream_rows::<DB, T>(conn, &statement, &yielder))).await
             }
-            Resolved::Pool(pool) => {
+            Resolved::Pool(pool, name) => {
                 let mut conn = DB::acquire(&pool).await?;
-                stream_rows::<DB, T>(&mut conn, &statement, &yielder).await
+                listener::on_connection(name, pin!(stream_rows::<DB, T>(&mut conn, &statement, &yielder))).await
             }
         }
     })
@@ -848,8 +858,8 @@ async fn stream_rows<DB: Backend, T>(
 where
     T: for<'r> FromRow<'r, DB::Row>,
 {
-    let (sql, arguments) = compile_for::<DB>(conn, statement)?;
-    let mut rows = DB::fetch(conn, sql, arguments);
+    let compiled = compile_for::<DB>(conn, statement)?;
+    let mut rows = DB::fetch(conn, compiled);
     while let Some(row) = rows.next().await.transpose()? {
         yielder.r#yield(T::from_row(&row)?).await;
     }

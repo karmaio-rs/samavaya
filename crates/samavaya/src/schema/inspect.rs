@@ -7,8 +7,10 @@ use super::blueprint::{IntoColumns, IntoKeyName, KeyName};
 use super::{Schema, sqlite};
 use crate::backend::Dialect;
 use crate::backend::sealed::Sealed;
+use crate::db::listener::Binding;
 use crate::error::Result;
 use crate::query::parse_table;
+use crate::sql::Compiled;
 use crate::sql::ast::ddl::{ForeignAction, Generated};
 
 /// A column of a table, as the database describes it.
@@ -570,7 +572,14 @@ pub(crate) async fn query(
         }
         text.push_str(rest);
     }
-    Ok(Any::fetch_all(conn, text, arguments).await?)
+    // Every parameter binds as text.
+    let bindings = vec![Binding::of::<String>(); samavaya_db::Arguments::len(&arguments)];
+    let compiled = Compiled {
+        sql: text,
+        arguments,
+        bindings,
+    };
+    Ok(Any::fetch_all(conn, compiled).await?)
 }
 
 pub(crate) fn text(row: &AnyRow, name: &str) -> Result<String> {

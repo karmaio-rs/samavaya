@@ -6,6 +6,7 @@ use samavaya_db::Arguments;
 
 use crate::backend::Dialect;
 use crate::backend::sealed::Sealed;
+use crate::db::listener::Binding;
 use crate::sql::ast::{
     Aggregate, Arithmetic, Assignment, Cast, ColumnRef, Compare, Condition, ConflictAction, Delete, Distinct, Expr,
     Function, InList, Insert, InsertSource, JoinKind, JsonKey, LikeKind, LikePattern, Lock, LockMode, LockWait, Name,
@@ -23,10 +24,22 @@ pub(crate) fn compile<DB: Sealed>(
     dialect: Dialect,
     arguments: &mut DB::Arguments,
 ) -> Result<String> {
+    compile_noting(statement, dialect, arguments, None)
+}
+
+/// Compiles `statement` as [`compile`] does, adding each bound value's Rust type to `bindings`,
+/// for query listeners.
+pub(crate) fn compile_noting<DB: Sealed>(
+    statement: &Statement<Value<DB>>,
+    dialect: Dialect,
+    arguments: &mut DB::Arguments,
+    bindings: Option<&mut Vec<Binding>>,
+) -> Result<String> {
     let mut c = Compiler::<DB> {
         dialect,
         sql: String::with_capacity(128),
         arguments,
+        bindings,
     };
     match statement {
         Statement::Query(query) => c.query(query)?,
@@ -43,6 +56,7 @@ struct Compiler<'a, DB: Sealed> {
     dialect: Dialect,
     sql: String,
     arguments: &'a mut DB::Arguments,
+    bindings: Option<&'a mut Vec<Binding>>,
 }
 
 impl<DB: Sealed> Compiler<'_, DB> {
@@ -94,11 +108,19 @@ impl<DB: Sealed> Compiler<'_, DB> {
 
     fn value(&mut self, value: &Value<DB>) -> Result {
         value.bind(self.arguments).map_err(CompileError::Encode)?;
+        if let Some(bindings) = self.bindings.as_deref_mut() {
+            bindings.push(Binding {
+                type_name: value.type_name(),
+            });
+        }
         self.placeholder()
     }
 
     fn text_value(&mut self, text: String) -> Result {
         DB::bind_text(self.arguments, text).map_err(CompileError::Encode)?;
+        if let Some(bindings) = self.bindings.as_deref_mut() {
+            bindings.push(Binding::of::<String>());
+        }
         self.placeholder()
     }
 

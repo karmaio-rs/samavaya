@@ -41,12 +41,14 @@
 //! it does not inherit it: pass the transaction to the task explicitly instead.
 
 mod connection;
+pub(crate) mod listener;
 pub(crate) mod registry;
 pub(crate) mod scope;
 pub(crate) mod stream;
 pub(crate) mod transaction;
 
 pub use connection::Connection;
+pub use listener::{Binding, QueryInfo, listen};
 pub use registry::{register, set_default, unregister};
 pub use transaction::Transaction;
 

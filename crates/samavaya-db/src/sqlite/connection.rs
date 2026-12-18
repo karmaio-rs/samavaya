@@ -25,7 +25,7 @@ pub(crate) use handle::ConnectionHandle;
 
 use crate::sqlite::connection::establish::EstablishParams;
 use crate::sqlite::connection::worker::{ConnectionWorker, LentState};
-use crate::sqlite::options::OptimizeOnClose;
+use crate::sqlite::options::{OptimizeOnClose, SqliteTransactionMode};
 use crate::sqlite::statement::VirtualStatement;
 use crate::sqlite::{Sqlite, SqliteConnectOptions, SqliteError};
 
@@ -60,6 +60,7 @@ pub struct SqliteConnection {
     optimize_on_close: OptimizeOnClose,
     pub(crate) worker: ConnectionWorker,
     pub(crate) row_channel_size: usize,
+    transaction_mode: SqliteTransactionMode,
 }
 
 /// Direct access to a connection's SQLite handle, from [`SqliteConnection::lock_handle`].
@@ -211,7 +212,13 @@ impl SqliteConnection {
             optimize_on_close: options.optimize_on_close.clone(),
             worker,
             row_channel_size: options.row_channel_size,
+            transaction_mode: options.transaction_mode,
         })
+    }
+
+    /// How the connection's transactions begin, unless given a statement of their own.
+    pub fn transaction_mode(&self) -> SqliteTransactionMode {
+        self.transaction_mode
     }
 
     /// Lock the SQLite database handle out from the worker thread so direct SQLite API calls can

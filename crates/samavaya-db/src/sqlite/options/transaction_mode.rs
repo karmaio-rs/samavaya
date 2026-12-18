@@ -19,7 +19,8 @@ pub enum SqliteTransactionMode {
 }
 
 impl SqliteTransactionMode {
-    pub(crate) fn begin_sql(self) -> &'static str {
+    /// The statement that begins a transaction in this mode.
+    pub fn begin_sql(self) -> &'static str {
         match self {
             SqliteTransactionMode::Deferred => "BEGIN DEFERRED",
             SqliteTransactionMode::Immediate => "BEGIN IMMEDIATE",

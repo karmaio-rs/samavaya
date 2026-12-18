@@ -8,9 +8,10 @@ use std::fmt;
 use std::rc::Rc;
 
 use samavaya_db::error::BoxDynError;
-use samavaya_db::{Arguments, Database, Encode, Type};
+use samavaya_db::{Arguments, AssertSqlSafe, Database, Encode, Type};
 
 use crate::backend::Dialect;
+use crate::db::listener::{Binding, Observation};
 
 pub(crate) mod ast;
 mod compile;
@@ -21,9 +22,9 @@ mod live_tests;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use compile::compile;
 #[cfg(all(feature = "schema", feature = "_backend"))]
 pub(crate) use compile::push_ident;
+pub(crate) use compile::{compile, compile_noting};
 
 /// A value bound to a query, encoded by the driver when the query runs.
 pub(crate) trait Bind<DB: Database> {
@@ -46,6 +47,8 @@ pub struct Value<DB: Database> {
     /// Text bound without a type ([`Untyped`](samavaya_db::types::Untyped)), which a
     /// polymorphic function on Postgres can't type.
     untyped: bool,
+    /// The value's Rust type, for query listeners.
+    type_name: &'static str,
 }
 
 impl<DB: Database> Value<DB> {
@@ -53,6 +56,7 @@ impl<DB: Database> Value<DB> {
         Self {
             value: Rc::new(value),
             untyped: false,
+            type_name: std::any::type_name::<T>(),
         }
     }
 
@@ -61,6 +65,8 @@ impl<DB: Database> Value<DB> {
         Self {
             value: Rc::new(value),
             untyped: true,
+            // Untyped values are text.
+            type_name: std::any::type_name::<String>(),
         }
     }
 
@@ -69,7 +75,13 @@ impl<DB: Database> Value<DB> {
         Value {
             value: Rc::new(bind),
             untyped: self.untyped,
+            type_name: self.type_name,
         }
+    }
+
+    /// The value's Rust type.
+    pub(crate) fn type_name(&self) -> &'static str {
+        self.type_name
     }
 
     pub(crate) fn is_untyped(&self) -> bool {
@@ -86,6 +98,7 @@ impl<DB: Database> Clone for Value<DB> {
         Self {
             value: Rc::clone(&self.value),
             untyped: self.untyped,
+            type_name: self.type_name,
         }
     }
 }
@@ -93,6 +106,25 @@ impl<DB: Database> Clone for Value<DB> {
 impl<DB: Database> fmt::Debug for Value<DB> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Value(..)")
+    }
+}
+
+/// A statement compiled for one connection, ready to run.
+pub struct Compiled<DB: Database> {
+    pub(crate) sql: String,
+    pub(crate) arguments: DB::Arguments,
+    /// The bound values' Rust types, collected only while a query listener is registered.
+    pub(crate) bindings: Vec<Binding>,
+}
+
+impl<DB: Database> Compiled<DB> {
+    /// Starts timing the statement for query listeners, and returns it in the form the driver
+    /// runs.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn start(self) -> (Option<Observation>, (AssertSqlSafe<String>, Option<DB::Arguments>)) {
+        let bindings = self.bindings;
+        let observation = Observation::start(&self.sql, move || bindings);
+        (observation, (AssertSqlSafe(self.sql), Some(self.arguments)))
     }
 }
 

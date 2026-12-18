@@ -98,7 +98,8 @@ pub trait FullText: Backend {}
 
 #[cfg(feature = "_backend")]
 use {
-    crate::sql::Value,
+    crate::db::listener::{self, Observation, Observed},
+    crate::sql::{Compiled, Value},
     karmaio::stream::Stream,
     samavaya_db::any::{Any, AnyConnection, AnyPool},
     std::ops::DerefMut,
@@ -171,29 +172,25 @@ pub(crate) mod sealed {
         #[cfg(feature = "_backend")]
         async fn fetch_all(
             conn: &mut Self::Connection,
-            sql: String,
-            arguments: Self::Arguments,
+            query: Compiled<Self>,
         ) -> Result<Vec<Self::Row>, samavaya_db::Error>;
 
         #[cfg(feature = "_backend")]
         async fn fetch_optional(
             conn: &mut Self::Connection,
-            sql: String,
-            arguments: Self::Arguments,
+            query: Compiled<Self>,
         ) -> Result<Option<Self::Row>, samavaya_db::Error>;
 
         #[cfg(feature = "_backend")]
         async fn execute(
             conn: &mut Self::Connection,
-            sql: String,
-            arguments: Self::Arguments,
+            query: Compiled<Self>,
         ) -> Result<Self::QueryResult, samavaya_db::Error>;
 
         #[cfg(feature = "_backend")]
         fn fetch(
             conn: &mut Self::Connection,
-            sql: String,
-            arguments: Self::Arguments,
+            query: Compiled<Self>,
         ) -> impl Stream<Item = Result<Self::Row, samavaya_db::Error>>;
 
         /// Runs SQL without preparing it, so it may hold several statements.
@@ -240,34 +237,40 @@ macro_rules! run_methods {
     () => {
         async fn fetch_all(
             conn: &mut Self::Connection,
-            sql: String,
-            arguments: Self::Arguments,
+            query: Compiled<Self>,
         ) -> Result<Vec<Self::Row>, samavaya_db::Error> {
-            samavaya_db::Executor::fetch_all(conn, (samavaya_db::AssertSqlSafe(sql), Some(arguments))).await
+            let (observation, statement) = query.start();
+            let result = samavaya_db::Executor::fetch_all(conn, statement).await;
+            listener::finish(observation, &result);
+            result
         }
 
         async fn fetch_optional(
             conn: &mut Self::Connection,
-            sql: String,
-            arguments: Self::Arguments,
+            query: Compiled<Self>,
         ) -> Result<Option<Self::Row>, samavaya_db::Error> {
-            samavaya_db::Executor::fetch_optional(conn, (samavaya_db::AssertSqlSafe(sql), Some(arguments))).await
+            let (observation, statement) = query.start();
+            let result = samavaya_db::Executor::fetch_optional(conn, statement).await;
+            listener::finish(observation, &result);
+            result
         }
 
         async fn execute(
             conn: &mut Self::Connection,
-            sql: String,
-            arguments: Self::Arguments,
+            query: Compiled<Self>,
         ) -> Result<Self::QueryResult, samavaya_db::Error> {
-            samavaya_db::Executor::execute(conn, (samavaya_db::AssertSqlSafe(sql), Some(arguments))).await
+            let (observation, statement) = query.start();
+            let result = samavaya_db::Executor::execute(conn, statement).await;
+            listener::finish(observation, &result);
+            result
         }
 
         fn fetch(
             conn: &mut Self::Connection,
-            sql: String,
-            arguments: Self::Arguments,
+            query: Compiled<Self>,
         ) -> impl Stream<Item = Result<Self::Row, samavaya_db::Error>> {
-            samavaya_db::Executor::fetch(conn, (samavaya_db::AssertSqlSafe(sql), Some(arguments)))
+            let (observation, statement) = query.start();
+            Observed::new(samavaya_db::Executor::fetch(conn, statement), observation)
         }
 
         fn get_i64(row: &Self::Row, name: &str) -> Result<i64, samavaya_db::Error> {
@@ -275,10 +278,12 @@ macro_rules! run_methods {
         }
 
         async fn execute_unprepared(conn: &mut Self::Connection, sql: String) -> Result<(), samavaya_db::Error> {
-            samavaya_db::raw_sql(samavaya_db::AssertSqlSafe(sql))
+            let observation = Observation::start(&sql, Vec::new);
+            let result = samavaya_db::raw_sql(samavaya_db::AssertSqlSafe(sql))
                 .execute(conn)
-                .await?;
-            Ok(())
+                .await;
+            listener::finish(observation, &result);
+            result.map(drop)
         }
 
         fn int(value: i64) -> Value<Self> {

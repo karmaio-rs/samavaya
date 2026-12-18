@@ -14,9 +14,12 @@ use karmaio::stream::Stream;
 use karmaio::sync::local::{Mutex, MutexGuard};
 use samavaya_db::any::{Any, AnyConnection, AnyPoolConnection, AnyQueryResult, AnyRow, AnyStatement, AnyTypeInfo};
 use samavaya_db::sql_str::SqlStr;
-use samavaya_db::transaction::TransactionManager;
+use samavaya_db::transaction::{
+    TransactionManager, begin_ansi_transaction_sql, commit_ansi_transaction_sql, rollback_ansi_transaction_sql,
+};
 use samavaya_db::{Database, Either, Execute, Executor};
 
+use super::listener;
 use super::registry::Entry;
 use super::scope::{self, Frame, Kind};
 use super::stream::{TryAsyncStream, try_stream};
@@ -66,6 +69,11 @@ fn busy() -> samavaya_db::Error {
 impl Shared {
     pub(crate) fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The connection's name, shared.
+    pub(crate) fn shared_name(&self) -> Arc<str> {
+        self.name.clone()
     }
 
     /// Whether the level `depth` is still open.
@@ -164,8 +172,12 @@ impl Shared {
             parent: PhantomData,
         };
 
+        let observation = listener::control(&self.name, || begin_sql(&mut conn, statement.as_ref(), depth - 1));
         match Manager::begin(&mut conn, statement).await {
-            Ok(()) => Ok(tx),
+            Ok(()) => {
+                listener::finish(observation, &Ok::<(), ()>(()));
+                Ok(tx)
+            }
             Err(error) => {
                 // The driver restores its depth before failing: there is nothing to roll back.
                 tx.open = false;
@@ -190,6 +202,23 @@ impl Shared {
             Ok(())
         }
     }
+}
+
+/// The statement that begins a level above the `open` levels on `conn`: `statement` if given,
+/// else the driver's own.
+fn begin_sql(conn: &mut AnyConnection, statement: Option<&SqlStr>, open: usize) -> String {
+    if let Some(statement) = statement {
+        return statement.as_str().to_owned();
+    }
+    #[cfg(feature = "_sqlite")]
+    if open == 0
+        && let Some(sqlite) = conn.as_sqlite()
+    {
+        return sqlite.transaction_mode().begin_sql().to_owned();
+    }
+    #[cfg(not(feature = "_sqlite"))]
+    let _ = conn;
+    begin_ansi_transaction_sql(open).as_str().to_owned()
 }
 
 impl Drop for Shared {
@@ -227,21 +256,37 @@ impl Target {
         }
     }
 
+    /// The registry name of the connection.
+    fn name(&self) -> &Arc<str> {
+        match self {
+            Self::Transaction(shared) => &shared.name,
+            Self::Pool(entry) => &entry.name,
+        }
+    }
+
     pub(crate) fn fetch_many<'q, E>(self, query: E) -> TryAsyncStream<'q, Either<AnyQueryResult, AnyRow>>
     where
         E: 'q + Execute<'q, Any>,
     {
-        match self {
-            Self::Transaction(shared) => shared.fetch_many(query),
-            Self::Pool(entry) => try_stream! {
-                let mut stream = entry.pool.fetch_many(query);
-
-                while let Some(step) = stream.next().await.transpose()? {
-                    r#yield!(step);
+        let (query, note) = listener::note(query, self.name());
+        try_stream! {
+            match self {
+                Self::Transaction(shared) => {
+                    let mut stream = shared.fetch_many(query);
+                    while let Some(step) = stream.next().await.transpose()? {
+                        r#yield!(step);
+                    }
                 }
+                Self::Pool(entry) => {
+                    let mut stream = entry.pool.fetch_many(query);
+                    while let Some(step) = stream.next().await.transpose()? {
+                        r#yield!(step);
+                    }
+                }
+            }
+            note.finish(&Ok::<(), ()>(()));
 
-                Ok(())
-            },
+            Ok(())
         }
     }
 
@@ -249,30 +294,39 @@ impl Target {
     where
         E: 'q + Execute<'q, Any>,
     {
-        match self {
+        let (query, note) = listener::note(query, self.name());
+        let result = match self {
             Self::Transaction(shared) => shared.lock().await?.execute(query).await,
             Self::Pool(entry) => entry.pool.execute(query).await,
-        }
+        };
+        note.finish(&result);
+        result
     }
 
     pub(crate) async fn fetch_all<'q, E>(self, query: E) -> Result<Vec<AnyRow>, samavaya_db::Error>
     where
         E: 'q + Execute<'q, Any>,
     {
-        match self {
+        let (query, note) = listener::note(query, self.name());
+        let result = match self {
             Self::Transaction(shared) => shared.lock().await?.fetch_all(query).await,
             Self::Pool(entry) => entry.pool.fetch_all(query).await,
-        }
+        };
+        note.finish(&result);
+        result
     }
 
     pub(crate) async fn fetch_optional<'q, E>(self, query: E) -> Result<Option<AnyRow>, samavaya_db::Error>
     where
         E: 'q + Execute<'q, Any>,
     {
-        match self {
+        let (query, note) = listener::note(query, self.name());
+        let result = match self {
             Self::Transaction(shared) => shared.lock().await?.fetch_optional(query).await,
             Self::Pool(entry) => entry.pool.fetch_optional(query).await,
-        }
+        };
+        note.finish(&result);
+        result
     }
 
     pub(crate) async fn prepare_with(
@@ -388,7 +442,12 @@ impl Transaction<'_> {
                 Ordering::Equal => {}
             }
 
-            Manager::commit(&mut conn).await?;
+            let depth = self.depth;
+            let observation =
+                listener::control(&shared.name, || commit_ansi_transaction_sql(depth).as_str().to_owned());
+            let committed = Manager::commit(&mut conn).await;
+            listener::finish(observation, &committed);
+            committed?;
             self.open = false;
 
             let mut state = shared.state.borrow_mut();
@@ -416,7 +475,11 @@ impl Transaction<'_> {
                     return Err(Error::SavepointOpen);
                 }
 
-                Manager::commit(&mut conn).await?;
+                let observation =
+                    listener::control(&shared.name, || commit_ansi_transaction_sql(1).as_str().to_owned());
+                let committed = Manager::commit(&mut conn).await;
+                listener::finish(observation, &committed);
+                committed?;
                 shared.state.borrow_mut().depth = 0;
             }
 
@@ -469,7 +532,13 @@ impl Transaction<'_> {
             }
         }
 
-        Manager::rollback(&mut conn).await?;
+        let depth = self.depth;
+        let observation = listener::control(&shared.name, || {
+            rollback_ansi_transaction_sql(depth).as_str().to_owned()
+        });
+        let rolled_back = Manager::rollback(&mut conn).await;
+        listener::finish(observation, &rolled_back);
+        rolled_back?;
         self.open = false;
         shared.state.borrow_mut().depth -= 1;
         Ok(())
@@ -534,7 +603,7 @@ impl<'c> Executor<'c> for &'c mut Transaction<'_> {
     where
         E: 'q + Execute<'q, Any>,
     {
-        self.shared.clone().fetch_many(query)
+        Target::Transaction(self.shared.clone()).fetch_many(query)
     }
 
     async fn execute<'q, E>(self, query: E) -> Result<AnyQueryResult, samavaya_db::Error>

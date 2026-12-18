@@ -192,9 +192,11 @@ where
 }
 
 /// Returns the statement that begins a transaction at `depth`: `BEGIN` at depth 0, otherwise a
-/// savepoint.
+/// savepoint. Every backend sends these, except that a SQLite transaction begins with its
+/// connection's [`SqliteTransactionMode`](crate::sqlite::SqliteTransactionMode), unless given a
+/// statement of its own.
 #[cfg(feature = "_backend")]
-pub(crate) fn begin_ansi_transaction_sql(depth: usize) -> SqlStr {
+pub fn begin_ansi_transaction_sql(depth: usize) -> SqlStr {
     if depth == 0 {
         SqlStr::from_static("BEGIN")
     } else {
@@ -206,7 +208,7 @@ pub(crate) fn begin_ansi_transaction_sql(depth: usize) -> SqlStr {
 
 /// Returns the statement that commits the transaction at `depth`, or releases its savepoint.
 #[cfg(feature = "_backend")]
-pub(crate) fn commit_ansi_transaction_sql(depth: usize) -> SqlStr {
+pub fn commit_ansi_transaction_sql(depth: usize) -> SqlStr {
     if depth == 1 {
         SqlStr::from_static("COMMIT")
     } else {
@@ -219,7 +221,7 @@ pub(crate) fn commit_ansi_transaction_sql(depth: usize) -> SqlStr {
 
 /// Returns the statement that rolls back the transaction at `depth`, or to its savepoint.
 #[cfg(feature = "_backend")]
-pub(crate) fn rollback_ansi_transaction_sql(depth: usize) -> SqlStr {
+pub fn rollback_ansi_transaction_sql(depth: usize) -> SqlStr {
     if depth == 1 {
         SqlStr::from_static("ROLLBACK")
     } else {
