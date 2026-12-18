@@ -190,7 +190,7 @@ fn a_per_core_cap_limits_this_core() {
 #[test]
 fn a_failed_ping_replaces_the_connection() {
     run(async {
-        let (pool, stats) = pool(options());
+        let (pool, stats) = pool(options().test_before_acquire_after(Duration::ZERO));
         drop(pool.acquire().await.expect("acquire"));
 
         stats.fail_pings.store(true, Ordering::SeqCst);
@@ -198,6 +198,19 @@ fn a_failed_ping_replaces_the_connection() {
         assert_eq!(conn.id, 1, "the broken connection was replaced");
         assert_eq!(stats.pings(), 1);
         assert_eq!(pool.size(), 1);
+    });
+}
+
+#[test]
+fn recently_used_connections_are_not_pinged() {
+    run(async {
+        let (pool, stats) = pool(options());
+        drop(pool.acquire().await.expect("acquire"));
+
+        stats.fail_pings.store(true, Ordering::SeqCst);
+        let conn = pool.acquire().await.expect("acquire");
+        assert_eq!(conn.id, 0, "the connection was reused without a ping");
+        assert_eq!(stats.pings(), 0);
     });
 }
 
