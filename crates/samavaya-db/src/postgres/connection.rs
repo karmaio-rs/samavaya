@@ -167,6 +167,18 @@ impl PgConnection {
         }
     }
 
+    /// Whether a statement failed in the open transaction, outside a savepoint since rolled
+    /// back: the server then refuses every statement until the transaction ends, and its
+    /// `COMMIT` rolls back. Waits for the replies to statements already sent. Not in SQLx.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the connection fails while reading those replies.
+    pub async fn is_transaction_failed(&mut self) -> Result<bool, Error> {
+        self.wait_until_ready().await?;
+        Ok(matches!(self.inner.transaction_status, TransactionStatus::Error))
+    }
+
     pub(crate) async fn invalidate_cached_statement(&mut self, sql: &str, backend: bool) -> Result<(), Error> {
         self.wait_until_ready().await?;
 

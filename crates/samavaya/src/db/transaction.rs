@@ -20,6 +20,7 @@ use samavaya_db::transaction::{
 use samavaya_db::{Database, Either, Execute, Executor};
 
 use super::listener;
+use super::observer::{self, TransactionObserver, TransactionOutcome};
 use super::registry::Entry;
 use super::scope::{self, Frame, Kind};
 use super::stream::{TryAsyncStream, try_stream};
@@ -56,6 +57,8 @@ struct State {
     /// A query stream holds the connection.
     streaming: bool,
     deferred: Vec<Deferred>,
+    /// The observers of open levels, by the level whose outcome settles them.
+    observers: Vec<(usize, Rc<observer::State>)>,
 }
 
 /// The error for a query on a transaction whose connection a stream still holds: waiting for
@@ -122,9 +125,35 @@ impl Shared {
             state.rollback_to = Some(state.rollback_to.map_or(target, |t| t.min(target)));
             state.deferred.retain(|d| d.depth < depth);
         }
+        self.settle_observers(depth, TransactionOutcome::RolledBack);
 
         if let Ok(mut conn) = self.conn.try_lock() {
             self.settle(&mut conn);
+        }
+    }
+
+    /// An observer of the level `depth`.
+    pub(crate) fn observe(&self, depth: usize) -> TransactionObserver {
+        if !self.is_open(depth) {
+            return TransactionObserver::settled(TransactionOutcome::RolledBack);
+        }
+        let (observer, state) = TransactionObserver::pending();
+        self.state.borrow_mut().observers.push((depth, state));
+        observer
+    }
+
+    /// Settles the observers of the level `from` and the levels inside it.
+    fn settle_observers(&self, from: usize, outcome: TransactionOutcome) {
+        let settled: Vec<_> = {
+            let mut state = self.state.borrow_mut();
+            let (settled, open) = std::mem::take(&mut state.observers)
+                .into_iter()
+                .partition(|(depth, _)| *depth >= from);
+            state.observers = open;
+            settled
+        };
+        for (_, observer) in settled {
+            observer.resolve(outcome);
         }
     }
 
@@ -221,6 +250,17 @@ fn begin_sql(conn: &mut AnyConnection, statement: Option<&SqlStr>, open: usize) 
     begin_ansi_transaction_sql(open).as_str().to_owned()
 }
 
+/// Whether `conn` is a Postgres connection whose open transaction had a statement fail. A
+/// connection that fails to say is left to the commit, which then fails too.
+async fn is_transaction_failed(conn: &mut AnyConnection) -> bool {
+    #[cfg(feature = "postgres")]
+    if let Some(conn) = conn.as_postgres() {
+        return conn.is_transaction_failed().await.unwrap_or(false);
+    }
+    let _ = conn;
+    false
+}
+
 impl Drop for Shared {
     fn drop(&mut self) {
         // Roll back whatever is still open before the connection goes back to its pool.
@@ -228,6 +268,7 @@ impl Drop for Shared {
         for _ in 0..self.state.get_mut().depth {
             Manager::start_rollback(conn);
         }
+        self.settle_observers(1, TransactionOutcome::RolledBack);
     }
 }
 
@@ -453,9 +494,12 @@ impl Transaction<'_> {
             let mut state = shared.state.borrow_mut();
             state.depth -= 1;
 
-            // The savepoint's work now waits for the level around it.
+            // The savepoint's work and observers now wait for the level around it.
             for deferred in &mut state.deferred {
                 deferred.depth = deferred.depth.min(self.depth - 1);
+            }
+            for (depth, _) in &mut state.observers {
+                *depth = (*depth).min(self.depth - 1);
             }
 
             return Ok(());
@@ -477,8 +521,17 @@ impl Transaction<'_> {
 
                 let observation =
                     listener::control(&shared.name, || commit_ansi_transaction_sql(1).as_str().to_owned());
+                // A Postgres transaction whose statement failed rolls back on `COMMIT`.
+                let failed = is_transaction_failed(&mut conn).await;
                 let committed = Manager::commit(&mut conn).await;
                 listener::finish(observation, &committed);
+                let outcome = match &committed {
+                    Ok(()) if failed => TransactionOutcome::RolledBack,
+                    Ok(()) => TransactionOutcome::Committed,
+                    Err(samavaya_db::Error::Database(_)) => TransactionOutcome::RolledBack,
+                    Err(_) => TransactionOutcome::Unknown,
+                };
+                shared.settle_observers(1, outcome);
                 committed?;
                 shared.state.borrow_mut().depth = 0;
             }
@@ -516,6 +569,8 @@ impl Transaction<'_> {
         let shared = self.shared.clone();
         let mut conn = shared.lock().await?;
 
+        shared.settle_observers(self.depth, TransactionOutcome::RolledBack);
+
         // Savepoints still open inside this level go first.
         {
             let mut state = shared.state.borrow_mut();
@@ -542,6 +597,27 @@ impl Transaction<'_> {
         self.open = false;
         shared.state.borrow_mut().depth -= 1;
         Ok(())
+    }
+
+    /// Observes how this transaction or savepoint ends. A savepoint's outcome follows the levels
+    /// around it: see [`TransactionObserver`].
+    ///
+    /// ```
+    /// # use samavaya::db::{self, TransactionOutcome};
+    /// # async fn example() -> samavaya::Result<()> {
+    /// let mut tx = db::begin().await?;
+    /// let savepoint = tx.begin().await?;
+    /// let observer = savepoint.observe();
+    ///
+    /// savepoint.commit().await?;
+    /// assert_eq!(observer.outcome(), None);
+    ///
+    /// tx.rollback().await?;
+    /// assert_eq!(observer.wait().await, TransactionOutcome::RolledBack);
+    /// # Ok(()) }
+    /// ```
+    pub fn observe(&self) -> TransactionObserver {
+        self.shared.observe(self.depth)
     }
 
     /// A frame that makes ambient queries on this connection join this level.

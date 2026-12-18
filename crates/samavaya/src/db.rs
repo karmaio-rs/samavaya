@@ -42,6 +42,7 @@
 
 mod connection;
 pub(crate) mod listener;
+mod observer;
 pub(crate) mod registry;
 pub(crate) mod scope;
 pub(crate) mod stream;
@@ -49,6 +50,7 @@ pub(crate) mod transaction;
 
 pub use connection::Connection;
 pub use listener::{Binding, QueryInfo, listen};
+pub use observer::{TransactionObserver, TransactionOutcome};
 pub use registry::{register, set_default, unregister};
 pub use transaction::Transaction;
 
@@ -189,6 +191,31 @@ pub fn using_connection<F: Future>(name: &str, future: F) -> impl Future<Output 
         let frame = scope::push(scope::Kind::Default(name));
         scope::run(Some(frame), future).await
     }
+}
+
+/// Observes how the current transaction ends: the innermost one whose closure or
+/// [`scope`](Transaction::scope) is running, on any connection. Returns `None` outside a
+/// transaction.
+///
+/// Inside a savepoint, the observer follows the savepoint: see [`TransactionObserver`].
+///
+/// ```
+/// # use samavaya::db::{self, TransactionOutcome};
+/// # async fn example() -> samavaya::Result<()> {
+/// db::transaction(async |_| {
+///     let observer = db::observe_transaction().expect("in a transaction");
+///     karmaio::runtime::spawn_local(async move {
+///         if observer.wait().await == TransactionOutcome::Committed {
+///             // Notify others of the change.
+///         }
+///     });
+///     Ok(())
+/// })
+/// .await
+/// # }
+/// ```
+pub fn observe_transaction() -> Option<TransactionObserver> {
+    scope::innermost_transaction().map(|(shared, depth)| shared.observe(depth))
 }
 
 /// Runs `work` once the current transaction commits, or now if no transaction is open.

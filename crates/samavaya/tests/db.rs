@@ -141,18 +141,25 @@ async fn fail_retryably(
     tx: &mut db::Transaction<'_>,
     other: &mut samavaya::driver::any::AnyPoolConnection,
 ) -> Result<()> {
-    let sql = match conn().kind() {
-        AnyKind::Postgres => "DO $$ BEGIN RAISE EXCEPTION 'conflict' USING ERRCODE = '40001'; END $$",
-        AnyKind::MySql => "SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213, MESSAGE_TEXT = 'deadlock'",
-        _ => {
-            let _ = tx;
-            raw_sql("INSERT INTO t_retries_busy (id) VALUES (1)")
-                .execute(&mut **other)
-                .await?;
-            return Ok(());
-        }
-    };
-    raw_sql(sql).execute(&mut *tx).await?;
+    let kind = conn().kind();
+    #[cfg(feature = "postgres")]
+    if kind == AnyKind::Postgres {
+        raw_sql("DO $$ BEGIN RAISE EXCEPTION 'conflict' USING ERRCODE = '40001'; END $$")
+            .execute(&mut *tx)
+            .await?;
+        return Ok(());
+    }
+    #[cfg(feature = "mysql")]
+    if kind == AnyKind::MySql {
+        raw_sql("SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213, MESSAGE_TEXT = 'deadlock'")
+            .execute(&mut *tx)
+            .await?;
+        return Ok(());
+    }
+    let _ = (tx, kind);
+    raw_sql("INSERT INTO t_retries_busy (id) VALUES (1)")
+        .execute(&mut **other)
+        .await?;
     Ok(())
 }
 
@@ -167,6 +174,7 @@ fn transactions_retry_after_retryable_errors() {
         )))
         .execute(&mut *other)
         .await?;
+        #[cfg(feature = "_sqlite")]
         if conn().kind() == AnyKind::Sqlite {
             raw_sql("PRAGMA busy_timeout = 0").execute(&mut *other).await?;
         }
@@ -247,6 +255,82 @@ fn record_attempt(log: &Rc<RefCell<Vec<i64>>>, attempt: i64) -> impl Future<Outp
         log.borrow_mut().push(attempt);
         Ok(())
     }
+}
+
+#[test]
+fn observers_report_how_transactions_end() {
+    use samavaya::db::TransactionOutcome::{Committed, RolledBack};
+
+    each_target("observers", async |t| {
+        assert!(db::observe_transaction().is_none());
+
+        // A commit, seen by a task spawned inside the transaction.
+        let mut waiter = None;
+        let observer = db::transaction(async |tx| {
+            let observer = db::observe_transaction().expect("in a transaction");
+            assert_eq!(observer.outcome(), None);
+            let watching = observer.clone();
+            waiter = Some(karmaio::runtime::spawn_local(async move { watching.wait().await }));
+            t.insert(&mut *tx, 1).await?;
+            Ok(observer)
+        })
+        .await?;
+        assert_eq!(observer.outcome(), Some(Committed));
+        assert_eq!(waiter.unwrap().await.expect("waiter"), Committed);
+
+        // An error rolls back.
+        let mut observer = None;
+        let result: Result<()> = db::transaction(async |_| {
+            observer = db::observe_transaction();
+            Err(Error::other("stop"))
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(observer.unwrap().wait().await, RolledBack);
+
+        // A committed savepoint waits for the transaction around it.
+        let mut tx = db::begin().await?;
+        let savepoint = tx.begin().await?;
+        let observer = savepoint.observe();
+        savepoint.commit().await?;
+        assert_eq!(observer.outcome(), None);
+        tx.commit().await?;
+        assert_eq!(observer.outcome(), Some(Committed));
+
+        let mut tx = db::begin().await?;
+        let savepoint = tx.begin().await?;
+        let observer = savepoint.observe();
+        savepoint.commit().await?;
+        tx.rollback().await?;
+        assert_eq!(observer.outcome(), Some(RolledBack));
+
+        // A savepoint rolled back settles at once; the transaction around it goes on.
+        let mut tx = db::begin().await?;
+        let outer = tx.observe();
+        let savepoint = tx.begin().await?;
+        let inner = savepoint.observe();
+        savepoint.rollback().await?;
+        assert_eq!((inner.outcome(), outer.outcome()), (Some(RolledBack), None));
+
+        // Dropping an open transaction rolls it back.
+        drop(tx);
+        assert_eq!(outer.outcome(), Some(RolledBack));
+
+        // A Postgres transaction whose statement failed rolls back on commit.
+        #[cfg(feature = "postgres")]
+        if conn().kind() == AnyKind::Postgres {
+            let mut observer = None;
+            let _ = db::transaction(async |tx| {
+                observer = Some(tx.observe());
+                let failed = raw_sql("SELECT * FROM missing_table").execute(&mut *tx).await;
+                assert!(failed.is_err());
+                Ok(())
+            })
+            .await;
+            assert_eq!(observer.unwrap().outcome(), Some(RolledBack));
+        }
+        Ok(())
+    });
 }
 
 #[test]
