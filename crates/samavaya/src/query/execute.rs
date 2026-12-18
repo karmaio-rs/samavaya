@@ -62,11 +62,11 @@ impl<M, DB: Backend> Builder<M, DB> {
     }
 
     pub(crate) async fn fetch_all(&self, select: Select<Value<DB>>) -> Result<Vec<DB::Row>> {
-        fetch_all(&self.on, &query(select)).await
+        fetch_all(&self.on, &query(select), self.writer).await
     }
 
     async fn fetch_optional(&self, select: Select<Value<DB>>) -> Result<Option<DB::Row>> {
-        fetch_optional(&self.on, &query(select)).await
+        fetch_optional(&self.on, &query(select), self.writer).await
     }
 
     async fn execute(&self, statement: Statement<Value<DB>>) -> Result<u64> {
@@ -341,7 +341,7 @@ impl<M, DB: Backend> Builder<M, DB> {
     where
         T: for<'r> FromRow<'r, DB::Row> + 'static,
     {
-        stream(self.on.clone(), query(self.select.clone()))
+        stream(self.on.clone(), query(self.select.clone()), self.writer)
     }
 
     /// Streams the rows in pages of `size`, one query per page, ordered by the query's order,
@@ -791,25 +791,40 @@ impl<M, DB: Backend> Builder<M, DB> {
     }
 }
 
-/// Runs `statement` on `on` and returns its rows.
-pub(crate) async fn fetch_all<DB: Backend>(on: &On<DB>, statement: &Statement<Value<DB>>) -> Result<Vec<DB::Row>> {
-    on.run(async |conn| {
+/// Runs `statement` on `on` and returns its rows: on a read replica if it's a read and `writer`
+/// isn't set.
+pub(crate) async fn fetch_all<DB: Backend>(
+    on: &On<DB>,
+    statement: &Statement<Value<DB>>,
+    writer: bool,
+) -> Result<Vec<DB::Row>> {
+    let fetch = async |conn: &mut DB::Connection| {
         let compiled = compile_for::<DB>(conn, statement)?;
         Ok(DB::fetch_all(conn, compiled).await?)
-    })
-    .await
+    };
+    if !writer && statement.is_read() {
+        on.read(fetch).await
+    } else {
+        on.run(fetch).await
+    }
 }
 
-/// Runs `statement` on `on` and returns its first row.
+/// Runs `statement` on `on` and returns its first row: on a read replica if it's a read and
+/// `writer` isn't set.
 pub(crate) async fn fetch_optional<DB: Backend>(
     on: &On<DB>,
     statement: &Statement<Value<DB>>,
+    writer: bool,
 ) -> Result<Option<DB::Row>> {
-    on.run(async |conn| {
+    let fetch = async |conn: &mut DB::Connection| {
         let compiled = compile_for::<DB>(conn, statement)?;
         Ok(DB::fetch_optional(conn, compiled).await?)
-    })
-    .await
+    };
+    if !writer && statement.is_read() {
+        on.read(fetch).await
+    } else {
+        on.run(fetch).await
+    }
 }
 
 /// Runs `statement` on `on` and returns the rows it affected.
@@ -823,12 +838,16 @@ pub(crate) async fn execute<DB: Backend>(on: &On<DB>, statement: &Statement<Valu
 
 /// Streams the rows of `statement` as `T`, holding one connection of `on` while the stream is
 /// open. Inside a transaction, its connection is busy meanwhile: other queries on it fail.
-pub(crate) fn stream<DB: Backend, T>(on: On<DB>, statement: Statement<Value<DB>>) -> TryAsyncStream<'static, T, Error>
+pub(crate) fn stream<DB: Backend, T>(
+    on: On<DB>,
+    statement: Statement<Value<DB>>,
+    writer: bool,
+) -> TryAsyncStream<'static, T, Error>
 where
     T: for<'r> FromRow<'r, DB::Row> + 'static,
 {
     TryAsyncStream::new(move |yielder: Yielder<T>| async move {
-        match on.resolve()? {
+        match on.resolve(!writer && statement.is_read())? {
             Resolved::Shared(shared, depth) => {
                 let (mut conn, _streaming) = shared.lock_for_stream().await?;
                 if depth.is_some_and(|depth| !shared.is_open(depth)) {

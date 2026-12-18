@@ -34,6 +34,14 @@
 //! # }
 //! ```
 //!
+//! # Read replicas
+//!
+//! A connection registered with [`Pools`] sends its reads to read replicas in turn, and its
+//! writes, locking reads and transactions to the writer. Wrap each request, job or command in
+//! [`db::sticky`](sticky) so that once it writes to a connection, its later reads there use the
+//! writer and see the write; [`db::read_from_writer`](read_from_writer) sends every read in a
+//! scope to the writer, and [`Builder::use_write_connection`] one query.
+//!
 //! # Scopes and tasks
 //!
 //! A transaction's closure (or [`Transaction::scope`]) and [`using_connection`] set a scope for
@@ -51,7 +59,7 @@ pub(crate) mod transaction;
 pub use connection::Connection;
 pub use listener::{Binding, QueryInfo, listen};
 pub use observer::{TransactionObserver, TransactionOutcome};
-pub use registry::{register, set_default, unregister};
+pub use registry::{Pools, register, set_default, unregister};
 pub use transaction::Transaction;
 
 #[doc(inline)]
@@ -123,6 +131,24 @@ pub(crate) fn default_entry() -> Result<std::rc::Rc<registry::Entry>> {
         Some(name) => registry::lookup(&name),
         None => registry::default_entry(),
     }
+}
+
+/// Runs `future` so that once it writes to a connection with read replicas, its later reads on
+/// that connection use the writer, and see its writes: wrap a request, job or command in it.
+///
+/// A write is any statement that isn't a read, a transaction, or a query through the driver's
+/// [`Executor`](samavaya_db::Executor). A connection registered with
+/// [`Pools::sticky(false)`](Pools::sticky) keeps reading from its replicas. Like
+/// [`using_connection`], the scope is set for each poll of `future`, so a task spawned inside it
+/// starts outside it.
+pub fn sticky<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    scope::run(Some(scope::push(scope::Kind::Sticky(Default::default()))), future)
+}
+
+/// Runs `future` with every read on the writer, as when a recent write elsewhere must be seen
+/// before the replicas catch up.
+pub fn read_from_writer<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    scope::run(Some(scope::push(scope::Kind::Writer)), future)
 }
 
 /// Runs `f` in a transaction on the default connection, which commits when `f` returns `Ok` and

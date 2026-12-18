@@ -177,7 +177,7 @@ impl Shared {
     pub(crate) async fn pin(entry: &Entry) -> Result<Rc<Shared>> {
         Ok(Rc::new(Shared {
             name: entry.name.clone(),
-            conn: Mutex::new(entry.pool.acquire().await?),
+            conn: Mutex::new(entry.writer().acquire().await?),
             state: RefCell::default(),
         }))
     }
@@ -293,7 +293,11 @@ impl Target {
     pub(crate) fn resolve(entry: &Rc<Entry>) -> Self {
         match scope::transaction_for(&entry.name) {
             Some(shared) => Self::Transaction(shared),
-            None => Self::Pool(entry.clone()),
+            None => {
+                // Its access isn't known: a write, for a sticky scope.
+                entry.writer();
+                Self::Pool(entry.clone())
+            }
         }
     }
 
@@ -403,7 +407,7 @@ impl Transaction<'_> {
     pub(crate) async fn begin_root(entry: &Entry) -> Result<Transaction<'static>> {
         let shared = Rc::new(Shared {
             name: entry.name.clone(),
-            conn: Mutex::new(entry.pool.acquire().await?),
+            conn: Mutex::new(entry.writer().acquire().await?),
             state: RefCell::default(),
         });
 

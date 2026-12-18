@@ -501,6 +501,46 @@ pub(crate) enum Statement<V> {
     Raw(Raw<V>),
 }
 
+impl<V> Statement<V> {
+    /// Whether the statement only reads, so it may run on a read replica: a select or union
+    /// without row locks, or raw SQL that starts with `SELECT` and has no locking clause.
+    pub(crate) fn is_read(&self) -> bool {
+        match self {
+            Self::Query(Query::Select(select)) => select.lock.is_none(),
+            Self::Query(Query::Union(union)) => {
+                union.first.lock.is_none() && union.rest.iter().all(|(_, select)| select.lock.is_none())
+            }
+            Self::Raw(raw) => raw.is_read(),
+            Self::Insert(_) | Self::Update(_) | Self::Delete(_) | Self::Truncate(_) => false,
+        }
+    }
+}
+
+impl<V> Raw<V> {
+    /// Whether the SQL starts with `SELECT` and has no locking clause (`FOR UPDATE`, `FOR SHARE`,
+    /// `FOR NO KEY UPDATE`, `FOR KEY SHARE`, `LOCK IN SHARE MODE`) nor `INTO`, which writes.
+    fn is_read(&self) -> bool {
+        let mut sql = String::new();
+        for part in &self.parts {
+            match part {
+                RawPart::Sql(text) => sql.push_str(&text.to_ascii_lowercase()),
+                RawPart::Value(_) | RawPart::List(_) | RawPart::Expr(_) => sql.push_str(" ? "),
+            }
+        }
+        let words: Vec<&str> = sql
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|word| !word.is_empty())
+            .collect();
+        let starts_with_select = sql
+            .trim_start_matches(|c: char| c.is_whitespace() || c == '(')
+            .starts_with("select");
+        let locks = words
+            .windows(2)
+            .any(|pair| matches!(pair, ["for", "update" | "share" | "no" | "key"] | ["lock", "in"]));
+        starts_with_select && !locks && !words.contains(&"into")
+    }
+}
+
 // Converting bound values, for narrowing.
 
 /// Applies `f` to each item of a vector.

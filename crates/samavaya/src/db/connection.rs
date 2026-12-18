@@ -38,9 +38,14 @@ impl Connection {
         &self.entry.name
     }
 
-    /// The connection's pool.
+    /// The connection's pool: its writer, when it has read replicas.
     pub fn pool(&self) -> &AnyPool {
         &self.entry.pool
+    }
+
+    /// The connection's read replicas' pools; empty without replicas.
+    pub fn read_pools(&self) -> &[AnyPool] {
+        self.entry.readers()
     }
 
     /// The connection's backend.

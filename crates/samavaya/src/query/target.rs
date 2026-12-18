@@ -186,8 +186,9 @@ fn wrong_backend<DB: Backend>(connection: &str) -> Error {
 
 impl<DB: Backend> On<DB> {
     /// Finds where the query runs now: a transaction the scope has open on its connection, or
-    /// the connection's pool.
-    pub(crate) fn resolve(&self) -> Result<Resolved<DB>> {
+    /// the connection's pool: a read replica's for a `read`, unless the scope reads from the
+    /// writer, and the writer's otherwise.
+    pub(crate) fn resolve(&self, read: bool) -> Result<Resolved<DB>> {
         let entry = match self {
             Self::Default => db::default_entry()?,
             Self::Named(name) => registry::lookup(name)?,
@@ -205,19 +206,29 @@ impl<DB: Backend> On<DB> {
             return Ok(Resolved::Shared(shared, None));
         }
 
-        DB::pool(&entry.pool)
+        DB::pool(entry.pool_for(read))
             .map(|pool| Resolved::Pool(pool, Some(entry.name.clone())))
             .ok_or_else(|| wrong_backend::<DB>(&entry.name))
     }
 
-    /// Runs `f` on a connection of the target.
+    /// Runs `f`, a write, on a connection of the target.
     pub(crate) async fn run<R>(&self, f: impl AsyncFnOnce(&mut DB::Connection) -> Result<R>) -> Result<R> {
         self.run_in(async |conn, _| f(conn).await).await
     }
 
-    /// Runs `f` on a connection of the target, telling it whether a transaction is open there.
+    /// Runs `f`, a read, on a connection of the target: a read replica's, if it has them.
+    pub(crate) async fn read<R>(&self, f: impl AsyncFn(&mut DB::Connection) -> Result<R>) -> Result<R> {
+        self.run_on(true, async |conn, _| f(conn).await).await
+    }
+
+    /// Runs `f`, a write, on a connection of the target, telling it whether a transaction is
+    /// open there.
     pub(crate) async fn run_in<R>(&self, f: impl AsyncFnOnce(&mut DB::Connection, bool) -> Result<R>) -> Result<R> {
-        match self.resolve()? {
+        self.run_on(false, f).await
+    }
+
+    async fn run_on<R>(&self, read: bool, f: impl AsyncFnOnce(&mut DB::Connection, bool) -> Result<R>) -> Result<R> {
+        match self.resolve(read)? {
             Resolved::Shared(shared, depth) => {
                 let mut conn = shared.lock().await?;
                 if depth.is_some_and(|depth| !shared.is_open(depth)) {

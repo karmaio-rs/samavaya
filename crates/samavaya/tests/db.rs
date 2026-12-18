@@ -740,3 +740,115 @@ fn query_futures_stay_small() {
         assert!(size <= 8 * 1024, "`{name}`'s future is {size} bytes");
     }
 }
+
+/// A connection with read replicas: reads use the replicas in turn, writes, locking reads and
+/// transactions use the writer, and a sticky scope reads its own writes. Each pool is its own
+/// SQLite file whose row names it.
+#[cfg(feature = "_sqlite")]
+#[test]
+fn reads_use_replicas_and_writes_the_writer() {
+    run(async {
+        let dir = std::env::temp_dir();
+        let open = async |name: &str| -> AnyPool {
+            let path = dir.join(format!("samavaya-rw-{name}-{}.db", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let pool = AnyPool::connect(&format!("sqlite://{}?mode=rwc", path.display()))
+                .await
+                .unwrap();
+            let sql = format!("CREATE TABLE rw_items (name TEXT NOT NULL); INSERT INTO rw_items VALUES ('{name}')");
+            raw_sql(AssertSqlSafe(sql)).execute(&pool).await.unwrap();
+            pool
+        };
+        let (writer, first, second) = (open("writer").await, open("first").await, open("second").await);
+        db::register("rw", db::Pools::new(writer.clone()).read(first).read(second));
+        db::register(
+            "rw-unsticky",
+            db::Pools::new(writer.clone())
+                .read(open("unsticky").await)
+                .sticky(false),
+        );
+
+        let result = db::using_connection("rw", async {
+            let names = async || db::table("rw_items").order_by("name").pluck::<String>("name").await;
+            let name = async || Ok::<_, Error>(names().await?.remove(0));
+
+            // Reads go to the replicas in turn.
+            let mut seen = vec![name().await?, name().await?, name().await?];
+            seen.sort();
+            assert!(
+                seen == ["first", "first", "second"] || seen == ["first", "second", "second"],
+                "{seen:?}"
+            );
+
+            // Raw selects read from a replica, and other raw statements use the writer.
+            let raw: Vec<(String,)> = db::query!("SELECT name FROM rw_items").get().await?;
+            assert_ne!(raw[0].0, "writer");
+            let raw: Vec<(String,)> = db::query!("SELECT name FROM rw_items")
+                .use_write_connection()
+                .get()
+                .await?;
+            assert_eq!(raw[0].0, "writer");
+
+            // Forced, locking and transactional reads use the writer.
+            let forced = db::table("rw_items")
+                .use_write_connection()
+                .pluck::<String>("name")
+                .await?;
+            assert_eq!(forced, ["writer"]);
+            let locked = db::table("rw_items").lock_for_update().pluck::<String>("name").await?;
+            assert_eq!(locked, ["writer"]);
+            let in_transaction = db::transaction(async |_| names().await).await?;
+            assert_eq!(in_transaction, ["writer"]);
+            assert_eq!(db::read_from_writer(names()).await?, ["writer"]);
+
+            // Writes go to the writer; outside a sticky scope, reads stay on the replicas.
+            db::query!("INSERT INTO rw_items (name) VALUES ('written')")
+                .execute()
+                .await?;
+            assert_ne!(name().await?, "writer");
+            let written: Vec<(String,)> = query_as_writer().await?;
+            assert_eq!(written.len(), 2);
+
+            // In a sticky scope, reads use the writer once the scope has written.
+            db::sticky(async {
+                assert_ne!(name().await?, "writer");
+                db::query!("DELETE FROM rw_items WHERE name = 'written'")
+                    .execute()
+                    .await?;
+                assert_eq!(names().await?, ["writer"]);
+                // Another connection hasn't been written to.
+                let other = db::table("rw_items")
+                    .connection("rw-unsticky")
+                    .pluck::<String>("name")
+                    .await?;
+                assert_eq!(other, ["unsticky"]);
+                Ok::<_, Error>(())
+            })
+            .await?;
+            assert_ne!(name().await?, "writer");
+
+            // A connection that isn't sticky keeps reading from its replicas.
+            db::sticky(db::using_connection("rw-unsticky", async {
+                db::query!("INSERT INTO rw_items (name) VALUES ('more')")
+                    .execute()
+                    .await?;
+                assert_eq!(names().await?, ["unsticky"]);
+                db::query!("DELETE FROM rw_items WHERE name = 'more'").execute().await?;
+                Ok::<_, Error>(())
+            }))
+            .await
+        })
+        .await;
+        db::unregister("rw").unwrap().close();
+        db::unregister("rw-unsticky").unwrap().close();
+        result.unwrap();
+    });
+}
+
+#[cfg(feature = "_sqlite")]
+async fn query_as_writer() -> Result<Vec<(String,)>> {
+    db::query!("SELECT name FROM rw_items")
+        .use_write_connection()
+        .get()
+        .await
+}

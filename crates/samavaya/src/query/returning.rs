@@ -39,7 +39,7 @@ impl<M, DB: Returning> Builder<M, DB> {
         }
         let mut insert = self.insert_statement(rows, None)?;
         insert.returning = self.returning(&insert.table.name);
-        fetch_all(&self.on, &Statement::Insert(insert)).await
+        fetch_all(&self.on, &Statement::Insert(insert), true).await
     }
 
     async fn update_returning_rows(&self, values: Values<DB>) -> Result<Vec<DB::Row>> {
@@ -51,7 +51,7 @@ impl<M, DB: Returning> Builder<M, DB> {
             filter: self.select.filter.clone(),
             returning,
         };
-        fetch_all(&self.on, &Statement::Update(update)).await
+        fetch_all(&self.on, &Statement::Update(update), true).await
     }
 
     async fn delete_returning_rows(&self) -> Result<Vec<DB::Row>> {
@@ -65,7 +65,7 @@ impl<M, DB: Returning> Builder<M, DB> {
             filter: self.select.filter.clone(),
             returning,
         };
-        fetch_all(&self.on, &Statement::Delete(delete)).await
+        fetch_all(&self.on, &Statement::Delete(delete), true).await
     }
 }
 

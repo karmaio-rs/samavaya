@@ -29,7 +29,7 @@ fn the_registry_tracks_the_default_connection() {
         // Registering again replaces the pool and returns the old one; handles keep theirs.
         let held = db::connection("second").unwrap();
         let old = db::register("second", pool()).expect("replaced");
-        assert!(!old.is_closed());
+        assert!(!old.writer().is_closed());
         old.close();
         assert!(held.pool().is_closed());
         assert!(!db::connection("second").unwrap().pool().is_closed());

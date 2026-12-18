@@ -38,6 +38,8 @@ pub struct Builder<M = (), DB: Backend = Any> {
     pub(crate) read_only: Option<(&'static str, &'static str)>,
     /// For a soft-deleting model's table: the columns its deletes set instead of removing rows.
     pub(crate) soft_delete: Option<Rc<dyn Fn() -> Values<DB>>>,
+    /// Whether the query reads from its connection's writer rather than a replica.
+    pub(crate) writer: bool,
     model: PhantomData<fn() -> M>,
 }
 
@@ -54,6 +56,7 @@ impl<M, DB: Backend> Builder<M, DB> {
             defaults: Vec::new(),
             read_only: None,
             soft_delete,
+            writer: false,
             model: PhantomData,
         }
     }
@@ -237,6 +240,15 @@ impl<M, DB: Backend> Builder<M, DB> {
         })
     }
 
+    /// Reads from the connection's writer rather than a read replica, as for a row another
+    /// request has just written. Eager loads still read from the replicas: see
+    /// [`db::read_from_writer`](crate::db::read_from_writer) for a whole scope. Writes always use
+    /// the writer.
+    pub fn use_write_connection(mut self) -> Self {
+        self.writer = true;
+        self
+    }
+
     /// Locks the selected rows for update until the transaction ends (`FOR UPDATE`). SQLite has
     /// no row locks: its write transactions lock the database.
     pub fn lock_for_update(self) -> Self {
@@ -389,6 +401,7 @@ impl<M> Builder<M, Any> {
             soft_delete: self
                 .soft_delete
                 .map(|values| Rc::new(move || values().narrow::<DB>()) as Rc<dyn Fn() -> Values<DB>>),
+            writer: self.writer,
             model: PhantomData,
         }
     }
@@ -403,6 +416,7 @@ impl<M, DB: Backend> Clone for Builder<M, DB> {
             defaults: self.defaults.clone(),
             read_only: self.read_only,
             soft_delete: self.soft_delete.clone(),
+            writer: self.writer,
             model: PhantomData,
         }
     }

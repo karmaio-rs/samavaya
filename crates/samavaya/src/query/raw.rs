@@ -24,11 +24,20 @@ use crate::sql::{Value, compile};
 pub struct RawQuery<DB: Backend = Any> {
     raw: ast::Raw<Value<DB>>,
     on: On<DB>,
+    /// Whether a read uses the connection's writer rather than a replica.
+    writer: bool,
 }
 
 impl<DB: Backend> RawQuery<DB> {
     fn statement(&self) -> Statement<Value<DB>> {
         Statement::Raw(self.raw.clone())
+    }
+
+    /// Reads from the connection's writer rather than a read replica. Only a query that starts
+    /// with `SELECT` and doesn't lock rows reads from a replica; the rest always use the writer.
+    pub fn use_write_connection(mut self) -> Self {
+        self.writer = true;
+        self
     }
 
     /// Runs the query on the connection registered as `name`.
@@ -60,7 +69,7 @@ impl<DB: Backend> RawQuery<DB> {
     ///
     /// Returns an error if the query fails.
     pub async fn rows(&self) -> Result<Vec<DB::Row>> {
-        execute::fetch_all(&self.on, &self.statement()).await
+        execute::fetch_all(&self.on, &self.statement(), self.writer).await
     }
 
     /// Returns every row, decoded as `T`: a tuple or a struct that derives
@@ -86,7 +95,7 @@ impl<DB: Backend> RawQuery<DB> {
     where
         T: for<'r> FromRow<'r, DB::Row>,
     {
-        match execute::fetch_optional(&self.on, &self.statement()).await? {
+        match execute::fetch_optional(&self.on, &self.statement(), self.writer).await? {
             Some(row) => Ok(Some(T::from_row(&row)?)),
             None => Ok(None),
         }
@@ -120,7 +129,7 @@ impl<DB: Backend> RawQuery<DB> {
     where
         T: for<'r> Decode<'r, DB> + Type<DB>,
     {
-        match execute::fetch_optional(&self.on, &self.statement()).await? {
+        match execute::fetch_optional(&self.on, &self.statement(), self.writer).await? {
             Some(row) => Ok(Some(DB::first(&row)?)),
             None => Ok(None),
         }
@@ -145,7 +154,7 @@ impl<DB: Backend> RawQuery<DB> {
     where
         T: for<'r> FromRow<'r, DB::Row> + 'static,
     {
-        execute::stream(self.on.clone(), self.statement())
+        execute::stream(self.on.clone(), self.statement(), self.writer)
     }
 
     /// Runs a statement, returning the rows it affected.
@@ -185,6 +194,7 @@ impl RawQuery<Any> {
         RawQuery {
             raw: self.raw.map(&mut DB::narrow),
             on: self.on.narrow(),
+            writer: self.writer,
         }
     }
 }
@@ -194,6 +204,7 @@ impl<DB: Backend> Clone for RawQuery<DB> {
         Self {
             raw: self.raw.clone(),
             on: self.on.clone(),
+            writer: self.writer,
         }
     }
 }
@@ -269,6 +280,7 @@ impl<DB: Backend> RawBuilder<DB> {
         RawQuery {
             raw: ast::Raw { parts: self.parts },
             on: On::Default,
+            writer: false,
         }
     }
 

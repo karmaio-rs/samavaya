@@ -6,6 +6,7 @@
 //! inherit it.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::rc::Rc;
@@ -21,6 +22,10 @@ pub(crate) enum Kind {
     Transaction { shared: Rc<Shared>, depth: usize },
     /// Model writes report no events (`model::without_events`).
     Quiet,
+    /// Reads on a connection this scope has written to use its writer ([`db::sticky`](super::sticky)).
+    Sticky(RefCell<HashSet<Arc<str>>>),
+    /// Reads use the writer ([`db::read_from_writer`](super::read_from_writer)).
+    Writer,
 }
 
 /// One link of a scope.
@@ -87,7 +92,7 @@ pub(crate) fn transaction_for(name: &str) -> Option<Rc<Shared>> {
 pub(crate) fn innermost_transaction() -> Option<(Rc<Shared>, usize)> {
     find(|kind| match kind {
         Kind::Transaction { shared, depth } => Some((shared.clone(), *depth)),
-        Kind::Default(_) | Kind::Quiet => None,
+        Kind::Default(_) | Kind::Quiet | Kind::Sticky(_) | Kind::Writer => None,
     })
 }
 
@@ -95,7 +100,7 @@ pub(crate) fn innermost_transaction() -> Option<(Rc<Shared>, usize)> {
 pub(crate) fn default_name() -> Option<Arc<str>> {
     find(|kind| match kind {
         Kind::Default(name) => Some(name.clone()),
-        Kind::Transaction { .. } | Kind::Quiet => None,
+        Kind::Transaction { .. } | Kind::Quiet | Kind::Sticky(_) | Kind::Writer => None,
     })
 }
 
@@ -113,4 +118,28 @@ pub(crate) fn without_transactions() -> Option<Rc<Frame>> {
 /// Whether model events are muted in the current scope.
 pub(crate) fn is_quiet() -> bool {
     find(|kind| matches!(kind, Kind::Quiet).then_some(())).is_some()
+}
+
+/// Records a write to the connection `name` in the innermost sticky scope.
+pub(crate) fn note_write(name: &Arc<str>) {
+    find(|kind| match kind {
+        Kind::Sticky(written) => {
+            if !written.borrow().contains(name) {
+                written.borrow_mut().insert(name.clone());
+            }
+            Some(())
+        }
+        _ => None,
+    });
+}
+
+/// Whether reads on the connection `name` use its writer: inside `read_from_writer`, or inside a
+/// sticky scope that has written to it.
+pub(crate) fn reads_from_writer(name: &str) -> bool {
+    find(|kind| match kind {
+        Kind::Writer => Some(true),
+        Kind::Sticky(written) => written.borrow().contains(name).then_some(true),
+        _ => None,
+    })
+    .unwrap_or(false)
 }

@@ -3,26 +3,163 @@
 //! The registry maps names to pool handles, which are cheap to clone and keep each core's
 //! connections behind them. It is a [`Global`]: a lookup reads this thread's copy.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use samavaya_db::any::AnyPool;
 
+use super::scope;
 use crate::error::{Error, Result};
 use crate::global::{Cached, Global};
+
+/// A connection's pools: the writer, and the read replicas its reads may use.
+///
+/// ```rust,no_run
+/// # async fn example() -> samavaya::Result<()> {
+/// use samavaya::db::{self, Pools};
+/// use samavaya::driver::any::AnyPool;
+///
+/// db::register(
+///     "main",
+///     Pools::new(AnyPool::connect_lazy("postgres://primary/app")?)
+///         .read(AnyPool::connect_lazy("postgres://replica-1/app")?)
+///         .read(AnyPool::connect_lazy("postgres://replica-2/app")?),
+/// );
+/// # Ok(())
+/// # }
+/// ```
+///
+/// samavaya's own reads (selects from queries, models and their relations, and raw queries that
+/// start with `SELECT`) use the replicas in turn. Writes, locking reads (`lock_for_update`,
+/// `shared_lock`, or a raw `FOR UPDATE`), transactions and queries run through the driver's
+/// [`Executor`](samavaya_db::Executor) use the writer, and so does a query marked
+/// [`use_write_connection`](crate::db::Builder::use_write_connection). Inside
+/// [`db::sticky`](super::sticky), reads on a connection that has written use the writer for the
+/// rest of the scope, so they see their own writes. A pool passed where pools are expected is a
+/// connection without replicas.
+#[derive(Clone, Debug)]
+pub struct Pools {
+    writer: AnyPool,
+    readers: Vec<AnyPool>,
+    sticky: bool,
+}
+
+impl Pools {
+    /// A connection writing and reading with `writer`, until replicas are added.
+    pub fn new(writer: impl Into<AnyPool>) -> Self {
+        Self {
+            writer: writer.into(),
+            readers: Vec::new(),
+            sticky: true,
+        }
+    }
+
+    /// Adds a read replica.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the replica's backend isn't the writer's.
+    #[track_caller]
+    #[must_use]
+    pub fn read(mut self, reader: impl Into<AnyPool>) -> Self {
+        let reader = reader.into();
+        assert!(
+            reader.kind() == self.writer.kind(),
+            "a read replica uses the writer's backend: {:?}, not {:?}",
+            self.writer.kind(),
+            reader.kind()
+        );
+        self.readers.push(reader);
+        self
+    }
+
+    /// Whether a [`db::sticky`](super::sticky) scope's reads use the writer once it has written
+    /// to this connection; `true` by default.
+    #[must_use]
+    pub fn sticky(mut self, sticky: bool) -> Self {
+        self.sticky = sticky;
+        self
+    }
+
+    /// The writer's pool.
+    pub fn writer(&self) -> &AnyPool {
+        &self.writer
+    }
+
+    /// The read replicas' pools.
+    pub fn readers(&self) -> &[AnyPool] {
+        &self.readers
+    }
+
+    /// Closes the writer's and the replicas' pools: see [`AnyPool::close`].
+    pub fn close(&self) {
+        self.writer.close();
+        for reader in &self.readers {
+            reader.close();
+        }
+    }
+}
+
+impl From<AnyPool> for Pools {
+    fn from(pool: AnyPool) -> Self {
+        Self::new(pool)
+    }
+}
+
+impl<DB: samavaya_db::Database> From<samavaya_db::Pool<DB>> for Pools
+where
+    samavaya_db::Pool<DB>: Into<AnyPool>,
+{
+    fn from(pool: samavaya_db::Pool<DB>) -> Self {
+        Self::new(pool)
+    }
+}
 
 /// The registered connections.
 struct Registry {
     default: Option<Arc<str>>,
-    pools: BTreeMap<Arc<str>, AnyPool>,
+    pools: BTreeMap<Arc<str>, Pools>,
 }
 
 /// A registered connection, as one thread sees it.
 pub(crate) struct Entry {
     pub(crate) name: Arc<str>,
+    /// The writer.
     pub(crate) pool: AnyPool,
+    readers: Vec<AnyPool>,
+    sticky: bool,
+    /// The replica the next read uses.
+    next_reader: Cell<usize>,
+}
+
+impl Entry {
+    /// The pool a query uses: a replica for a read, unless the scope reads from the writer, and
+    /// the writer otherwise. A write marks the connection as written in a sticky scope.
+    pub(crate) fn pool_for(&self, read: bool) -> &AnyPool {
+        if !read {
+            if self.sticky && !self.readers.is_empty() {
+                scope::note_write(&self.name);
+            }
+            return &self.pool;
+        }
+        if self.readers.is_empty() || scope::reads_from_writer(&self.name) {
+            return &self.pool;
+        }
+        let next = self.next_reader.get();
+        self.next_reader.set((next + 1) % self.readers.len());
+        &self.readers[next]
+    }
+
+    /// The writer, for a query whose access isn't known, which counts as a write.
+    pub(crate) fn writer(&self) -> &AnyPool {
+        self.pool_for(false)
+    }
+
+    pub(crate) fn readers(&self) -> &[AnyPool] {
+        &self.readers
+    }
 }
 
 /// One thread's copy of the registry.
@@ -36,10 +173,14 @@ impl Cache {
         let entries: HashMap<_, _> = registry
             .pools
             .iter()
-            .map(|(name, pool)| {
+            .map(|(name, pools)| {
                 let entry = Entry {
                     name: name.clone(),
-                    pool: pool.clone(),
+                    pool: pools.writer.clone(),
+                    readers: pools.readers.clone(),
+                    sticky: pools.sticky,
+                    // Each thread starts at another replica.
+                    next_reader: Cell::new(thread_offset(pools.readers.len())),
                 };
                 (name.clone(), Rc::new(entry))
             })
@@ -64,6 +205,17 @@ static REGISTRY: Global<Registry, Cache> = Global::new(
     Cache::new,
 );
 
+/// Where a thread starts going through `count` replicas, so threads spread their first reads.
+fn thread_offset(count: usize) -> usize {
+    use std::hash::BuildHasher;
+
+    if count == 0 {
+        return 0;
+    }
+    let hash = std::collections::hash_map::RandomState::new().hash_one(std::thread::current().id());
+    usize::try_from(hash % count as u64).unwrap_or(0)
+}
+
 /// Returns the connection registered as `name`.
 pub(crate) fn lookup(name: &str) -> Result<Rc<Entry>> {
     REGISTRY
@@ -79,30 +231,31 @@ pub(crate) fn default_entry() -> Result<Rc<Entry>> {
     REGISTRY.get().default.clone().ok_or(Error::NoDefaultConnection)
 }
 
-/// Registers `pool` as the connection `name`, returning the pool it replaces.
+/// Registers `pools` as the connection `name`, returning the pools it replaces: a pool, or a
+/// writer with read replicas ([`Pools`]).
 ///
 /// The first connection registered becomes the default, until [`set_default`] picks another.
 ///
 /// A replaced or [unregistered](unregister) pool stays open while anything holds it: queries in
 /// flight, open transactions, and threads that have not looked up a connection since the change.
-/// Call [`AnyPool::close`] on the returned pool to close it now.
-pub fn register(name: impl Into<String>, pool: impl Into<AnyPool>) -> Option<AnyPool> {
+/// Call [`Pools::close`] on the returned pools to close them now.
+pub fn register(name: impl Into<String>, pools: impl Into<Pools>) -> Option<Pools> {
     let name: Arc<str> = name.into().into();
-    let pool = pool.into();
+    let pools = pools.into();
 
     REGISTRY.update(|registry| {
         if registry.default.is_none() {
             registry.default = Some(name.clone());
         }
-        registry.pools.insert(name, pool)
+        registry.pools.insert(name, pools)
     })
 }
 
-/// Removes the connection `name`, returning its pool.
+/// Removes the connection `name`, returning its pools.
 ///
 /// If it was the default, no connection is the default afterwards. See [`register`] for when
-/// the pool closes.
-pub fn unregister(name: &str) -> Option<AnyPool> {
+/// the pools close.
+pub fn unregister(name: &str) -> Option<Pools> {
     REGISTRY.update(|registry| {
         if registry.default.as_deref() == Some(name) {
             registry.default = None;

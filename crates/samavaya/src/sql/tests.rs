@@ -969,3 +969,32 @@ fn names_include_subqueries_anywhere_in_the_tree() {
     outer.names(&mut names);
     assert_eq!(names, ["users", "in_raw", "in_between"]);
 }
+
+#[test]
+fn raw_selects_without_locks_are_reads() {
+    let raw = |sql: &'static str| {
+        Statement::<Value<Any>>::Raw(Raw {
+            parts: vec![RawPart::Sql(sql.into())],
+        })
+    };
+    for sql in [
+        "SELECT * FROM users",
+        "  select id from users where name = 'for'",
+        "(SELECT 1) UNION (SELECT 2)",
+        "SELECT updated_for FROM t",
+    ] {
+        assert!(raw(sql).is_read(), "{sql}");
+    }
+    for sql in [
+        "INSERT INTO users DEFAULT VALUES",
+        "WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone",
+        "SELECT * FROM users FOR UPDATE",
+        "select * from users for share skip locked",
+        "SELECT * FROM users FOR NO KEY UPDATE",
+        "SELECT * FROM users LOCK IN SHARE MODE",
+        "SELECT * INTO copy FROM users",
+        "UPDATE users SET name = 'select'",
+    ] {
+        assert!(!raw(sql).is_read(), "{sql}");
+    }
+}
