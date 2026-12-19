@@ -30,6 +30,13 @@ pub mod value;
 
 mod stream;
 
+// These features only take effect with a backend that uses them: TLS with a network backend,
+// `REGEXP` with SQLite. Without one, the dependency they enable is unused.
+#[cfg(all(feature = "sqlite-regexp", not(feature = "_sqlite")))]
+use regex as _;
+#[cfg(all(feature = "tls", not(feature = "_net")))]
+use rustls_platform_verifier as _;
+
 #[cfg(feature = "_net")]
 mod io;
 mod logger;

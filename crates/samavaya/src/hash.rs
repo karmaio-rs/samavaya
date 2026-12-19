@@ -113,7 +113,7 @@ pub async fn make(password: &str) -> Result<PasswordHash> {
 }
 
 /// Hashes `password` on the current thread, for factories, which hash each password once.
-#[cfg(feature = "factory")]
+#[cfg(all(feature = "factory", feature = "_backend"))]
 pub(crate) fn make_blocking(password: &str) -> Result<PasswordHash> {
     hash(password, cost().params().expect("set_cost checks the cost"))
 }
