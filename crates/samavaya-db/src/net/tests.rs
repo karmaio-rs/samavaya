@@ -269,6 +269,8 @@ mod tls {
     };
 
     use super::*;
+    use crate::error::Error;
+    use crate::net::tls as net_tls;
 
     const CA_DER: &[u8] = include_bytes!("../../tests/fixtures/tls/ca.der");
     const LOCALHOST_DER: &[u8] = include_bytes!("../../tests/fixtures/tls/localhost.der");
@@ -396,6 +398,98 @@ mod tls {
             };
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             server.await.expect("server");
+        });
+    }
+
+    /// Builds a connector the way the drivers do, with the process-wide default provider.
+    async fn driver_connector(
+        root_certs: Option<&net_tls::RootCerts>,
+        verify_hostname: bool,
+    ) -> Result<TlsConnector, Error> {
+        let _ = rustls_graviola::default_provider().install_default();
+        net_tls::connector(net_tls::TlsConfig {
+            accept_invalid_certs: false,
+            accept_invalid_hostnames: !verify_hostname,
+            root_certs,
+            client_cert_path: None,
+            client_key_path: None,
+        })
+        .await
+    }
+
+    fn ca_pem() -> net_tls::RootCerts {
+        use base64::Engine as _;
+
+        let encoded = base64::engine::general_purpose::STANDARD.encode(CA_DER);
+        let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
+        for line in encoded.as_bytes().chunks(64) {
+            pem.push_str(std::str::from_utf8(line).expect("base64"));
+            pem.push('\n');
+        }
+        pem.push_str("-----END CERTIFICATE-----\n");
+        net_tls::RootCerts::Certificates(net_tls::CertificateInput::Inline(pem.into_bytes()))
+    }
+
+    /// Runs a handshake with the test server, which presents a certificate from the test CA.
+    async fn handshake(connector: TlsConnector) -> io::Result<()> {
+        let (listener, addr) = listen().await;
+        let server = spawn_local(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let _ = acceptor().accept(stream).await;
+        });
+
+        let transport = Transport::connect_tcp("127.0.0.1", addr.port()).await.expect("connect");
+        let result = transport.upgrade_tls(&connector, localhost()).await.map(drop);
+        server.await.expect("server");
+        result
+    }
+
+    #[test]
+    fn verifying_without_root_certificates_is_refused() {
+        run(async {
+            for verify_hostname in [false, true] {
+                let result = driver_connector(None, verify_hostname).await;
+                assert!(matches!(result, Err(Error::Configuration(_))), "{:?}", result.err());
+            }
+        });
+    }
+
+    #[test]
+    fn a_root_certificate_input_without_certificates_is_refused() {
+        run(async {
+            let empty = net_tls::RootCerts::Certificates(net_tls::CertificateInput::Inline(Vec::new()));
+            let result = driver_connector(Some(&empty), true).await;
+            assert!(matches!(result, Err(Error::Configuration(_))), "{:?}", result.err());
+        });
+    }
+
+    #[test]
+    fn the_given_root_certificates_verify_the_server() {
+        run(async {
+            for verify_hostname in [false, true] {
+                let connector = driver_connector(Some(&ca_pem()), verify_hostname)
+                    .await
+                    .expect("connector");
+                handshake(connector).await.expect("handshake");
+            }
+        });
+    }
+
+    #[test]
+    fn system_root_certificates_need_host_name_verification() {
+        run(async {
+            let result = driver_connector(Some(&net_tls::RootCerts::System), false).await;
+            assert!(matches!(result, Err(Error::Configuration(_))), "{:?}", result.err());
+        });
+    }
+
+    #[test]
+    fn system_root_certificates_reject_a_private_ca() {
+        run(async {
+            // Without a system store at all, building the connector fails instead.
+            if let Ok(connector) = driver_connector(Some(&net_tls::RootCerts::System), true).await {
+                assert!(handshake(connector).await.is_err(), "trusted the test CA");
+            }
         });
     }
 

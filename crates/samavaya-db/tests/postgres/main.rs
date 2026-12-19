@@ -463,9 +463,17 @@ mod tls {
             .expect("connect");
             assert_encrypted(&mut conn).await;
 
-            // Without the test CA, the self-issued certificate is rejected.
-            let rejected = PgConnection::connect_with(&options.host("localhost").ssl_mode(PgSslMode::VerifyFull)).await;
+            // Verifying needs root certificates; none are trusted by default.
+            let options = options.host("localhost");
+            let refused = PgConnection::connect_with(&options.clone().ssl_mode(PgSslMode::VerifyFull)).await;
+            assert!(matches!(refused, Err(Error::Configuration(_))), "{refused:?}");
+
+            // The system's roots don't include the test CA, and need `verify-full`.
+            let system = options.ssl_root_cert_system();
+            let rejected = PgConnection::connect_with(&system).await;
             assert!(matches!(rejected, Err(Error::Tls(_))), "{rejected:?}");
+            let refused = PgConnection::connect_with(&system.ssl_mode(PgSslMode::Require)).await;
+            assert!(matches!(refused, Err(Error::Configuration(_))), "{refused:?}");
         });
     }
 

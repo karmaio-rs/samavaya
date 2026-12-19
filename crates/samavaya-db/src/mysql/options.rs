@@ -13,7 +13,7 @@ mod parse;
 mod ssl_mode;
 
 use crate::connection::LogSettings;
-use crate::net::tls::{CertificateInput, TlsConnector};
+use crate::net::tls::{CertificateInput, RootCerts, TlsConnector};
 #[cfg(feature = "mysql-compression")]
 pub use compression::MySqlCompression;
 pub use ssl_mode::MySqlSslMode;
@@ -37,7 +37,7 @@ pub use ssl_mode::MySqlSslMode;
 /// |Parameter|Default|Description|
 /// |---------|-------|-----------|
 /// | `ssl-mode` | `PREFERRED` | Determines whether or with what priority a secure SSL TCP/IP connection will be negotiated. See [`MySqlSslMode`]. |
-/// | `ssl-ca` | `None` | Sets the name of a file containing a list of trusted SSL Certificate Authorities. |
+/// | `ssl-ca` | `None` | Sets the name of a file containing a list of trusted SSL Certificate Authorities, or `system` for the operating system's trust store. `VERIFY_CA` and `VERIFY_IDENTITY` trust only these, and fail to connect without them. See [`MySqlConnectOptions::ssl_ca_system`]. |
 /// | `statement-cache-capacity` | `100` | The maximum number of prepared statements stored in the cache. Set to `0` to disable. |
 /// | `socket` | `None` | Path to the unix domain socket, which will be used instead of TCP if set. |
 /// | `compression` | `disabled` | `zlib` to compress traffic; needs the `mysql-compression` feature. See `MySqlConnectOptions::compression`. |
@@ -104,7 +104,7 @@ impl Default for MySqlConnectOptions {
 #[derive(Debug, Clone)]
 pub(crate) struct SslOptions {
     pub(crate) ssl_mode: MySqlSslMode,
-    pub(crate) ssl_ca: Option<CertificateInput>,
+    pub(crate) ssl_ca: Option<RootCerts>,
     pub(crate) ssl_client_cert: Option<CertificateInput>,
     pub(crate) ssl_client_key: Option<CertificateInput>,
     pub(crate) cached_connector: Arc<OnceLock<TlsConnector>>,
@@ -235,6 +235,12 @@ impl MySqlConnectOptions {
 
     /// Sets the name of a file containing a list of trusted SSL Certificate Authorities.
     ///
+    /// With [`VerifyCa`](MySqlSslMode::VerifyCa) or
+    /// [`VerifyIdentity`](MySqlSslMode::VerifyIdentity), the server's certificate must be signed
+    /// by one of these authorities, and no others are trusted. Those modes fail to connect
+    /// without root certificates: set them with this method,
+    /// [`ssl_ca_from_pem`](Self::ssl_ca_from_pem) or [`ssl_ca_system`](Self::ssl_ca_system).
+    ///
     /// # Example
     ///
     /// ```rust
@@ -244,7 +250,34 @@ impl MySqlConnectOptions {
     ///     .ssl_ca("path/to/ca.crt");
     /// ```
     pub fn ssl_ca(mut self, file_name: impl AsRef<Path>) -> Self {
-        self.ssl_options_mut().ssl_ca = Some(CertificateInput::File(file_name.as_ref().to_owned()));
+        self.ssl_options_mut().ssl_ca = Some(RootCerts::Certificates(CertificateInput::File(
+            file_name.as_ref().to_owned(),
+        )));
+        self
+    }
+
+    /// Verifies the server's certificate against the operating system's trust store, as
+    /// `ssl-ca=system` does in a URL.
+    ///
+    /// On macOS, iOS, Windows and Android the operating system verifies the certificate, with
+    /// its revocation checks. Elsewhere, the system's certificate bundle is read, without
+    /// revocation checks; minimal container images may not have one.
+    ///
+    /// The system's roots are only meaningful with the host name checked, so they need
+    /// [`VerifyIdentity`](MySqlSslMode::VerifyIdentity). The default
+    /// [`Preferred`](MySqlSslMode::Preferred) is treated as `VerifyIdentity`; any other mode
+    /// fails to connect over TCP.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use samavaya_db::mysql::{MySqlSslMode, MySqlConnectOptions};
+    /// let options = MySqlConnectOptions::new()
+    ///     .ssl_mode(MySqlSslMode::VerifyIdentity)
+    ///     .ssl_ca_system();
+    /// ```
+    pub fn ssl_ca_system(mut self) -> Self {
+        self.ssl_options_mut().ssl_ca = Some(RootCerts::System);
         self
     }
 
@@ -259,7 +292,7 @@ impl MySqlConnectOptions {
     ///     .ssl_ca_from_pem(vec![]);
     /// ```
     pub fn ssl_ca_from_pem(mut self, pem_certificate: Vec<u8>) -> Self {
-        self.ssl_options_mut().ssl_ca = Some(CertificateInput::Inline(pem_certificate));
+        self.ssl_options_mut().ssl_ca = Some(RootCerts::Certificates(CertificateInput::Inline(pem_certificate)));
         self
     }
 

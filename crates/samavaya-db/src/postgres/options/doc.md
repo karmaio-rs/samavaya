@@ -83,12 +83,17 @@ See `default_host()` in the same source file as this method for the current beha
 
 # Note: SSL
 ## Root Certs
-If `sslrootcert` is not set, the default root certificates used depends on Cargo features:
+With `sslmode=verify-ca` or `verify-full`, the server's certificate is verified against the root
+certificates in `sslrootcert`, and only those. No roots are trusted by default, so these modes fail
+to connect without `sslrootcert`. Unlike libpq, `~/.postgresql/root.crt` is not read.
 
-* If `tls-native-tls` is enabled, the system root certificates are used.
-* If `tls-rustls-ring-native-roots` or `tls-rustls-aws-lc-rs-native-roots` is enabled,
-  the system root certificates are used.
-* Otherwise, TLS roots are populated using the [`webpki-roots`] crate.
+`sslrootcert=system` verifies against the operating system's trust store instead, as in libpq. On
+macOS, iOS, Windows and Android the operating system verifies the certificate, with its revocation
+checks; elsewhere the system's certificate bundle is read, without revocation checks, and minimal
+container images may not have one. It needs `sslmode=verify-full`: the default `prefer` is treated
+as `verify-full`, and weaker modes fail to connect.
+
+`prefer` and `require` encrypt the connection without verifying the server's certificate.
 
 ## Environment Variables
 Unlike with `libpq`, the following environment variables may be _either_
@@ -211,7 +216,6 @@ let conn = PgConnection::connect_with(&opts).await?;
 [libpq-params]: https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-PARAMKEYWORDS
 [libpq-envars]: https://www.postgresql.org/docs/current/libpq-envars.html
 [rfc7468]: https://datatracker.ietf.org/doc/html/rfc7468
-[`webpki-roots`]: https://docs.rs/webpki-roots
 [`date_trunc`]: https://www.postgresql.org/docs/current/functions-datetime.html#FUNCTIONS-DATETIME-TRUNC
 [`now`]: https://www.postgresql.org/docs/current/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT
 [`current_time`]: https://www.postgresql.org/docs/current/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT

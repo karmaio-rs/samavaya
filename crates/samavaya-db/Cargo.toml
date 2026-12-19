@@ -74,8 +74,9 @@ sqlite-preupdate-hook = ["libsqlite3-sys?/preupdate_hook"]
 sqlite-regexp = ["dep:regex"]
 sqlite-unlock-notify = ["libsqlite3-sys?/unlock_notify"]
 # TLS for the network backends. No cryptographic provider is selected here: connections use
-# Rustls's process-wide default provider, or a client config supplied by the caller.
-tls = ["karmaio/tls", "dep:webpki-roots"]
+# Rustls's process-wide default provider, or a client config supplied by the caller. The
+# platform verifier backs the `system` root certificates option.
+tls = ["karmaio/tls", "dep:rustls-platform-verifier"]
 
 # Type integrations.
 bigdecimal = ["dep:bigdecimal"]
@@ -107,7 +108,7 @@ tracing = { workspace = true }
 # Network backends
 bytes = { workspace = true, optional = true }
 curve25519-dalek = { workspace = true, optional = true }
-webpki-roots = { workspace = true, optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
 
 # SQLite
 libsqlite3-sys = { workspace = true, optional = true }

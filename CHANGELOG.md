@@ -12,7 +12,7 @@ The first alpha release of `samavaya`, `samavaya-db` and `samavaya-macros`, rele
 
 ### Added
 
-- `samavaya-db`: PostgreSQL, MySQL/MariaDB and SQLite drivers for karmaio, ported from SQLx, with per-core pools for the network backends, a process-wide pool for SQLite, TLS through Rustls, MySQL zlib compression, and the run-time `Any` backend.
+- `samavaya-db`: PostgreSQL, MySQL/MariaDB and SQLite drivers for karmaio, ported from SQLx, with per-core pools for the network backends, a process-wide pool for SQLite, TLS through Rustls (verified against the given CA certificates or the operating system's trust store), MySQL zlib compression, and the run-time `Any` backend.
 - Connections (`samavaya::db`): named connections with read replicas and sticky reads, ambient queries, scoped transactions with savepoints, after-commit work and transaction observers, retries after deadlocks and lost connections, and query listeners.
 - Queries: the `db::table` query builder, raw SQL with `query!` and `raw!`, typed tables with `#[derive(Table)]`, typed columns and expressions, `#[derive(FromRow)]`, returning writes, Postgres-only features and full-text search.
 - Models (`samavaya::model`): `#[model]`, `create!` and `update!` with nested creates, hooks and events, local scopes, soft deletes, `replicate`, and enum, JSON, embedded, newtype, encrypted (`crypt`) and password-hash (`hash`) columns.

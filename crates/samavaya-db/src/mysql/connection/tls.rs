@@ -4,7 +4,7 @@ use crate::error::Error;
 use crate::mysql::connection::MySqlStream;
 use crate::mysql::protocol::Capabilities;
 use crate::mysql::{MySqlConnectOptions, MySqlSslMode};
-use crate::net::tls;
+use crate::net::tls::{self, RootCerts};
 
 /// Upgrades the connection to TLS after the server's handshake, as the SSL mode in `options`
 /// requires. Unix sockets are already secure and never use TLS.
@@ -25,7 +25,7 @@ pub(super) async fn maybe_upgrade(
         return Ok(stream);
     }
 
-    match options.ssl_options.ssl_mode {
+    match ssl_mode(options)? {
         MySqlSslMode::Disabled => return Ok(stream),
 
         MySqlSslMode::Preferred => {
@@ -55,6 +55,23 @@ pub(super) async fn maybe_upgrade(
     upgrade(stream, options).await
 }
 
+/// Returns the SSL mode to connect with over TCP. The system's root certificates need
+/// `VERIFY_IDENTITY`: the default `PREFERRED` becomes `VERIFY_IDENTITY`, and weaker modes are
+/// refused.
+fn ssl_mode(options: &MySqlConnectOptions) -> Result<MySqlSslMode, Error> {
+    let mode = options.ssl_options.ssl_mode;
+    if !matches!(options.ssl_options.ssl_ca, Some(RootCerts::System)) {
+        return Ok(mode);
+    }
+
+    match mode {
+        MySqlSslMode::Preferred | MySqlSslMode::VerifyIdentity => Ok(MySqlSslMode::VerifyIdentity),
+        MySqlSslMode::Disabled | MySqlSslMode::Required | MySqlSslMode::VerifyCa => Err(Error::Configuration(
+            format!("ssl-ca=system needs ssl-mode=VERIFY_IDENTITY, not {mode:?}").into(),
+        )),
+    }
+}
+
 /// Returns `true` if a TLS connector exists or can be built.
 #[cfg(feature = "tls")]
 fn can_build_connector(options: &MySqlConnectOptions) -> bool {
@@ -77,13 +94,11 @@ async fn upgrade(mut stream: MySqlStream, options: &MySqlConnectOptions) -> Resu
     } else if let Some(c) = options.ssl_options.cached_connector.get() {
         c
     } else {
+        let ssl_mode = ssl_mode(options)?;
         let tls_config = tls::TlsConfig {
-            accept_invalid_certs: !matches!(
-                options.ssl_options.ssl_mode,
-                MySqlSslMode::VerifyCa | MySqlSslMode::VerifyIdentity
-            ),
-            accept_invalid_hostnames: !matches!(options.ssl_options.ssl_mode, MySqlSslMode::VerifyIdentity),
-            root_cert_path: options.ssl_options.ssl_ca.as_ref(),
+            accept_invalid_certs: !matches!(ssl_mode, MySqlSslMode::VerifyCa | MySqlSslMode::VerifyIdentity),
+            accept_invalid_hostnames: !matches!(ssl_mode, MySqlSslMode::VerifyIdentity),
+            root_certs: options.ssl_options.ssl_ca.as_ref(),
             client_cert_path: options.ssl_options.ssl_client_cert.as_ref(),
             client_key_path: options.ssl_options.ssl_client_key.as_ref(),
         };

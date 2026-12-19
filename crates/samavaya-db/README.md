@@ -59,7 +59,7 @@ No features are enabled by default.
 | `sqlite`   | SQLite driver, with SQLite built from bundled source and linked statically. Needs a C compiler. |
 | `sqlite-unbundled` | SQLite driver, linked against the system's SQLite instead. Generates bindings at build time, which needs `libclang`. |
 | `sqlite-deserialize`, `sqlite-load-extension`, `sqlite-preupdate-hook`, `sqlite-regexp`, `sqlite-unlock-notify` | Optional SQLite features: serializing databases to memory, loading extensions, the preupdate hook, a `REGEXP` function, and waiting on shared-cache locks. The bundled SQLite supports all of them; a system SQLite may be built without some, as macOS's is without extension loading, the preupdate hook and unlock notification. |
-| `tls`      | TLS for the network drivers, with Rustls. No crypto provider is selected: install a process-wide default provider, or pass your own client configuration. |
+| `tls`      | TLS for the network drivers, with Rustls. No crypto provider is selected: install a process-wide default provider, or pass your own client configuration. Verifying the server's certificate needs root certificates: a CA file (`sslrootcert`, `ssl-ca`), or `system` for the operating system's trust store. |
 
 Type integrations, each mapping a crate's types to SQL types: `json` (`serde_json`), `jiff`, `uuid`, `rust_decimal`, `bigdecimal`, `ipnet`, `ipnetwork`, `mac_address` and `bit-vec`. Postgres supports all of them; MySQL supports `json`, `jiff`, `uuid`, `rust_decimal` and `bigdecimal`; SQLite supports `json`, `jiff` and `uuid`.
 

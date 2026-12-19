@@ -52,6 +52,37 @@ impl CertificateInput {
     }
 }
 
+/// The root certificates a connection verifies the server against.
+#[derive(Clone, Debug)]
+pub(crate) enum RootCerts {
+    /// Only the certificate authorities in a file or PEM value.
+    Certificates(CertificateInput),
+    /// The operating system's trust store, through its own verifier on macOS, iOS, Windows and
+    /// Android. Elsewhere, the system's certificate bundle, without revocation checks.
+    System,
+}
+
+impl From<String> for RootCerts {
+    /// Reads `system` as the operating system's trust store, as libpq's `sslrootcert` does, and
+    /// any other value as a [`CertificateInput`].
+    fn from(value: String) -> Self {
+        if value == "system" {
+            RootCerts::System
+        } else {
+            RootCerts::Certificates(CertificateInput::from(value))
+        }
+    }
+}
+
+impl std::fmt::Display for RootCerts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RootCerts::Certificates(certificates) => certificates.fmt(f),
+            RootCerts::System => f.write_str("system"),
+        }
+    }
+}
+
 impl std::fmt::Display for CertificateInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -66,7 +97,7 @@ impl std::fmt::Display for CertificateInput {
 pub(crate) struct TlsConfig<'a> {
     pub(crate) accept_invalid_certs: bool,
     pub(crate) accept_invalid_hostnames: bool,
-    pub(crate) root_cert_path: Option<&'a CertificateInput>,
+    pub(crate) root_certs: Option<&'a RootCerts>,
     pub(crate) client_cert_path: Option<&'a CertificateInput>,
     pub(crate) client_key_path: Option<&'a CertificateInput>,
 }
@@ -114,15 +145,18 @@ mod rustls_config {
         },
     };
 
-    use super::TlsConfig;
+    use rustls_platform_verifier::Verifier;
+
+    use super::{RootCerts, TlsConfig};
     use crate::error::Error;
 
     /// Builds a connector for `tls_config` with Rustls's process-wide default provider.
     ///
     /// # Errors
     ///
-    /// Returns an error if no default provider is installed, or if a certificate or key cannot
-    /// be read or parsed.
+    /// Returns an error if no default provider is installed, if the server's certificate is to be
+    /// verified without root certificates, if the system's root certificates are given without
+    /// host name verification, or if a certificate or key cannot be read or parsed.
     pub(crate) async fn connector(tls_config: TlsConfig<'_>) -> Result<TlsConnector, Error> {
         let provider = CryptoProvider::get_default().cloned().ok_or_else(|| {
             Error::Tls(
@@ -160,18 +194,51 @@ mod rustls_config {
                 None => config.with_no_client_auth(),
             }
         } else {
-            let mut cert_store = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let ca = match tls_config.root_certs {
+                Some(RootCerts::Certificates(ca)) => ca,
+                Some(RootCerts::System) => {
+                    if tls_config.accept_invalid_hostnames {
+                        return Err(Error::Configuration(
+                            "the system's root certificates need host name verification: use \
+                             `sslmode=verify-full` (Postgres) or `ssl-mode=VERIFY_IDENTITY` (MySQL)"
+                                .into(),
+                        ));
+                    }
 
-            if let Some(ca) = tls_config.root_cert_path {
-                let data = ca.data().await?;
-
-                for result in CertificateDer::pem_slice_iter(&data) {
-                    let Ok(cert) = result else {
-                        return Err(Error::Tls(format!("Invalid certificate {ca}").into()));
+                    let verifier = Verifier::new(provider).map_err(Error::tls)?;
+                    let config = config.dangerous().with_custom_certificate_verifier(Arc::new(verifier));
+                    let config = match user_auth {
+                        Some((certs, key)) => config.with_client_auth_cert(certs, key).map_err(Error::tls)?,
+                        None => config.with_no_client_auth(),
                     };
-
-                    cert_store.add(cert).map_err(|err| Error::Tls(err.into()))?;
+                    return Ok(TlsConnector::new(Arc::new(config)));
                 }
+                None => {
+                    return Err(Error::Configuration(
+                        "verifying the server's certificate needs root certificates: set \
+                         `sslrootcert` (Postgres) or `ssl-ca` (MySQL) to a CA file, or to `system` \
+                         for the operating system's trust store"
+                            .into(),
+                    ));
+                }
+            };
+
+            // Only the given certificate authorities are trusted, never public roots besides.
+            let mut cert_store = RootCertStore::empty();
+            let data = ca.data().await?;
+
+            for result in CertificateDer::pem_slice_iter(&data) {
+                let Ok(cert) = result else {
+                    return Err(Error::Tls(format!("Invalid certificate {ca}").into()));
+                };
+
+                cert_store.add(cert).map_err(|err| Error::Tls(err.into()))?;
+            }
+
+            if cert_store.is_empty() {
+                return Err(Error::Configuration(
+                    format!("no root certificates found in {ca}").into(),
+                ));
             }
 
             if tls_config.accept_invalid_hostnames {

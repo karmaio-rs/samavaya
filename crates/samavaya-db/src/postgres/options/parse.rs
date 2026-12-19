@@ -43,7 +43,11 @@ impl PgConnectOptions {
                 }
 
                 "sslrootcert" | "ssl-root-cert" | "ssl-ca" => {
-                    options = options.ssl_root_cert(&*value);
+                    options = if value == "system" {
+                        options.ssl_root_cert_system()
+                    } else {
+                        options.ssl_root_cert(&*value)
+                    };
                 }
 
                 "sslcert" | "ssl-cert" => options = options.ssl_client_cert(&*value),
@@ -328,4 +332,20 @@ fn ipv6_url_round_trips() {
         // but this should not be harmful
         "postgres://username:p%40ssw0rd@[2001:db8::1]:5432/database?sslmode=prefer&statement-cache-capacity=100"
     );
+}
+
+#[test]
+fn it_parses_sslrootcert_system_as_the_system_trust_store() {
+    use crate::net::tls::{CertificateInput, RootCerts};
+
+    let opts = PgConnectOptions::from_str("postgres:///?sslmode=verify-full&sslrootcert=system").unwrap();
+    assert!(matches!(opts.ssl_options.ssl_root_cert, Some(RootCerts::System)));
+    assert!(opts.build_url().contains("sslrootcert=system"));
+
+    // A file named `system` needs a path.
+    let opts = PgConnectOptions::from_str("postgres:///?sslrootcert=./system").unwrap();
+    assert!(matches!(
+        opts.ssl_options.ssl_root_cert,
+        Some(RootCerts::Certificates(CertificateInput::File(_)))
+    ));
 }

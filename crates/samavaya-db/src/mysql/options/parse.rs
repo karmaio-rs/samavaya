@@ -40,7 +40,11 @@ impl MySqlConnectOptions {
                 }
 
                 "sslca" | "ssl-ca" => {
-                    options = options.ssl_ca(&*value);
+                    options = if value == "system" {
+                        options.ssl_ca_system()
+                    } else {
+                        options.ssl_ca(&*value)
+                    };
                 }
 
                 "charset" => {
@@ -202,4 +206,20 @@ fn ipv6_url_round_trips() {
         // but this should not be harmful
         "mysql://username:p%40ssw0rd@[2001:db8::1]:3306/database?ssl-mode=PREFERRED&charset=utf8mb4&statement-cache-capacity=100"
     )
+}
+
+#[test]
+fn it_parses_ssl_ca_system_as_the_system_trust_store() {
+    use crate::net::tls::{CertificateInput, RootCerts};
+
+    let opts = MySqlConnectOptions::from_str("mysql://localhost/?ssl-mode=VERIFY_IDENTITY&ssl-ca=system").unwrap();
+    assert!(matches!(opts.ssl_options.ssl_ca, Some(RootCerts::System)));
+    assert!(opts.build_url().contains("ssl-ca=system"));
+
+    // A file named `system` needs a path.
+    let opts = MySqlConnectOptions::from_str("mysql://localhost/?ssl-ca=./system").unwrap();
+    assert!(matches!(
+        opts.ssl_options.ssl_ca,
+        Some(RootCerts::Certificates(CertificateInput::File(_)))
+    ));
 }

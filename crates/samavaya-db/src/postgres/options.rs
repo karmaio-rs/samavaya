@@ -11,7 +11,7 @@ pub use ssl_mode::PgSslMode;
 
 use crate::connection::LogSettings;
 use crate::net::UrlHost;
-use crate::net::tls::{CertificateInput, TlsConnector};
+use crate::net::tls::{CertificateInput, RootCerts, TlsConnector};
 
 mod connect;
 mod parse;
@@ -45,7 +45,7 @@ impl Default for PgConnectOptions {
 #[derive(Debug, Clone)]
 pub(crate) struct SslOptions {
     pub(crate) ssl_mode: PgSslMode,
-    pub(crate) ssl_root_cert: Option<CertificateInput>,
+    pub(crate) ssl_root_cert: Option<RootCerts>,
     pub(crate) ssl_client_cert: Option<CertificateInput>,
     pub(crate) ssl_client_key: Option<CertificateInput>,
     pub(crate) cached_connector: Arc<OnceLock<TlsConnector>>,
@@ -95,7 +95,7 @@ impl PgConnectOptions {
             password: var("PGPASSWORD").ok(),
             database,
             ssl_options: SslOptions {
-                ssl_root_cert: var("PGSSLROOTCERT").ok().map(CertificateInput::from),
+                ssl_root_cert: var("PGSSLROOTCERT").ok().map(RootCerts::from),
                 ssl_client_cert: var("PGSSLCERT").ok().map(CertificateInput::from),
                 // As of writing, the implementation of `From<String>` only looks for
                 // `-----BEGIN CERTIFICATE-----` and so will not attempt to parse
@@ -262,8 +262,11 @@ impl PgConnectOptions {
     }
 
     /// Sets the name of a file containing SSL certificate authority (CA) certificate(s).
-    /// If the file exists, the server's certificate will be verified to be signed by
-    /// one of these authorities.
+    /// With [`VerifyCa`](PgSslMode::VerifyCa) or [`VerifyFull`](PgSslMode::VerifyFull), the
+    /// server's certificate must be signed by one of these authorities, and no others are
+    /// trusted. Those modes fail to connect without root certificates: set them with this method,
+    /// [`ssl_root_cert_from_pem`](Self::ssl_root_cert_from_pem) or
+    /// [`ssl_root_cert_system`](Self::ssl_root_cert_system).
     ///
     /// # Example
     ///
@@ -275,7 +278,33 @@ impl PgConnectOptions {
     ///     .ssl_root_cert("./ca-certificate.crt");
     /// ```
     pub fn ssl_root_cert(mut self, cert: impl AsRef<Path>) -> Self {
-        self.ssl_options_mut().ssl_root_cert = Some(CertificateInput::File(cert.as_ref().to_path_buf()));
+        self.ssl_options_mut().ssl_root_cert = Some(RootCerts::Certificates(CertificateInput::File(
+            cert.as_ref().to_path_buf(),
+        )));
+        self
+    }
+
+    /// Verifies the server's certificate against the operating system's trust store, as
+    /// `sslrootcert=system` does in a URL or `PGSSLROOTCERT`.
+    ///
+    /// On macOS, iOS, Windows and Android the operating system verifies the certificate, with
+    /// its revocation checks. Elsewhere, the system's certificate bundle is read, without
+    /// revocation checks; minimal container images may not have one.
+    ///
+    /// The system's roots are only meaningful with the host name checked, so they need
+    /// [`VerifyFull`](PgSslMode::VerifyFull). The default [`Prefer`](PgSslMode::Prefer) is
+    /// treated as `VerifyFull`; any other mode fails to connect.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use samavaya_db::postgres::{PgSslMode, PgConnectOptions};
+    /// let options = PgConnectOptions::new()
+    ///     .ssl_mode(PgSslMode::VerifyFull)
+    ///     .ssl_root_cert_system();
+    /// ```
+    pub fn ssl_root_cert_system(mut self) -> Self {
+        self.ssl_options_mut().ssl_root_cert = Some(RootCerts::System);
         self
     }
 
@@ -375,7 +404,7 @@ impl PgConnectOptions {
     ///     .ssl_root_cert_from_pem(vec![]);
     /// ```
     pub fn ssl_root_cert_from_pem(mut self, pem_certificate: Vec<u8>) -> Self {
-        self.ssl_options_mut().ssl_root_cert = Some(CertificateInput::Inline(pem_certificate));
+        self.ssl_options_mut().ssl_root_cert = Some(RootCerts::Certificates(CertificateInput::Inline(pem_certificate)));
         self
     }
 

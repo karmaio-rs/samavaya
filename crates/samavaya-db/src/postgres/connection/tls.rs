@@ -1,7 +1,7 @@
 // Ported from SQLx: sqlx-postgres/src/connection/tls.rs
 
 use crate::error::Error;
-use crate::net::tls;
+use crate::net::tls::{self, RootCerts};
 use crate::net::transport::Transport;
 
 use crate::postgres::message::SslRequest;
@@ -10,7 +10,7 @@ use crate::postgres::{PgConnectOptions, PgSslMode};
 /// Negotiates TLS over a fresh TCP connection, as the SSL mode in `options` requires.
 pub(super) async fn maybe_upgrade(mut transport: Transport, options: &PgConnectOptions) -> Result<Transport, Error> {
     // https://www.postgresql.org/docs/12/libpq-ssl.html#LIBPQ-SSL-SSLMODE-STATEMENTS
-    match options.ssl_options.ssl_mode {
+    match ssl_mode(options)? {
         // FIXME: Implement ALLOW
         PgSslMode::Allow | PgSslMode::Disable => return Ok(transport),
 
@@ -39,6 +39,22 @@ pub(super) async fn maybe_upgrade(mut transport: Transport, options: &PgConnectO
     upgrade(transport, options).await
 }
 
+/// Returns the SSL mode to connect with. The system's root certificates need `verify-full`, as in
+/// libpq: the default `prefer` becomes `verify-full`, and weaker modes are refused.
+fn ssl_mode(options: &PgConnectOptions) -> Result<PgSslMode, Error> {
+    let mode = options.ssl_options.ssl_mode;
+    if !matches!(options.ssl_options.ssl_root_cert, Some(RootCerts::System)) {
+        return Ok(mode);
+    }
+
+    match mode {
+        PgSslMode::Prefer | PgSslMode::VerifyFull => Ok(PgSslMode::VerifyFull),
+        PgSslMode::Disable | PgSslMode::Allow | PgSslMode::Require | PgSslMode::VerifyCa => Err(Error::Configuration(
+            format!("sslrootcert=system needs sslmode=verify-full, not {mode:?}").into(),
+        )),
+    }
+}
+
 /// Returns `true` if a TLS connector exists or can be built, so a server that accepts TLS can be
 /// upgraded rather than left waiting for a handshake that never comes.
 #[cfg(feature = "tls")]
@@ -62,16 +78,14 @@ async fn upgrade(transport: Transport, options: &PgConnectOptions) -> Result<Tra
     } else if let Some(c) = options.ssl_options.cached_connector.get() {
         c
     } else {
-        let accept_invalid_certs = !matches!(
-            options.ssl_options.ssl_mode,
-            PgSslMode::VerifyCa | PgSslMode::VerifyFull
-        );
-        let accept_invalid_hostnames = !matches!(options.ssl_options.ssl_mode, PgSslMode::VerifyFull);
+        let ssl_mode = ssl_mode(options)?;
+        let accept_invalid_certs = !matches!(ssl_mode, PgSslMode::VerifyCa | PgSslMode::VerifyFull);
+        let accept_invalid_hostnames = !matches!(ssl_mode, PgSslMode::VerifyFull);
 
         let config = tls::TlsConfig {
             accept_invalid_certs,
             accept_invalid_hostnames,
-            root_cert_path: options.ssl_options.ssl_root_cert.as_ref(),
+            root_certs: options.ssl_options.ssl_root_cert.as_ref(),
             client_cert_path: options.ssl_options.ssl_client_cert.as_ref(),
             client_key_path: options.ssl_options.ssl_client_key.as_ref(),
         };
