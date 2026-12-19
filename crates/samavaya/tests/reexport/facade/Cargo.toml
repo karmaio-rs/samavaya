@@ -3,4 +3,4 @@ name = "facade"
 version = "0.0.0"
 edition = "2024"
 [dependencies]
-samavaya = { path = "../../..", features = ["sqlite", "json", "migrate"] }
+samavaya = { path = "../../..", features = ["sqlite", "json", "migrate", "serde", "factory", "seeders"] }

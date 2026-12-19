@@ -1,13 +1,13 @@
 // The app depends on `facade` only, so `::samavaya` doesn't resolve here.
 use facade::samavaya::db::{self, Builder};
-use facade::samavaya::model::{self, BelongsTo, HasMany, create, model, update};
+use facade::samavaya::model::{self, BelongsTo, CreateBuilder, Faker, HasMany, create, factory, model, update};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, db::Newtype)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, db::Newtype)]
 #[samavaya(crate = "facade::samavaya")]
 pub struct UserId(pub i64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, model::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, model::Enum)]
 #[samavaya(crate = "facade::samavaya")]
 pub enum Plan { Free, Pro }
 
@@ -15,7 +15,7 @@ pub enum Plan { Free, Pro }
 #[samavaya(crate = "facade::samavaya")]
 pub struct Prefs { pub theme: String }
 
-#[derive(Clone, Debug, PartialEq, db::Embed)]
+#[derive(Clone, Debug, PartialEq, Serialize, db::Embed)]
 #[samavaya(crate = "facade::samavaya")]
 pub struct Money { pub amount: i64, pub currency: String }
 
@@ -30,12 +30,38 @@ pub struct User {
     pub posts: HasMany<Post>,
 }
 
+// With samavaya's `serde` feature, `#[model]` derives `Serialize` and reads `#[serde(..)]`.
 #[model(crate = "facade::samavaya")]
+#[serde(rename_all = "camelCase")]
 pub struct Post {
     pub id: i64,
     pub user_id: UserId,
     pub title: String,
     pub user: BelongsTo<User>,
+}
+
+#[factory(User, crate = "facade::samavaya")]
+pub struct UserFactory;
+
+impl UserFactory {
+    fn definition(fake: &mut Faker) -> CreateBuilder<User> {
+        create!(User {
+            name: fake.name(),
+            plan: Plan::Free,
+            prefs: (Prefs { theme: "dark".into() }),
+            balance: (Money { amount: 0, currency: "EUR".into() }),
+        })
+    }
+}
+
+#[db::seeder(default, crate = "facade::samavaya")]
+async fn users() -> facade::samavaya::Result<()> {
+    User::factory().count(2).create().await?;
+    Ok(())
+}
+
+fn serializes(post: &Post) -> impl Serialize + '_ {
+    post
 }
 
 #[derive(model::Morph)]
@@ -64,5 +90,9 @@ pub async fn uses(user: &User, mut post: Post, input: PostInput) -> facade::sama
     let _m = facade::samavaya::migrate::migrations!("migrations");
     let _v: db::Values = db::values! { name: "a" };
     let _b: Builder<User> = User::query().filter(User::id.eq(UserId(1)));
+    let _s = serializes(&post);
+    let _u = User::factory().create().await?;
+    let mut seeders = db::Seeders::new();
+    seeders.discover(env!("CARGO_CRATE_NAME"));
     Ok(())
 }
