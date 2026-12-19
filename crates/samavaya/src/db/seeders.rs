@@ -240,12 +240,15 @@ impl fmt::Debug for SeedRun<'_> {
 /// included.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seeded {
+    /// The seeder's name, as [`Seeders::run`] takes it.
     pub name: &'static str,
+    /// How long it ran, the seeders it called included.
     pub duration: Duration,
 }
 
 /// Why a seeding run failed.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum SeedError {
     /// No seeder has the name, or there's no default seeder.
     #[error("{0}")]
@@ -256,7 +259,9 @@ pub enum SeedError {
     /// A seeder failed, and the run rolled back: the seeder the run started from, and the error.
     #[error("seeder `{seeder}` failed: {source}")]
     Failed {
+        /// The name of the seeder the run started from.
         seeder: &'static str,
+        /// The error the failing seeder returned.
         source: Box<dyn StdError>,
     },
     /// The run's transaction couldn't begin or commit.
