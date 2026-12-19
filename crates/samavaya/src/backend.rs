@@ -41,8 +41,7 @@ impl fmt::Display for Dialect {
     }
 }
 
-/// A backend the ORM runs queries on: one of the drivers, or the run-time `Any` backend
-/// (decision 0008).
+/// A backend the ORM runs queries on: one of the drivers, or the run-time `Any` backend.
 ///
 /// Sealed: samavaya implements it for its four backends.
 pub trait Backend: sealed::Sealed {}

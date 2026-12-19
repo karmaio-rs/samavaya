@@ -1,4 +1,4 @@
-//! Relation fields of `#[model]` (decisions 0010 and 0017): `BelongsTo<T>`, `HasOne<T>`,
+//! Relation fields of `#[model]`: `BelongsTo<T>`, `HasOne<T>`,
 //! `HasMany<T>`, `BelongsToMany<T, J>`, `HasOneThrough<T>` and `HasManyThrough<T>`.
 
 use proc_macro2::{Span, TokenStream};

@@ -1,7 +1,7 @@
-//! Schema dumps, made and loaded with each database's own command-line tools
-//! (decision 0015): `pg_dump` and `psql`; `mysqldump` and `mysql`, or MariaDB's `mariadb-dump`
-//! and `mariadb`; and `sqlite3`, which only makes them, since SQLite loads them through the
-//! migrator's own connection.
+//! Schema dumps, made and loaded with each database's own command-line tools:
+//! `pg_dump` and `psql`; `mysqldump` and `mysql`, or MariaDB's `mariadb-dump` and `mariadb`; and
+//! `sqlite3`, which only makes them, since SQLite loads them through the migrator's own
+//! connection.
 
 use std::ffi::OsString;
 use std::path::Path;

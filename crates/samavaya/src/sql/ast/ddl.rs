@@ -1,4 +1,4 @@
-//! Schema statements: creating, altering, renaming and dropping tables (decision 0015).
+//! Schema statements: creating, altering, renaming and dropping tables.
 //!
 //! They bind no values: defaults are written into the SQL as literals.
 

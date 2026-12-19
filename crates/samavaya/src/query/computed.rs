@@ -1,4 +1,4 @@
-//! Typed expressions (decision 0017): date parts, arithmetic, aggregates and text functions of
+//! Typed expressions: date parts, arithmetic, aggregates and text functions of
 //! typed columns, which know the Rust type they read as.
 
 use std::fmt;

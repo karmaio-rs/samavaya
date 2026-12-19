@@ -1,4 +1,4 @@
-//! A backend chosen at run time: an enum over the enabled drivers ([decision 0008]).
+//! A backend chosen at run time: an enum over the enabled drivers.
 //!
 //! `Any` is not SQLx's `Any` driver. There is no intermediate value enum: a value implements
 //! [`Encode<Any>`](crate::Encode), [`Type<Any>`](crate::Type) and [`Decode<Any>`](crate::Decode)
@@ -7,8 +7,6 @@
 //!
 //! Connect with [`AnyConnection`] or pool with [`AnyPool`]; a `Pool<Any>` does not exist,
 //! because SQLite is pooled process-wide and the network backends per core.
-//!
-//! [decision 0008]: https://github.com/karmaio-rs/samavaya/blob/main/docs/decisions/0008-backend-selection.md
 
 /// Expands to a `match` over the enabled backends' variants of `$enum`, binding the inner value
 /// to `$inner` and evaluating `$body` in each arm.

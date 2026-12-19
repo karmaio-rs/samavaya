@@ -1,5 +1,4 @@
-//! Encrypted columns: [`Encrypted<T>`], with AES-256-GCM under a key set once in code
-//! (decision 0016).
+//! Encrypted columns: [`Encrypted<T>`], with AES-256-GCM under a key set once in code.
 //!
 //! ```rust,ignore
 //! use samavaya::crypt::{self, Encrypted, Key};

@@ -1,4 +1,4 @@
-//! `create!`, `update!` and `#[derive(Fill)]` (decision 0011).
+//! `create!`, `update!` and `#[derive(Fill)]`.
 
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use quote::quote;

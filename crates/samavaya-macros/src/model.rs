@@ -1,4 +1,4 @@
-//! `#[model]`: a plain struct as a model (decision 0010).
+//! `#[model]`: a plain struct as a model.
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};

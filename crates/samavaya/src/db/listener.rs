@@ -1,4 +1,4 @@
-//! Query listeners (decision 0020): process-wide callbacks told of every statement samavaya runs.
+//! Query listeners: process-wide callbacks told of every statement samavaya runs.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;

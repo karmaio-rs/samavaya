@@ -1,5 +1,5 @@
 //! Password hashes: [`PasswordHash`], made and checked with Argon2id on karmaio's blocking pool,
-//! so hashing never stalls a core (decision 0016).
+//! so hashing never stalls a core.
 //!
 //! ```rust,ignore
 //! use samavaya::hash::{self, PasswordHash};

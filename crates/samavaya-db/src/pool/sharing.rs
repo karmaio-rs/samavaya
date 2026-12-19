@@ -1,4 +1,4 @@
-//! How a pool shares idle connections between cores (decision 0003).
+//! How a pool shares idle connections between cores.
 
 use std::sync::Mutex;
 use std::time::Instant;

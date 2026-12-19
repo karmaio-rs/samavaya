@@ -1,5 +1,4 @@
-//! `Serialize` for relation fields, joined models and morph columns, with the `serde` feature
-//! (decision 0020).
+//! `Serialize` for relation fields, joined models and morph columns, with the `serde` feature.
 //!
 //! A model's relation fields flatten into its map: `#[model]` marks each one
 //! `#[serde(flatten, serialize_with = "..")]`, and the function it names writes the loaded value

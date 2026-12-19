@@ -3,10 +3,7 @@
 //! A type is portable, and implements these traits for `Any`, only when **all three** drivers
 //! support it, whichever backends are enabled. Enabling another backend therefore never takes an
 //! impl away. Types only some drivers support (Postgres arrays, ranges and network types,
-//! unsigned integers, decimals, durations) are used through a static backend instead
-//! ([decision 0008]).
-//!
-//! [decision 0008]: https://github.com/karmaio-rs/samavaya/blob/main/docs/decisions/0008-backend-selection.md
+//! unsigned integers, decimals, durations) are used through a static backend instead.
 
 #[cfg(feature = "json")]
 use serde::{Deserialize, Serialize};

@@ -1,4 +1,4 @@
-//! Relations (decision 0010): relation fields with load state, relation queries, eager loading,
+//! Relations: relation fields with load state, relation queries, eager loading,
 //! relation conditions and aggregates.
 
 use std::any::{Any, TypeId, type_name};
@@ -921,7 +921,7 @@ pub trait Extreme {
 /// A type that is a column value of its own, for [`Extreme`].
 pub trait Scalar: Clone + 'static {}
 
-/// A newtype over a value is a value (decision 0018).
+/// A newtype over a value is a value.
 #[diagnostic::do_not_recommend]
 impl<T> Scalar for T
 where

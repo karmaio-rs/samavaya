@@ -1,4 +1,4 @@
-//! Model events, delivered to a sink the application installs (decision 0011).
+//! Model events, delivered to a sink the application installs.
 
 use std::any::Any;
 use std::cell::RefCell;

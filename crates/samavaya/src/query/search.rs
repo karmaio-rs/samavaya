@@ -1,4 +1,4 @@
-//! Full-text search (decision 0008): Postgres's text search and MySQL's `MATCH .. AGAINST`.
+//! Full-text search: Postgres's text search and MySQL's `MATCH .. AGAINST`.
 
 use samavaya_db::any::Any;
 

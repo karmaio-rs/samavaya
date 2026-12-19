@@ -1,5 +1,5 @@
 //! What `#[model]` adds with samavaya's `serde` feature: the `Serialize` derive, relation fields
-//! flattened into the model's map, and the checks that keep secrets out of it (decision 0020).
+//! flattened into the model's map, and the checks that keep secrets out of it.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};

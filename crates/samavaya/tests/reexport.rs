@@ -1,5 +1,5 @@
 //! Every macro works when an app reaches samavaya only through another crate's re-export, or
-//! under a renamed dependency (decision 0019): `cargo check` on the apps in `tests/reexport/`.
+//! under a renamed dependency: `cargo check` on the apps in `tests/reexport/`.
 
 use std::process::Command;
 

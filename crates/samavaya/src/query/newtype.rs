@@ -1,4 +1,4 @@
-//! Newtypes: structs that wrap one value and are stored as it (decision 0018).
+//! Newtypes: structs that wrap one value and are stored as it.
 
 use super::typed::{Column, JsonColumn, TextColumn};
 

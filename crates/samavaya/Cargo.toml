@@ -37,9 +37,9 @@ sqlite-regexp = ["samavaya-db/sqlite-regexp"]
 sqlite-unlock-notify = ["samavaya-db/sqlite-unlock-notify"]
 tls = ["samavaya-db/tls"]
 
-# The schema builder, `samavaya::schema` (decision 0015).
+# The schema builder, `samavaya::schema`.
 schema = []
-# The migration runner, `samavaya::migrate`, and the `migrations!` macro (decision 0015).
+# The migration runner, `samavaya::migrate`, and the `migrations!` macro.
 migrate = ["schema", "karmaio/process"]
 
 # Type integrations, forwarded to `samavaya-db`.
@@ -53,19 +53,19 @@ mac_address = ["samavaya-db/mac_address"]
 rust_decimal = ["samavaya-db/rust_decimal"]
 uuid = ["samavaya-db/uuid", "dep:uuid"]
 
-# Encrypted columns, `samavaya::crypt` (decision 0016).
+# Encrypted columns, `samavaya::crypt`.
 crypt = ["dep:aes-gcm", "dep:base64", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2"]
-# Password hashes, `samavaya::hash` (decision 0016).
+# Password hashes, `samavaya::hash`.
 hash = ["dep:argon2"]
-# `Serialize` for models, relations and paginators (decision 0020).
+# `Serialize` for models, relations and paginators.
 serde = ["dep:serde", "dep:erased-serde", "samavaya-db/serde", "samavaya-macros/serde", "uuid?/serde"]
-# Model factories and fake data, `samavaya::model::factory` (decision 0020).
+# Model factories and fake data, `samavaya::model::factory`.
 factory = ["dep:fake"]
-# Seeders, `samavaya::db::seeders` and `#[seeder]` (decision 0020).
+# Seeders, `samavaya::db::seeders` and `#[seeder]`.
 seeders = ["dep:inventory"]
 
 [dependencies]
-# Released in lockstep: always the exact same version (decision 0005).
+# Released in lockstep: always the exact same version.
 samavaya-db = { path = "../samavaya-db", version = "=0.1.0" }
 samavaya-macros = { path = "../samavaya-macros", version = "=0.1.0" }
 

@@ -1,5 +1,5 @@
 //! Migrations: versioned changes to a database's schema, applied in order and recorded in a
-//! migrations table (decision 0015).
+//! migrations table.
 //!
 //! Each migration is a Rust file in a directory, named for when it was made so names sort in
 //! creation order, which [`migrations!`] embeds at compile time:

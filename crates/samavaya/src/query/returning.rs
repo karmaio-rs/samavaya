@@ -1,4 +1,4 @@
-//! Writes that return rows (`RETURNING`), on Postgres, SQLite and `Any` (decision 0008).
+//! Writes that return rows (`RETURNING`), on Postgres, SQLite and `Any`.
 
 use samavaya_db::FromRow;
 

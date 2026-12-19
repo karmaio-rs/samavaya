@@ -29,8 +29,8 @@ use crate::transaction::Transaction;
 /// A pool of connections to whichever backend its URL selects.
 ///
 /// It wraps that backend's own [`Pool`], so Postgres and MySQL connections are pooled per core
-/// and SQLite connections process-wide, as with a concrete pool ([decision 0003]). A `Pool<Any>`
-/// does not exist for that reason:
+/// and SQLite connections process-wide, as with a concrete pool. A `Pool<Any>` does not exist for
+/// that reason:
 ///
 /// ```compile_fail
 /// let _ = samavaya_db::Pool::<samavaya_db::any::Any>::connect_lazy("sqlite::memory:");
@@ -38,8 +38,6 @@ use crate::transaction::Transaction;
 ///
 /// Hooks (`after_connect`, `before_acquire`, `after_release`) take the backend's own connection:
 /// configure them on that backend's [`PoolOptions`] and convert the pool with `From`.
-///
-/// [decision 0003]: https://github.com/karmaio-rs/samavaya/blob/main/docs/decisions/0003-connection-pool.md
 #[derive(Clone)]
 pub struct AnyPool {
     inner: AnyPoolKind,

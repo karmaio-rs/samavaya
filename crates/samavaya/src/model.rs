@@ -1,4 +1,4 @@
-//! Models: plain structs with `#[model]` (decisions 0010 and 0011).
+//! Models: plain structs with `#[model]`.
 //!
 //! ```rust,ignore
 //! use samavaya::model::{create, model, update};

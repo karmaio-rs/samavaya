@@ -1,4 +1,4 @@
-//! The query builder behind `db::table` (decision 0012), and the expressions it is built from.
+//! The query builder behind `db::table`, and the expressions it is built from.
 //!
 //! Exported from [`samavaya::db`](crate::db).
 

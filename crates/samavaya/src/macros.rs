@@ -1,8 +1,7 @@
 //! The public function-like macros. Each is a `macro_rules!` wrapper that passes `$crate` to
 //! its procedural macro, so the expansion names samavaya however the caller reaches it: as
-//! `samavaya`, under another name in `Cargo.toml`, or through a crate that re-exports it
-//! (decision 0019). They are exported under hidden names and re-exported where they're
-//! documented.
+//! `samavaya`, under another name in `Cargo.toml`, or through a crate that re-exports it.
+//! They are exported under hidden names and re-exported where they're documented.
 
 /// Raw SQL with captured values, run like a [`db::table`] query.
 ///

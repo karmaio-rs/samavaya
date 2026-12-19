@@ -1,4 +1,4 @@
-//! The zlib compressed protocol (decision 0006). Not in SQLx.
+//! The zlib compressed protocol. Not in SQLx.
 //!
 //! Once negotiated, every MySQL packet travels inside compressed frames, each with a 7-byte
 //! header: the payload length (3 bytes), a sequence id of its own (1 byte), and the length

@@ -1,4 +1,4 @@
-//! `#[derive(Morph)]`: the enum of the models a `MorphTo` relation can point to (decision 0017).
+//! `#[derive(Morph)]`: the enum of the models a `MorphTo` relation can point to.
 
 use proc_macro2::TokenStream;
 use quote::quote;

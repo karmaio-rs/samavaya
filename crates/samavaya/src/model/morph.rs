@@ -1,4 +1,4 @@
-//! Polymorphic relations (decision 0017): the `#[derive(Morph)]` enum of the models a `MorphTo`
+//! Polymorphic relations: the `#[derive(Morph)]` enum of the models a `MorphTo`
 //! relation can point to, the `MorphType` column naming one of them, and `MorphTo` itself.
 
 use std::any::{Any, TypeId};

@@ -1,4 +1,4 @@
-//! Transaction observers (decision 0020): the outcome of a transaction or savepoint, for work
+//! Transaction observers: the outcome of a transaction or savepoint, for work
 //! that must wait for it, such as a task spawned from inside it.
 
 use std::cell::{Cell, RefCell};

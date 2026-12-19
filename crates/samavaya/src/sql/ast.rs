@@ -1,5 +1,5 @@
 //! The expression tree every query front end builds: model queries, typed tables, `db::table`
-//! and raw fragments (decision 0007).
+//! and raw fragments.
 //!
 //! The tree is generic over its bound-value type `V`, so it derives `Clone` without requiring
 //! anything of the backend. Queries use `V = Value<DB>`; [`map`](Expr::map) converts the values,

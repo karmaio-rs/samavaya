@@ -1,4 +1,4 @@
-//! Protocol compression (decision 0006). Not in SQLx.
+//! Protocol compression. Not in SQLx.
 
 use std::str::FromStr;
 

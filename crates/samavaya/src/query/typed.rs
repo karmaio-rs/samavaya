@@ -1,4 +1,4 @@
-//! Typed columns and typed rows (decision 0007): `RoleUser::user_id.eq(5)`, and queries that
+//! Typed columns and typed rows: `RoleUser::user_id.eq(5)`, and queries that
 //! return `RoleUser`s or typed tuples.
 
 use std::any::Any as AnyType;

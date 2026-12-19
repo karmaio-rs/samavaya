@@ -1,5 +1,5 @@
 //! The schema builder: creating, altering, renaming and dropping tables, and reading their
-//! definitions (decision 0015).
+//! definitions.
 //!
 //! ```rust,no_run
 //! # async fn example() -> samavaya::Result<()> {

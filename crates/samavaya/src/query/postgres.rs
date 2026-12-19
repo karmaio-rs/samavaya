@@ -1,4 +1,4 @@
-//! Postgres-only query features (decision 0008): `DISTINCT ON`, lock strengths, and array
+//! Postgres-only query features: `DISTINCT ON`, lock strengths, and array
 //! columns. They exist only on queries narrowed to Postgres, or on models declared with
 //! `#[model(db = Postgres)]`, so using them elsewhere fails to compile.
 

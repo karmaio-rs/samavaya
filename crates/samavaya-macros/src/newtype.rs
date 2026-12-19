@@ -1,4 +1,4 @@
-//! `#[derive(Newtype)]`: a struct that wraps one value and is stored as it (decision 0018).
+//! `#[derive(Newtype)]`: a struct that wraps one value and is stored as it.
 
 use proc_macro2::TokenStream;
 use quote::quote;
