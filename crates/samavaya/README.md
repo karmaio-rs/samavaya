@@ -2,7 +2,7 @@
 
 The ORM and query builder for the [karmaio](https://github.com/karmaio-rs/karmaio) runtime, and the official ORM of the kavi web framework. It supports PostgreSQL, MySQL/MariaDB and SQLite.
 
-> **Status:** pre-alpha. The API may still change before a first release.
+> **Status:** alpha. The API may still change between 0.x releases.
 
 Its API is expressive, typed Rust: typed columns, values and projections over one SQL compiler for every backend.
 
@@ -55,22 +55,20 @@ db::transaction(async |tx| {
 
 ## What's in it
 
-- **Connections** (`samavaya::db`): named connection pools, ambient queries, scoped transactions with savepoints and after-commit work.
+- **Connections** (`samavaya::db`): named connection pools with read replicas, ambient queries, scoped transactions with savepoints, after-commit work and transaction observers, retries after deadlocks and lost connections, and query listeners.
 - **Queries**: a query builder (`db::table`), raw SQL with captured values (`db::query!`), typed tables (`#[derive(Table)]`) and typed expressions, `#[derive(FromRow)]`, returning writes, Postgres features and full-text search.
 - **Models** (`samavaya::model`): `#[model]`, `create!` and `update!`, hooks and events, local scopes, soft deletes, enum, JSON, embedded, newtype, encrypted and password-hash columns.
 - **Relations**: belongs-to, has-one/many, many-to-many with typed join rows, through and polymorphic relations; eager loading, relation conditions and aggregates.
 - **Pagination** (`samavaya::pagination`): numbered, simple and cursor pages.
+- **Serialization**: with the `serde` feature, models, their loaded relations and aggregates, and paginators implement `Serialize`.
+- **Factories and seeders**: model factories with fake data (`#[factory]`), and seeders (`#[seeder]`) run in one transaction.
 - **Schema and migrations** (`samavaya::schema`, `samavaya::migrate`): the schema builder and a migration runner with checksums, locks and schema dumps.
 
-`samavaya::prelude` imports what most code uses. The driver layer, [`samavaya-db`](../samavaya-db), is re-exported as `samavaya::driver`.
+`samavaya::prelude` imports what most code uses. The driver layer, [`samavaya-db`](https://docs.rs/samavaya-db), is re-exported as `samavaya::driver`.
 
 ## Re-exporting samavaya
 
-A crate that builds on samavaya can re-export it, so its users don't depend on samavaya
-themselves. The function-like macros (`query!`, `raw!`, `create!`, `update!`, `migrations!`,
-`values!`, `joined!`) find samavaya through any re-export or renamed dependency on their own. The
-derives and `#[model]` name `::samavaya` unless told otherwise: give them the path with
-`#[samavaya(crate = "my_framework::samavaya")]` (or `#[model(crate = "..")]`).
+A crate that builds on samavaya can re-export it, so its users don't depend on samavaya themselves. The function-like macros (`query!`, `raw!`, `create!`, `update!`, `migrations!`, `values!`, `joined!`) find samavaya through any re-export or renamed dependency on their own. The derives and `#[model]` name `::samavaya` unless told otherwise: give them the path with `#[samavaya(crate = "my_framework::samavaya")]` (or `#[model(crate = "..")]`).
 
 ## Feature flags
 
@@ -78,12 +76,15 @@ No features are enabled by default. Enable at least one backend.
 
 | Feature | Enables |
 |---|---|
-| `postgres`, `mysql`, `sqlite` (or `sqlite-unbundled`) | The backends, and the driver options `samavaya-db` documents (`tls`, `mysql-rsa`, `mysql-compression`, the optional SQLite features). |
+| `postgres`, `mysql`, `sqlite` (or `sqlite-unbundled`) | The backends, and the driver options `samavaya-db` documents (`tls`, `mysql-rsa`, `mysql-ed25519`, `mysql-compression`, the optional SQLite features). |
 | `json`, `jiff`, `uuid`, `rust_decimal`, `bigdecimal`, `ipnet`, `ipnetwork`, `mac_address`, `bit-vec` | Type integrations, forwarded to `samavaya-db`. |
 | `schema` | The schema builder, `samavaya::schema`. |
 | `migrate` | The migration runner and `migrations!`, `samavaya::migrate`; turns on `schema`. |
 | `crypt` | Encrypted columns, `samavaya::crypt`. |
 | `hash` | Password hashes, `samavaya::hash`. |
+| `serde` | `Serialize` for models, relations and paginators, and serde support in the type integrations. |
+| `factory` | Model factories and fake data: `#[factory]`, `Factory` and `Faker` in `samavaya::model`. |
+| `seeders` | Seeders: `#[seeder]` and `Seeders` in `samavaya::db`. |
 
 ## License
 

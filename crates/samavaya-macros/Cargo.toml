@@ -1,6 +1,6 @@
 [package]
 name = "samavaya-macros"
-description = "Procedural macros for samavaya: query!, raw! and #[derive(FromRow)]"
+description = "Procedural macros for samavaya, the ORM for the karmaio runtime"
 repository.workspace = true
 readme = "README.md"
 authors.workspace = true

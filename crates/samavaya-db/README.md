@@ -2,7 +2,9 @@
 
 PostgreSQL, MySQL and SQLite drivers for the [karmaio](https://github.com/karmaio-rs/karmaio) completion-based runtime.
 
-> **Status:** pre-alpha. The drivers are ported from [SQLx](https://github.com/launchbadge/sqlx). The PostgreSQL, MySQL/MariaDB and SQLite drivers and their connection pools work.
+> **Status:** alpha. The API may still change between 0.x releases.
+
+The drivers are ported from [SQLx](https://github.com/launchbadge/sqlx).
 
 `samavaya-db` is the driver layer of [samavaya](https://github.com/karmaio-rs/samavaya), the database toolkit and ORM for the karmaio ecosystem. It can be used on its own for raw SQL without the ORM.
 
@@ -51,6 +53,7 @@ No features are enabled by default.
 |------------|---------------------------|
 | `postgres` | PostgreSQL driver         |
 | `mysql`    | MySQL and MariaDB driver  |
+| `mysql-ed25519` | MariaDB's Ed25519 logins, `client_ed25519` and `parsec`. Without it, connecting as a user with either plugin fails with a configuration error. |
 | `mysql-rsa` | RSA password encryption for MySQL's `caching_sha2_password` and `sha256_password` over plaintext connections. Not needed over TLS or Unix sockets. |
 | `mysql-compression` | zlib protocol compression for MySQL and MariaDB, in pure Rust. Off on each connection until enabled with `MySqlConnectOptions::compression` or `?compression=zlib`; worth it on slow links, not usually within a data centre. zstd is not supported. |
 | `sqlite`   | SQLite driver, with SQLite built from bundled source and linked statically. Needs a C compiler. |
@@ -61,6 +64,8 @@ No features are enabled by default.
 Type integrations, each mapping a crate's types to SQL types: `json` (`serde_json`), `jiff`, `uuid`, `rust_decimal`, `bigdecimal`, `ipnet`, `ipnetwork`, `mac_address` and `bit-vec`. Postgres supports all of them; MySQL supports `json`, `jiff`, `uuid`, `rust_decimal` and `bigdecimal`; SQLite supports `json`, `jiff` and `uuid`.
 
 The `Any` backend exists whenever a driver is enabled. It supports the types all three drivers support, whichever are enabled, so enabling another driver never removes one: `bool`, `i8` to `i64`, `f32`, `f64`, strings, bytes, `Text<T>`, and with their features `Json<T>`, jiff's `civil::Date`, `civil::Time`, `civil::DateTime` and `Timestamp`, and `Uuid`. Use a driver's own types, such as decimals or Postgres arrays, with that driver directly.
+
+`serde` turns on serde support in the type integrations that are enabled.
 
 ## Logging
 

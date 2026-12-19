@@ -59,9 +59,9 @@ crypt = ["dep:aes-gcm", "dep:base64", "dep:getrandom", "dep:serde", "dep:serde_j
 hash = ["dep:argon2"]
 # `Serialize` for models, relations and paginators.
 serde = ["dep:serde", "dep:erased-serde", "samavaya-db/serde", "samavaya-macros/serde", "uuid?/serde"]
-# Model factories and fake data, `samavaya::model::factory`.
+# Model factories and fake data: `#[factory]`, `samavaya::model::Factory` and `Faker`.
 factory = ["dep:fake"]
-# Seeders, `samavaya::db::seeders` and `#[seeder]`.
+# Seeders: `#[seeder]` and `samavaya::db::Seeders`.
 seeders = ["dep:inventory"]
 
 [dependencies]
