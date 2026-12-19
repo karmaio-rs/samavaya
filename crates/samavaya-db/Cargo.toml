@@ -179,5 +179,29 @@ required-features = ["_sqlite"]
 workspace = true
 
 [package.metadata.docs.rs]
-all-features = true
+# Every feature but `sqlite-unbundled`, whose build-time bindings need libclang.
+features = [
+    "postgres",
+    "mysql",
+    "mysql-rsa",
+    "mysql-ed25519",
+    "mysql-compression",
+    "sqlite",
+    "sqlite-deserialize",
+    "sqlite-load-extension",
+    "sqlite-preupdate-hook",
+    "sqlite-regexp",
+    "sqlite-unlock-notify",
+    "tls",
+    "bigdecimal",
+    "bit-vec",
+    "ipnet",
+    "ipnetwork",
+    "jiff",
+    "json",
+    "mac_address",
+    "rust_decimal",
+    "uuid",
+    "serde",
+]
 rustdoc-args = ["--cfg", "docsrs"]
