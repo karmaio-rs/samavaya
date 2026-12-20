@@ -745,7 +745,8 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         }
     };
     let name_str = name.to_string();
-    let morph_name = args.morph.clone().unwrap_or_else(|| snake_case(&name_str));
+    let snake_name = snake_case(&name_str);
+    let morph_name = args.morph.clone().unwrap_or_else(|| snake_name.clone());
     let query_doc = format!("A query on `{table}`, which returns `{name}`s.");
 
     Ok(quote! {
@@ -894,6 +895,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             type Columns = #columns_struct;
 
             const NAME: &'static str = #name_str;
+            const SNAKE_NAME: &'static str = #snake_name;
             const TABLE: &'static str = #table;
             const MORPH: &'static str = #morph_name;
             const KEY: &'static str = #key_column;

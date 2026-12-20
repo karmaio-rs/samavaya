@@ -13,7 +13,7 @@ use samavaya_db::{Database, Decode, Type};
 
 use super::morph::{Morph, MorphOf, MorphOfType, MorphQuery};
 use super::write::{Apply, DraftValue};
-use super::{Model, key_column, query as model_query, remove_trashed_filter, trashed_filter, with_trashed};
+use super::{Model, query as model_query, remove_trashed_filter, trashed_filter, with_trashed};
 use crate::backend::Backend;
 use crate::backend::sealed::Sealed;
 use crate::db::{Builder, Column, Table};
@@ -1946,10 +1946,19 @@ pub fn relation_for<M: Model, Q: RelationQuery, F: Fn(&M) -> Q + 'static>(
 pub trait RelationQuery {
     /// The related model.
     type Related: Model;
+
+    /// The query of the related models, to add clauses to: the query itself, or a
+    /// [`ManyToMany`](super::ManyToMany)'s [`query`](super::ManyToMany::query).
+    fn into_query(self) -> Builder<Self::Related, <Self::Related as Model>::Db>;
 }
 
 impl<N: Model> RelationQuery for Builder<N, N::Db> {
     type Related = N;
+
+    #[inline]
+    fn into_query(self) -> Builder<N, N::Db> {
+        self
+    }
 }
 
 /// A relation, named by the method `#[model]` generates for a relation field: `User::posts`.
@@ -2616,7 +2625,7 @@ impl<M: Model, N: Model> Loader<M> for Aggregated<M, N> {
                 query
                     .select
                     .filter
-                    .push(keys_in(key_column::<M>().expr::<M::Db>().0, chunk));
+                    .push(keys_in(M::key_column().expr::<M::Db>().0, chunk));
                 query
                     .select
                     .columns

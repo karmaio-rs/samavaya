@@ -440,6 +440,11 @@ pub trait Model: Record + Clone + PartialEq + fmt::Debug + Sized + 'static {
     /// The struct's name, for errors.
     const NAME: &'static str;
 
+    /// The struct's name in snake_case: `blog_post` for `BlogPost`. Unlike [`MORPH`](Self::MORPH),
+    /// `#[model]`'s arguments don't change it, so other code can name things after the model,
+    /// such as a route parameter.
+    const SNAKE_NAME: &'static str;
+
     /// The table.
     const TABLE: &'static str;
 
@@ -455,6 +460,13 @@ pub trait Model: Record + Clone + PartialEq + fmt::Debug + Sized + 'static {
 
     /// The model's key.
     fn key(&self) -> Self::Key;
+
+    /// The key column, qualified by the table: `posts.id` for `Post`. For conditions on the
+    /// key without naming its field, such as `Post::key_column().ne(id)`.
+    #[inline]
+    fn key_column() -> Column<Self, Self::Key> {
+        Column::new(Self::TABLE, Self::KEY)
+    }
 
     #[doc(hidden)]
     fn __columns() -> &'static Self::Columns;
@@ -817,10 +829,6 @@ async fn first_model<M: Model>(query: Builder<M, M::Db>) -> Result<Option<M>> {
     Ok(models(&query.limit(1)).await?.into_iter().next())
 }
 
-fn key_column<M: Model>() -> Column<M, M::Key> {
-    Column::new(M::TABLE, M::KEY)
-}
-
 /// Every row of `M`'s table.
 ///
 /// # Errors
@@ -836,7 +844,7 @@ pub async fn all<M: Model>() -> Result<Vec<M>> {
 ///
 /// Returns an error if the query fails or the row doesn't decode.
 pub async fn find<M: Model>(key: impl Operand<M::Key, M::Db>) -> Result<Option<M>> {
-    first_model(query::<M>().filter(key_column::<M>().eq(key))).await
+    first_model(query::<M>().filter(M::key_column().eq(key))).await
 }
 
 /// The model with key `key`.
@@ -863,8 +871,8 @@ pub async fn find_or_fail<M: Model>(key: impl Operand<M::Key, M::Db> + fmt::Debu
 pub async fn find_many<M: Model>(keys: impl OperandList<M::Key, M::Db>) -> Result<Vec<M>> {
     models(
         &query::<M>()
-            .filter(key_column::<M>().is_in(keys))
-            .order_by(key_column::<M>()),
+            .filter(M::key_column().is_in(keys))
+            .order_by(M::key_column()),
     )
     .await
 }
@@ -893,7 +901,7 @@ fn not_found<M: Model>(key: Option<&M::Key>) -> Error {
 
 /// The condition that selects `model`'s row.
 fn key_of<M: Model>(model: &M) -> crate::db::Condition<M::Db> {
-    key_column::<M>().eq(model.key())
+    M::key_column().eq(model.key())
 }
 
 /// Deletes `model`, or soft-deletes it, running its `deleting` hook, and reports `Deleted`.
@@ -1232,7 +1240,7 @@ impl<M: Model> Builder<M, M::Db> {
     ///
     /// Returns an error if the query fails or the row doesn't decode.
     pub async fn find(&self, key: impl Operand<M::Key, M::Db>) -> Result<Option<M>> {
-        first_model(self.clone().filter(key_column::<M>().eq(key))).await
+        first_model(self.clone().filter(M::key_column().eq(key))).await
     }
 
     /// The first matching model, or `create` inserted when none matches. Two queries: run it in

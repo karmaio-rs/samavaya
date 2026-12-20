@@ -42,6 +42,11 @@ pub struct ManyToMany<P: Model, N: Model, J = ()> {
 
 impl<P: Model, N: Model, J> RelationQuery for ManyToMany<P, N, J> {
     type Related = N;
+
+    #[inline]
+    fn into_query(self) -> Builder<N, N::Db> {
+        self.query
+    }
 }
 
 /// What [`sync`](ManyToMany::sync) and [`toggle`](ManyToMany::toggle) changed: the keys
@@ -863,6 +868,6 @@ impl<N: Model, J> Builder<Joined<N, J>, N::Db> {
     where
         Joined<N, J>: for<'r> samavaya_db::FromRow<'r, <N::Db as samavaya_db::Database>::Row>,
     {
-        self.clone().filter(super::key_column::<N>().eq(key)).first().await
+        self.clone().filter(N::key_column().eq(key)).first().await
     }
 }
