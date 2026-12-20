@@ -196,6 +196,57 @@ pub enum AnyConnectOptions {
     Sqlite(SqliteConnectOptions),
 }
 
+impl AnyConnectOptions {
+    /// Sets the server host to connect to, replacing the URL's: for example to reach a read
+    /// replica with the rest of the primary's options.
+    ///
+    /// ```rust
+    /// # fn example() -> Result<(), samavaya_db::Error> {
+    /// # #[cfg(feature = "postgres")] {
+    /// use samavaya_db::any::AnyConnectOptions;
+    ///
+    /// let primary: AnyConnectOptions = "postgres://app@db-1.internal/app".parse()?;
+    /// let replica = primary.clone().host("db-2.internal")?;
+    /// # }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Configuration`] for SQLite, which has no host.
+    pub fn host(self, host: &str) -> Result<Self, Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(options) => Ok(Self::Postgres(options.host(host))),
+            #[cfg(feature = "mysql")]
+            Self::MySql(options) => Ok(Self::MySql(options.host(host))),
+            #[cfg(feature = "_sqlite")]
+            Self::Sqlite(_) => Err(Error::Configuration(
+                format!("SQLite connections have no host, so `{host}` can't be set").into(),
+            )),
+        }
+    }
+
+    /// Sets the server port to connect to, replacing the URL's.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Configuration`] for SQLite, which has no port.
+    pub fn port(self, port: u16) -> Result<Self, Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(options) => Ok(Self::Postgres(options.port(port))),
+            #[cfg(feature = "mysql")]
+            Self::MySql(options) => Ok(Self::MySql(options.port(port))),
+            #[cfg(feature = "_sqlite")]
+            Self::Sqlite(_) => Err(Error::Configuration(
+                format!("SQLite connections have no port, so `{port}` can't be set").into(),
+            )),
+        }
+    }
+}
+
 impl FromStr for AnyConnectOptions {
     type Err = Error;
 
