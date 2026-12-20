@@ -3,10 +3,11 @@
 //! A scope is a chain of frames. [`run`] makes a frame current for each poll of a future, as
 //! tokio's `task_local!` does, so karmaio needs no task-local storage of its own. Frames are
 //! current only while the wrapped future is polled: a task spawned inside a scope does not
-//! inherit it.
+//! inherit it, unless it is spawned inside [`Scope::run`] with a captured scope.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::fmt;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::rc::Rc;
@@ -24,11 +25,42 @@ pub(crate) enum Kind {
     Quiet,
     /// Reads on a connection this scope has written to use its writer ([`db::sticky`](super::sticky)).
     Sticky(RefCell<HashSet<Arc<str>>>),
+    /// A copy of a sticky frame, made when [`Scope::without_transactions`] rebuilds the frames
+    /// above a transaction: it records writes into the original frame's set.
+    StickyOf(Rc<Frame>),
     /// Reads use the writer ([`db::read_from_writer`](super::read_from_writer)).
     Writer,
     /// A seeding run, which runs each seeder at most once.
     #[cfg(feature = "seeders")]
     Seeding(Rc<super::seeders::RunState>),
+}
+
+impl Kind {
+    /// The kind of a copy of `frame`, which shares its state.
+    fn copy_of(frame: &Rc<Frame>) -> Self {
+        match &frame.kind {
+            Self::Default(name) => Self::Default(name.clone()),
+            Self::Transaction { shared, depth } => Self::Transaction {
+                shared: shared.clone(),
+                depth: *depth,
+            },
+            Self::Quiet => Self::Quiet,
+            Self::Sticky(_) => Self::StickyOf(frame.clone()),
+            Self::StickyOf(original) => Self::StickyOf(original.clone()),
+            Self::Writer => Self::Writer,
+            #[cfg(feature = "seeders")]
+            Self::Seeding(run) => Self::Seeding(run.clone()),
+        }
+    }
+
+    /// The written-connections set of a sticky frame or a copy of one.
+    fn written(&self) -> Option<&RefCell<HashSet<Arc<str>>>> {
+        match self {
+            Self::Sticky(written) => Some(written),
+            Self::StickyOf(original) => original.kind.written(),
+            _ => None,
+        }
+    }
 }
 
 /// One link of a scope.
@@ -58,6 +90,90 @@ pub(crate) async fn run<F: Future>(frame: Option<Rc<Frame>>, future: F) -> F::Ou
         future.as_mut().poll(cx)
     })
     .await
+}
+
+/// A captured ambient scope: the default connection, transactions and other settings that
+/// [`using_connection`](super::using_connection), [`transaction`](super::transaction),
+/// [`sticky`](super::sticky) and the like set for the future they run.
+///
+/// A scope is set for each poll of the future it wraps, so a task spawned inside it starts
+/// outside it. To carry the scope into a spawned task, capture it where the task is created and
+/// run the task inside it:
+///
+/// ```rust,no_run
+/// # async fn example() {
+/// use samavaya::db::Scope;
+///
+/// let scope = Scope::current();
+/// karmaio::runtime::spawn_local(scope.run(async {
+///     // Queries here run on the default connection and in the transactions of the scope that
+///     // spawned the task.
+/// }));
+/// # }
+/// ```
+///
+/// A task that may outlive the transactions it was spawned in should run in
+/// [`without_transactions`](Self::without_transactions) instead: a query that joins a
+/// transaction which has finished fails.
+///
+/// A captured scope shares its state with the scope it was captured from, even without its
+/// transactions: a write recorded by a [`sticky`](super::sticky) scope in one is seen by the
+/// other.
+#[derive(Clone, Default)]
+pub struct Scope(Option<Rc<Frame>>);
+
+impl Scope {
+    /// Captures the scope current on this thread: inside a future that
+    /// [`using_connection`](super::using_connection), [`transaction`](super::transaction) or
+    /// [`Scope::run`] is polling, the scope it sets; outside any, an empty scope.
+    #[must_use]
+    pub fn current() -> Self {
+        Self(CURRENT.with_borrow(Clone::clone))
+    }
+
+    /// Returns this scope without its transactions: queries in it run outside any transaction,
+    /// and everything else the scope sets is kept.
+    ///
+    /// A scope with no transaction is returned as it is. Otherwise only the frames above the
+    /// outermost transaction are copied; the rest of the scope is shared.
+    #[must_use]
+    pub fn without_transactions(&self) -> Self {
+        let mut above = Vec::new();
+        let mut kept = 0;
+        let mut tail = None;
+        let mut frame = self.0.as_ref();
+        while let Some(f) = frame {
+            if matches!(f.kind, Kind::Transaction { .. }) {
+                kept = above.len();
+                tail = Some(f.parent.clone());
+            } else {
+                above.push(f);
+            }
+            frame = f.parent.as_ref();
+        }
+        let Some(mut parent) = tail else {
+            return self.clone();
+        };
+        for frame in above[..kept].iter().rev() {
+            parent = Some(Rc::new(Frame {
+                kind: Kind::copy_of(frame),
+                parent,
+            }));
+        }
+        Self(parent)
+    }
+
+    /// Runs `future` inside this scope, for each of its polls.
+    #[must_use = "the future does nothing until awaited"]
+    pub async fn run<F: Future>(self, future: F) -> F::Output {
+        run(self.0, future).await
+    }
+}
+
+impl fmt::Debug for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Scope").finish_non_exhaustive()
+    }
 }
 
 /// Restores the scope that was current before a poll, even if the poll panics.
@@ -107,17 +223,6 @@ pub(crate) fn default_name() -> Option<Arc<str>> {
     })
 }
 
-/// Returns a scope with the current default connection and no transactions, for work that runs
-/// after a commit.
-pub(crate) fn without_transactions() -> Option<Rc<Frame>> {
-    default_name().map(|name| {
-        Rc::new(Frame {
-            kind: Kind::Default(name),
-            parent: None,
-        })
-    })
-}
-
 /// The seeding run the scope is in, if any.
 #[cfg(feature = "seeders")]
 pub(crate) fn seeding() -> Option<Rc<super::seeders::RunState>> {
@@ -134,14 +239,12 @@ pub(crate) fn is_quiet() -> bool {
 
 /// Records a write to the connection `name` in the innermost sticky scope.
 pub(crate) fn note_write(name: &Arc<str>) {
-    find(|kind| match kind {
-        Kind::Sticky(written) => {
-            if !written.borrow().contains(name) {
-                written.borrow_mut().insert(name.clone());
-            }
-            Some(())
+    find(|kind| {
+        let written = kind.written()?;
+        if !written.borrow().contains(name) {
+            written.borrow_mut().insert(name.clone());
         }
-        _ => None,
+        Some(())
     });
 }
 
@@ -150,8 +253,7 @@ pub(crate) fn note_write(name: &Arc<str>) {
 pub(crate) fn reads_from_writer(name: &str) -> bool {
     find(|kind| match kind {
         Kind::Writer => Some(true),
-        Kind::Sticky(written) => written.borrow().contains(name).then_some(true),
-        _ => None,
+        kind => kind.written()?.borrow().contains(name).then_some(true),
     })
     .unwrap_or(false)
 }

@@ -22,7 +22,7 @@ use samavaya_db::{Database, Either, Execute, Executor};
 use super::listener;
 use super::observer::{self, TransactionObserver, TransactionOutcome};
 use super::registry::Entry;
-use super::scope::{self, Frame, Kind};
+use super::scope::{self, Frame, Kind, Scope};
 use super::stream::{TryAsyncStream, try_stream};
 use crate::error::{Error, Result};
 
@@ -32,8 +32,8 @@ type Manager = <Any as Database>::TransactionManager;
 struct Deferred {
     /// The level that registered it: a rollback of this level discards it.
     depth: usize,
-    /// The scope to run it in: the registering scope's default connection, without transactions.
-    frame: Option<Rc<Frame>>,
+    /// The scope to run it in: the registering scope, without its transactions.
+    scope: Scope,
     work: Pin<Box<dyn Future<Output = Result<()>>>>,
 }
 
@@ -161,7 +161,7 @@ impl Shared {
     pub(crate) fn defer(&self, depth: usize, work: impl Future<Output = Result<()>> + 'static) {
         self.state.borrow_mut().deferred.push(Deferred {
             depth,
-            frame: scope::without_transactions(),
+            scope: Scope::current().without_transactions(),
             work: Box::pin(work),
         });
     }
@@ -564,8 +564,9 @@ impl Transaction<'_> {
             // Return the connection to its pool before running the work.
             drop(shared);
 
-            for Deferred { frame, work, .. } in deferred {
-                scope::run(frame, work)
+            for Deferred { scope, work, .. } in deferred {
+                scope
+                    .run(work)
                     .await
                     .map_err(|error| Error::AfterCommit(Box::new(error)))?;
             }

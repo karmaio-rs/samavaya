@@ -64,7 +64,8 @@
 //!
 //! A transaction's closure (or [`Transaction::scope`]) and [`using_connection`] set a scope for
 //! the future they run. The scope is set for each poll of that future, so a task spawned inside
-//! it does not inherit it: pass the transaction to the task explicitly instead.
+//! it does not inherit it: capture it with [`Scope::current`] and run the task in it, or pass the
+//! transaction to the task explicitly.
 
 mod connection;
 pub(crate) mod listener;
@@ -80,6 +81,7 @@ pub use connection::Connection;
 pub use listener::{Binding, QueryInfo, listen};
 pub use observer::{TransactionObserver, TransactionOutcome};
 pub use registry::{Pools, register, set_default, unregister};
+pub use scope::Scope;
 pub use transaction::Transaction;
 
 #[cfg(feature = "seeders")]
@@ -278,7 +280,9 @@ pub fn observe_transaction() -> Option<TransactionObserver> {
 /// The current transaction is the innermost one whose closure or [`scope`](Transaction::scope)
 /// is running, on any connection. Inside a savepoint, the work waits for the outermost
 /// transaction to commit, and a rollback of the savepoint or the transaction discards it. The
-/// work runs with the scope's default connection and outside any transaction.
+/// work runs in the scope that registered it, without its transactions
+/// ([`Scope::without_transactions`]): on the same default connection, with the same sticky reads
+/// and muted events, and outside any transaction.
 ///
 /// The work lives in memory: it is lost if the process exits before the commit.
 ///
