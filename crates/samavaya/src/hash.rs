@@ -107,22 +107,30 @@ impl fmt::Debug for PasswordHash {
 pub async fn make(password: &str) -> Result<PasswordHash> {
     let password = password.to_owned();
     let params = cost().params().expect("set_cost checks the cost");
-    karmaio::runtime::spawn_blocking(move || hash(&password, params))
+    // The blocking pool hands back argon2's own error, which is `Send`, and it's converted here.
+    karmaio::runtime::spawn_blocking(move || hash_blocking(&password, params))
         .await
         .map_err(|_| Error::other("password hashing stopped"))?
+        .map_err(hash_error)
 }
 
 /// Hashes `password` on the current thread, for factories, which hash each password once.
 #[cfg(all(feature = "factory", feature = "_backend"))]
 pub(crate) fn make_blocking(password: &str) -> Result<PasswordHash> {
-    hash(password, cost().params().expect("set_cost checks the cost"))
+    hash_blocking(password, cost().params().expect("set_cost checks the cost")).map_err(hash_error)
 }
 
-fn hash(password: &str, params: argon2::Params) -> Result<PasswordHash> {
+fn hash_blocking(
+    password: &str,
+    params: argon2::Params,
+) -> std::result::Result<PasswordHash, argon2::password_hash::Error> {
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password(password.as_bytes())
         .map(|hash| PasswordHash(hash.to_string()))
-        .map_err(|error| Error::other(format!("couldn't hash the password: {error}")))
+}
+
+fn hash_error(error: argon2::password_hash::Error) -> Error {
+    Error::other(format!("couldn't hash the password: {error}"))
 }
 
 /// Whether `password` matches `hash`. A hash that isn't a valid Argon2 PHC string matches nothing.

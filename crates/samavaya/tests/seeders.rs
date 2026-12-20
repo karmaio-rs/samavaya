@@ -53,7 +53,9 @@ async fn users() -> Result<()> {
 /// A seeder with an error type of its own, which fails after writing.
 #[seeder]
 async fn failing() -> std::result::Result<(), std::io::Error> {
-    roles().await.map_err(std::io::Error::other)?;
+    roles()
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
     Err(std::io::Error::other("out of seeds"))
 }
 

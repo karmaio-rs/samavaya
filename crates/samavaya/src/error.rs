@@ -1,6 +1,6 @@
 //! The ORM's error type.
 
-use samavaya_db::error::BoxDynError;
+use std::error::Error as StdError;
 
 use crate::backend::Dialect;
 #[cfg(feature = "_backend")]
@@ -156,8 +156,11 @@ pub enum Error {
     },
 
     /// An application error carried through samavaya.
+    ///
+    /// The box need not be `Send`, so errors that hold `Rc`s or other thread-local state can
+    /// travel through samavaya too; as a result, `Error` isn't `Send` either.
     #[error(transparent)]
-    Other(BoxDynError),
+    Other(Box<dyn StdError>),
 }
 
 #[cfg(feature = "_backend")]
@@ -173,7 +176,7 @@ impl From<CompileError> for Error {
 
 impl Error {
     /// Wraps an application error, for example to return it from a transaction closure.
-    pub fn other(error: impl Into<BoxDynError>) -> Self {
+    pub fn other(error: impl Into<Box<dyn StdError>>) -> Self {
         Self::Other(error.into())
     }
 
