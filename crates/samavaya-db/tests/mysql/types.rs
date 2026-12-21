@@ -54,6 +54,29 @@ fn scalars_round_trip() {
 }
 
 #[test]
+fn unsigned_columns_decode_into_signed_types() {
+    with_conn(async |conn| {
+        let big: i64 = select(conn, "CAST(9007199254740993 AS UNSIGNED)").await;
+        assert_eq!(big, 9_007_199_254_740_993);
+        let small: i16 = select(conn, "CAST(200 AS UNSIGNED)").await;
+        assert_eq!(small, 200);
+
+        // A value past the signed type's range is an error, not a wrapped number.
+        let too_big = query_scalar::<MySql, i64>(samavaya_db::AssertSqlSafe(format!(
+            "SELECT CAST({} AS UNSIGNED)",
+            u64::MAX
+        )))
+        .fetch_one(&mut *conn)
+        .await;
+        assert!(too_big.is_err(), "{too_big:?}");
+        let too_small = query_scalar::<MySql, i8>("SELECT CAST(200 AS UNSIGNED)")
+            .fetch_one(&mut *conn)
+            .await;
+        assert!(too_small.is_err(), "{too_small:?}");
+    });
+}
+
+#[test]
 fn text_protocol_values_decode() {
     with_conn(async |conn| {
         // `raw_sql` uses the text protocol, so every value arrives as text.

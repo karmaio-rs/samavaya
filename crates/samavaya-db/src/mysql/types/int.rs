@@ -9,11 +9,13 @@ use crate::mysql::protocol::text::{ColumnFlags, ColumnType};
 use crate::mysql::types::Type;
 use crate::mysql::{MySql, MySqlTypeInfo, MySqlValueFormat, MySqlValueRef};
 
+// samavaya: unsigned columns decode into the signed types too, failing for a value that doesn't
+// fit, so a column reads into the same Rust type on every backend (SQLx refuses them).
 fn int_compatible(ty: &MySqlTypeInfo) -> bool {
     matches!(
         ty.r#type,
         ColumnType::Tiny | ColumnType::Short | ColumnType::Long | ColumnType::Int24 | ColumnType::LongLong
-    ) && !ty.flags.contains(ColumnFlags::UNSIGNED)
+    )
 }
 
 impl Type<MySql> for i8 {
@@ -121,6 +123,11 @@ fn int_decode(value: MySqlValueRef<'_>) -> Result<i64, BoxDynError> {
             }
 
             let mut buf = buf;
+            if value.type_info.flags.contains(ColumnFlags::UNSIGNED) {
+                let unsigned = buf.get_uint_le(buf.len());
+                return i64::try_from(unsigned)
+                    .map_err(|_| format!("unsigned value {unsigned} is too large for a signed integer").into());
+            }
             buf.get_int_le(buf.len())
         }
     })
