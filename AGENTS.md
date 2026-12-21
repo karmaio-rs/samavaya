@@ -27,14 +27,14 @@ samavaya/
 └── docs/decisions/            # locked design decisions
 ```
 
-All crates are released together at the same version. `samavaya` depends on `samavaya-db` and `samavaya-macros` with exact `=x.y.z` requirements.
+All crates are released together at the same version. `samavaya` depends on `samavaya-db` and `samavaya-macros` with exact `=x.y.z` requirements. `samavaya` doesn't build without a backend feature, so publish with one turned on for the verification build: `cargo publish --workspace --all-features`.
 
 ## Package Management, Build, Lint, and Test Commands
 
 This is a multi-package cargo workspace. The standard cargo commands work.
 
 - Format: `cargo fmt --all`
-- Lint every backend combination, with the type integrations and the optional SQLite features grouped: `cargo hack --feature-powerset --exclude-features _backend,_net,_sqlite,sqlite-unbundled --group-features json,jiff,uuid,rust_decimal,bigdecimal,ipnet,ipnetwork,mac_address,bit-vec,serde,factory,seeders --group-features sqlite-deserialize,sqlite-load-extension,sqlite-preupdate-hook,sqlite-regexp,sqlite-unlock-notify clippy --all-targets -- -D warnings`
+- Lint every backend combination, with the type integrations and the optional SQLite features grouped: `cargo hack --workspace --exclude samavaya --feature-powerset --exclude-features _backend,_net,_sqlite,sqlite-unbundled --group-features json,jiff,uuid,rust_decimal,bigdecimal,ipnet,ipnetwork,mac_address,bit-vec,serde --group-features sqlite-deserialize,sqlite-load-extension,sqlite-preupdate-hook,sqlite-regexp,sqlite-unlock-notify clippy --all-targets -- -D warnings`, then `samavaya` itself, which refuses to build without a backend: `cargo hack -p samavaya --feature-powerset --at-least-one-of postgres,mysql,sqlite --exclude-features _backend,_net,_sqlite,sqlite-unbundled --group-features json,jiff,uuid,rust_decimal,bigdecimal,ipnet,ipnetwork,mac_address,bit-vec,serde,factory,seeders --group-features sqlite-deserialize,sqlite-load-extension,sqlite-preupdate-hook,sqlite-regexp,sqlite-unlock-notify clippy --all-targets -- -D warnings`
 - Lint each type integration with each backend: `cargo hack --each-feature --features postgres clippy --all-targets -- -D warnings`, and likewise with `mysql` and `sqlite`
 - Test: `cargo test --workspace --all-features`
 

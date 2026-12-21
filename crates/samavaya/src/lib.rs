@@ -84,15 +84,10 @@ pub use samavaya_macros::Table;
 #[doc(hidden)]
 pub use serde as __serde;
 
-// Models, whose aggregates `erased-serde` serializes, need a backend.
-#[cfg(all(feature = "serde", not(feature = "_backend")))]
-use erased_serde as _;
-// Factories, which `fake` generates data for, need a backend.
-#[cfg(all(feature = "factory", not(feature = "_backend")))]
-use fake as _;
-// Seeders, which `inventory` registers, need a backend.
-#[cfg(all(feature = "seeders", not(feature = "_backend")))]
-use inventory as _;
+// Everything but the driver's core traits needs a backend: a build without one would leave out
+// `db` and `model`, and fail far from the cause in whatever uses them.
+#[cfg(not(feature = "_backend"))]
+compile_error!("samavaya needs a backend: enable its `postgres`, `mysql` or `sqlite` (or `sqlite-unbundled`) feature");
 
 /// The procedural macros the public `macro_rules!` wrappers expand to. Not public API.
 #[doc(hidden)]
