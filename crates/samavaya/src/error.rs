@@ -180,6 +180,41 @@ impl Error {
         Self::Other(error.into())
     }
 
+    /// The application error of type `E` this error carries, from [`Error::other`]: directly,
+    /// or inside [`AfterCommit`](Self::AfterCommit) when after-commit work returned it.
+    ///
+    /// ```
+    /// # #[derive(Debug, thiserror::Error)]
+    /// # #[error("payment declined")]
+    /// # struct Declined;
+    /// let error = samavaya::Error::other(Declined);
+    /// assert!(error.downcast_other_ref::<Declined>().is_some());
+    /// ```
+    pub fn downcast_other_ref<E: StdError + 'static>(&self) -> Option<&E> {
+        match self {
+            Self::Other(other) => other.downcast_ref::<E>(),
+            Self::AfterCommit(inner) => inner.downcast_other_ref(),
+            _ => None,
+        }
+    }
+
+    /// Takes out the application error of type `E` this error carries, as
+    /// [`downcast_other_ref`](Self::downcast_other_ref) finds it, so it comes back from a
+    /// transaction closure as it went in.
+    ///
+    /// # Errors
+    ///
+    /// Returns this error unchanged if it carries no `E`.
+    pub fn downcast_other<E: StdError + 'static>(self) -> std::result::Result<E, Self> {
+        match self {
+            Self::Other(other) => other.downcast::<E>().map(|error| *error).map_err(Self::Other),
+            Self::AfterCommit(inner) => inner
+                .downcast_other::<E>()
+                .map_err(|inner| Self::AfterCommit(Box::new(inner))),
+            error => Err(error),
+        }
+    }
+
     /// Whether the database cancelled a statement in a way that running its transaction again
     /// may get past: a deadlock or serialization failure on Postgres (`40P01`, `40001`), a
     /// deadlock or lock wait timeout on MySQL and MariaDB (1213, 1205, 1020), and a busy or
@@ -278,4 +313,32 @@ pub(crate) fn is_lost(error: &samavaya_db::Error) -> bool {
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 fn lost_message(message: &str) -> bool {
     LOST_CONNECTION_MESSAGES.iter().any(|needle| message.contains(needle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("declined")]
+    struct Declined(u8);
+
+    #[test]
+    fn application_errors_come_back_out() {
+        let error = Error::other(Declined(1));
+        assert_eq!(error.downcast_other_ref::<Declined>().map(|d| d.0), Some(1));
+        assert_eq!(error.downcast_other::<Declined>().ok().map(|d| d.0), Some(1));
+
+        // Through after-commit wrappers, however deep.
+        let wrapped = Error::AfterCommit(Box::new(Error::AfterCommit(Box::new(Error::other(Declined(2))))));
+        assert_eq!(wrapped.downcast_other_ref::<Declined>().map(|d| d.0), Some(2));
+        assert_eq!(wrapped.downcast_other::<Declined>().ok().map(|d| d.0), Some(2));
+
+        // Another type, or no application error, leaves the error as it was.
+        let other = Error::AfterCommit(Box::new(Error::other("text")));
+        assert!(other.downcast_other_ref::<Declined>().is_none());
+        let other = other.downcast_other::<Declined>().unwrap_err();
+        assert!(matches!(&other, Error::AfterCommit(inner) if matches!(**inner, Error::Other(_))));
+        assert!(Error::InvalidCursor.downcast_other::<Declined>().is_err());
+    }
 }

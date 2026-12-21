@@ -15,6 +15,7 @@ What kavi's database integration needs ([0022](docs/decisions/0022-kavi-integrat
 - `Model::key_column()`, the key as a typed column qualified by the table, for conditions such as `Post::key_column().ne(id)`.
 - `RelationQuery::into_query`, the related models' query for a `Builder` or a `ManyToMany`.
 - `with_trashed()` on every model's query, so code generic over models can include soft-deleted rows; on a model without soft deletes it changes nothing.
+- `Error::downcast_other` and `downcast_other_ref` return an application error passed to `Error::other`, also from inside `AfterCommit`.
 - `AnyConnectOptions::host` and `port`, which replace the URL's, for example to reach a read replica.
 
 ### Changed
