@@ -393,6 +393,7 @@ impl Blueprint {
             name: None,
             concurrently: false,
             using: None,
+            language: None,
         });
         self.indexes.last_mut().expect("just added")
     }
@@ -410,6 +411,18 @@ impl Blueprint {
     /// Adds an index, named `{table}_{columns}_index` unless [named](IndexDefinition::name).
     pub fn index(&mut self, columns: impl IntoColumns) -> &mut IndexDefinition {
         self.key(columns.into_columns(), IndexKind::Index)
+    }
+
+    /// Adds a full-text index for [`db::search`](crate::db::search), named
+    /// `{table}_{columns}_fulltext` unless [named](IndexDefinition::name).
+    ///
+    /// On MySQL and MariaDB it is a `FULLTEXT` index, which a search uses when it searches
+    /// exactly these columns. On Postgres it is a GIN index on the `to_tsvector(..)` expression a
+    /// search of these columns in this order writes, in the index's
+    /// [`language`](IndexDefinition::language). SQLite has no full-text search here, and leaves
+    /// the index out, so migrations run there unchanged.
+    pub fn full_text(&mut self, columns: impl IntoColumns) -> &mut IndexDefinition {
+        self.key(columns.into_columns(), IndexKind::FullText)
     }
 
     /// Adds a foreign key on `columns`, named `{table}_{columns}_foreign` unless
@@ -540,6 +553,12 @@ impl Blueprint {
         self.alter(AlterCommand::DropIndex(name));
     }
 
+    /// Drops a full-text index, given its name or its columns. SQLite has none, and ignores it.
+    pub fn drop_full_text(&mut self, index: impl IntoKeyName) {
+        let name = self.name_of(index, "fulltext");
+        self.alter(AlterCommand::DropFullText(name));
+    }
+
     /// Drops a unique index, given its name or its columns.
     pub fn drop_unique(&mut self, index: impl IntoKeyName) {
         let name = self.name_of(index, "unique");
@@ -622,10 +641,14 @@ impl Blueprint {
         if index.using.is_some() && !matches!(index.kind, IndexKind::Index) {
             return Err("only a plain index takes an index method");
         }
+        if index.language.is_some() && !matches!(index.kind, IndexKind::FullText) {
+            return Err("only a full-text index takes a language");
+        }
         let kind = match index.kind {
             IndexKind::Primary => "primary",
             IndexKind::Unique => "unique",
             IndexKind::Index => "index",
+            IndexKind::FullText => "fulltext",
         };
         let key = Key {
             name: index
@@ -636,11 +659,13 @@ impl Blueprint {
             named: index.name.is_some(),
             concurrently: index.concurrently,
             using: index.using.clone(),
+            language: index.language.clone(),
         };
         Ok(match index.kind {
             IndexKind::Primary => Constraint::Primary(key),
             IndexKind::Unique => Constraint::Unique(key),
             IndexKind::Index => Constraint::Index(key),
+            IndexKind::FullText => Constraint::FullText(key),
         })
     }
 
@@ -655,6 +680,7 @@ impl Blueprint {
                 name: None,
                 concurrently: false,
                 using: None,
+                language: None,
             })?);
         }
         if column.unique {
@@ -664,6 +690,17 @@ impl Blueprint {
                 name: None,
                 concurrently: false,
                 using: None,
+                language: None,
+            })?);
+        }
+        if column.full_text {
+            constraints.push(self.index_constraint(&IndexDefinition {
+                kind: IndexKind::FullText,
+                columns: columns.clone(),
+                name: None,
+                concurrently: false,
+                using: None,
+                language: None,
             })?);
         }
         if column.index {
@@ -673,6 +710,7 @@ impl Blueprint {
                 name: None,
                 concurrently: false,
                 using: None,
+                language: None,
             })?);
         }
         match &column.foreign {
@@ -729,6 +767,7 @@ impl Blueprint {
                 named: false,
                 concurrently: false,
                 using: None,
+                language: None,
             };
             constraints.insert(0, Constraint::Primary(key));
         }
@@ -799,6 +838,7 @@ pub struct ColumnDefinition {
     primary: bool,
     unique: bool,
     index: bool,
+    full_text: bool,
     foreign: Option<ForeignKeyDefinition>,
     /// Whether foreign key actions were set, which need a key.
     foreign_actions: bool,
@@ -826,6 +866,7 @@ impl ColumnDefinition {
             primary: false,
             unique: false,
             index: false,
+            full_text: false,
             foreign: None,
             foreign_actions: false,
         }
@@ -954,6 +995,12 @@ impl ColumnDefinition {
     /// Adds an index on the column.
     pub fn index(&mut self) -> &mut Self {
         self.index = true;
+        self
+    }
+
+    /// Adds a full-text index on the column: see [`Blueprint::full_text`].
+    pub fn full_text(&mut self) -> &mut Self {
+        self.full_text = true;
         self
     }
 
@@ -1094,6 +1141,7 @@ enum IndexKind {
     Primary,
     Unique,
     Index,
+    FullText,
 }
 
 /// A primary key, unique index or index being added.
@@ -1104,9 +1152,18 @@ pub struct IndexDefinition {
     name: Option<Name>,
     concurrently: bool,
     using: Option<String>,
+    language: Option<String>,
 }
 
 impl IndexDefinition {
+    /// Sets the Postgres text search configuration of a full-text index, `english` by default.
+    /// Searches use the index only with the same [`language`](crate::db::Search::language).
+    /// Other databases ignore it.
+    pub fn language(&mut self, language: &str) -> &mut Self {
+        self.language = Some(language.to_owned());
+        self
+    }
+
     /// Builds a plain index with the index method `method`: `gin` or `gist` on Postgres, such as
     /// `t.index("tags").using("gin")` for a JSON column, or `hash` on MySQL and MariaDB. SQLite
     /// has one kind of index, and ignores it.

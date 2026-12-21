@@ -780,3 +780,69 @@ fn collations_charsets_and_index_methods() {
         Ok(())
     });
 }
+
+#[test]
+fn full_text_indexes_serve_searches() {
+    use samavaya::Dialect;
+    use samavaya::driver::Connection as _;
+    use samavaya::driver::postgres::{PgConnection, Postgres};
+    use samavaya::driver::{AssertSqlSafe, query, query_scalar};
+
+    let posts = "sb_full_text_posts";
+    each_target("full-text", &[posts], async |kind| {
+        schema::create(posts, |t| {
+            t.id();
+            t.string("title");
+            t.text("body");
+            t.full_text(["title", "body"]);
+        })
+        .await?;
+        let indexes = schema::indexes(posts).await?;
+        let full_text: Vec<_> = indexes
+            .iter()
+            .filter(|i| i.full_text)
+            .map(|i| i.name.as_str())
+            .collect();
+        if kind == AnyKind::Sqlite {
+            // SQLite leaves the index out, and can't search.
+            assert!(full_text.is_empty(), "{indexes:?}");
+            schema::table(posts, |t| t.drop_full_text(["title", "body"])).await?;
+            return Ok(());
+        }
+        assert_eq!(full_text, ["sb_full_text_posts_title_body_fulltext"]);
+
+        db::table(posts)
+            .insert([
+                values! { title: "Rust on a completion runtime", body: "Owned buffers everywhere." },
+                values! { title: "Gardening", body: "Tomatoes like the sun." },
+            ])
+            .await?;
+        let search = db::table(posts).filter(db::search(["title", "body"], "buffers"));
+        let titles: Vec<String> = search.clone().pluck("title").await?;
+        assert_eq!(titles, ["Rust on a completion runtime"]);
+
+        if kind == AnyKind::Postgres {
+            // The index's expression is the search's, so Postgres uses it.
+            let url = std::env::var("SAMAVAYA_POSTGRES_URL").expect("set for Postgres");
+            let mut conn = PgConnection::connect(&url).await?;
+            query::<Postgres>(AssertSqlSafe("SET enable_seqscan = off".to_owned()))
+                .execute(&mut conn)
+                .await?;
+            let sql = format!("EXPLAIN {}", search.to_sql(Dialect::Postgres)?);
+            let plan: Vec<String> = query_scalar::<Postgres, String>(AssertSqlSafe(sql))
+                .bind("buffers")
+                .fetch_all(&mut conn)
+                .await?;
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("sb_full_text_posts_title_body_fulltext")),
+                "{plan:#?}"
+            );
+            conn.close().await?;
+        }
+
+        schema::table(posts, |t| t.drop_full_text(["title", "body"])).await?;
+        assert!(!schema::indexes(posts).await?.iter().any(|i| i.full_text));
+        Ok(())
+    });
+}

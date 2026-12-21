@@ -821,7 +821,9 @@ impl<DB: Sealed> Compiler<'_, DB> {
         Ok(())
     }
 
-    /// The text a Postgres full-text search reads: one column, or several joined by spaces.
+    /// The text a Postgres full-text search reads: one column, or several joined by spaces. The
+    /// schema builder's full-text index writes the same expression (`sql::ddl`), so keep them
+    /// alike.
     fn search_document(&mut self, search: &TextSearch<Value<DB>>, language: &str) -> Result {
         self.push("to_tsvector(");
         self.literal(language);

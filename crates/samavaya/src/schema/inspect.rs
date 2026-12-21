@@ -54,6 +54,9 @@ pub struct IndexInfo {
     pub unique: bool,
     /// Whether the index is the primary key.
     pub primary: bool,
+    /// Whether the index is a full-text index: `FULLTEXT` on MySQL, and on Postgres an index on
+    /// `to_tsvector(..)`, whose `columns` are then empty.
+    pub full_text: bool,
 }
 
 /// A foreign key of a table.
@@ -346,7 +349,8 @@ impl Schema {
                         "SELECT ic.relname::text AS name, array_to_string(ARRAY(\
                          SELECT a.attname::text FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) \
                          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum ORDER BY k.ord\
-                         ), ',') AS columns, i.indisunique AS \"unique\", i.indisprimary AS \"primary\" \
+                         ), ',') AS columns, i.indisunique AS \"unique\", i.indisprimary AS \"primary\", \
+                         pg_get_indexdef(i.indexrelid) LIKE '%to_tsvector(%' AS full_text \
                          FROM pg_index i JOIN pg_class tc ON tc.oid = i.indrelid \
                          JOIN pg_namespace n ON n.oid = tc.relnamespace JOIN pg_class ic ON ic.oid = i.indexrelid \
                          WHERE tc.relname = $1 AND n.nspname = {schema} ORDER BY ic.relname"
@@ -355,7 +359,8 @@ impl Schema {
                         "SELECT index_name AS name, \
                          GROUP_CONCAT(column_name ORDER BY seq_in_index SEPARATOR ',') AS columns, \
                          CASE WHEN MIN(non_unique) = 0 THEN 1 ELSE 0 END AS `unique`, \
-                         CASE WHEN index_name = 'PRIMARY' THEN 1 ELSE 0 END AS `primary` \
+                         CASE WHEN index_name = 'PRIMARY' THEN 1 ELSE 0 END AS `primary`, \
+                         CASE WHEN MIN(index_type) = 'FULLTEXT' THEN 1 ELSE 0 END AS full_text \
                          FROM information_schema.statistics WHERE table_name = $1 AND table_schema = {schema} \
                          GROUP BY index_name ORDER BY index_name"
                     ),
@@ -380,6 +385,7 @@ impl Schema {
                     columns: split(optional_text(row, "columns")?),
                     unique: flag(row, "unique", dialect)?,
                     primary: flag(row, "primary", dialect)?,
+                    full_text: dialect != Dialect::Sqlite && flag(row, "full_text", dialect)?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -397,6 +403,7 @@ impl Schema {
                     columns: columns.into_iter().map(|(_, name)| name).collect(),
                     unique: true,
                     primary: true,
+                    full_text: false,
                 });
             }
         }

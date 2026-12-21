@@ -22,6 +22,7 @@ What kavi's database integration needs.
 - `starting_value(n)` for an auto-incrementing column's first value, on every backend.
 - Column `collation()` on every backend and `charset()` on MySQL and MariaDB, reported by `ColumnInfo::collation`.
 - `IndexDefinition::using(method)` for an index method, such as `gin` on Postgres, and `ColumnDefinition::using(sql)` to convert values when `change()` changes a Postgres column's type.
+- Full-text indexes for `db::search`: `full_text()`, `drop_full_text()` and `IndexDefinition::language()`. On Postgres the index covers the expression a search writes; SQLite leaves them out. `IndexInfo::full_text` reports them.
 
 ### Changed
 

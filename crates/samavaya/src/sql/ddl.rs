@@ -215,6 +215,16 @@ impl Ddl {
                     self.columns(&mut sql, &key.columns);
                     self.index_using(&mut sql, key)?;
                 }
+                Constraint::FullText(key) if self.mysql() => {
+                    sql.push_str(", FULLTEXT INDEX ");
+                    self.ident(&mut sql, &key.name);
+                    sql.push(' ');
+                    self.columns(&mut sql, &key.columns);
+                }
+                Constraint::FullText(key) if self.dialect == Dialect::Postgres => {
+                    indexes.push(self.full_text_index(table, key, false)?);
+                }
+                Constraint::FullText(_) => {}
                 // A new table has no writes to let through: no `CONCURRENTLY`.
                 Constraint::Unique(key) => indexes.push(self.create_index(table, key, true, false)?),
                 Constraint::Index(key) => indexes.push(self.create_index(table, key, false, false)?),
@@ -493,13 +503,16 @@ impl Ddl {
             AlterCommand::Add(Constraint::Index(key)) => {
                 pieces.push(Piece::Statement(self.create_index(table, key, false, true)?));
             }
+            AlterCommand::Add(Constraint::FullText(key)) => {
+                pieces.push(Piece::Statement(self.full_text_index(table, key, true)?));
+            }
             AlterCommand::Add(Constraint::Foreign(foreign)) => {
                 pieces.push(Piece::Clause(format!("ADD {}", self.foreign(foreign))));
             }
             AlterCommand::Add(Constraint::Check { name, expression }) => {
                 pieces.push(Piece::Clause(format!("ADD {}", self.check(name, expression))));
             }
-            AlterCommand::DropIndex(name) => {
+            AlterCommand::DropIndex(name) | AlterCommand::DropFullText(name) => {
                 let mut sql = String::from("DROP INDEX ");
                 self.index_name(&mut sql, table, name);
                 pieces.push(Piece::Statement(sql));
@@ -577,7 +590,14 @@ impl Ddl {
                 sql.push_str(&self.foreign(foreign));
                 false
             }
-            AlterCommand::DropIndex(name) | AlterCommand::DropUnique(name) => {
+            AlterCommand::Add(Constraint::FullText(key)) => {
+                sql.push_str("ADD FULLTEXT INDEX ");
+                self.ident(&mut sql, &key.name);
+                sql.push(' ');
+                self.columns(&mut sql, &key.columns);
+                false
+            }
+            AlterCommand::DropIndex(name) | AlterCommand::DropUnique(name) | AlterCommand::DropFullText(name) => {
                 sql.push_str("DROP INDEX ");
                 self.ident(&mut sql, name);
                 false
@@ -653,6 +673,8 @@ impl Ddl {
                     self.steps.push(Step::Sql(self.create_index(table, key, false, false)?));
                     continue;
                 }
+                // SQLite has no full-text indexes; migrations for a server run unchanged.
+                AlterCommand::Add(Constraint::FullText(_)) | AlterCommand::DropFullText(_) => continue,
                 AlterCommand::Add(Constraint::Foreign(foreign)) => RebuildChange::AddConstraint {
                     sql: self.foreign(foreign),
                 },
@@ -1030,6 +1052,44 @@ impl Ddl {
             sql.push(' ');
         }
         self.columns(&mut sql, &key.columns);
+        Ok(sql)
+    }
+
+    /// Postgres's full-text index: a GIN index on the expression `db::search` writes for these
+    /// columns, so searches use it.
+    fn full_text_index(&self, table: &Table, key: &Key, concurrently: bool) -> Result<String> {
+        let language = key.language.as_deref().unwrap_or("english");
+        if language.is_empty() || !language.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(CompileError::Invalid(
+                "a text search language is a configuration name, such as `english`",
+            ));
+        }
+        let mut sql = String::from("CREATE INDEX ");
+        if concurrently && key.concurrently {
+            sql.push_str("CONCURRENTLY ");
+        }
+        self.ident(&mut sql, &key.name);
+        sql.push_str(" ON ");
+        self.table(&mut sql, table);
+        sql.push_str(" USING gin ((to_tsvector(");
+        push_literal(&mut sql, language, self.dialect);
+        sql.push_str(", ");
+        // The same text as `Compiler::search_document`: one column, or several joined by spaces.
+        match key.columns.as_slice() {
+            [] => return Err(CompileError::Invalid("a full-text index needs a column")),
+            [column] => self.ident(&mut sql, column),
+            columns => {
+                for (i, column) in columns.iter().enumerate() {
+                    if i > 0 {
+                        sql.push_str(" || ' ' || ");
+                    }
+                    sql.push_str("coalesce(");
+                    self.ident(&mut sql, column);
+                    sql.push_str(", '')");
+                }
+            }
+        }
+        sql.push_str(")))");
         Ok(sql)
     }
 

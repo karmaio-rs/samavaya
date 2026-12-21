@@ -92,6 +92,7 @@ pub(crate) enum AlterCommand {
     },
     Add(Constraint),
     DropIndex(Name),
+    DropFullText(Name),
     DropUnique(Name),
     /// Drops the primary key, by name where the dialect needs one.
     DropPrimary(Option<Name>),
@@ -216,6 +217,8 @@ pub(crate) enum Constraint {
     Primary(Key),
     Unique(Key),
     Index(Key),
+    /// A full-text index; SQLite has none, and leaves it out.
+    FullText(Key),
     Foreign(ForeignKey),
     /// A check constraint, with its condition used as written.
     Check {
@@ -236,6 +239,8 @@ pub(crate) struct Key {
     pub concurrently: bool,
     /// For a plain index: its index method, such as Postgres's `gin`. SQLite ignores it.
     pub using: Option<String>,
+    /// For a full-text index: Postgres's text search configuration, `english` by default.
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone)]
