@@ -149,7 +149,7 @@ impl AnyPool {
         .await
     }
 
-    /// Closes the pool: see [`Pool::close`].
+    /// Closes the pool, for every thread that uses it: see [`Pool::close`].
     pub fn close(&self) {
         dispatch!(&self.inner, AnyPoolKind, p => p.close())
     }

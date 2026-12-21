@@ -6,7 +6,7 @@ The project follows [Semantic Versioning](https://semver.org/). Before 1.0, brea
 
 ## [Unreleased]
 
-What kavi's database integration needs ([0022](docs/decisions/0022-kavi-integration.md)).
+What kavi's database integration needs.
 
 ### Added
 

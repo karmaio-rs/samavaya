@@ -171,9 +171,11 @@ impl<DB: Database> Pool<DB> {
         Transaction::begin(self.acquire().await?, Some(statement.into_sql_str())).await
     }
 
-    /// Closes the pool.
+    /// Closes the pool, for every thread that uses it, not only the calling one.
     ///
-    /// Acquires on every core fail with [`Error::PoolClosed`] from now on. This core's idle
+    /// Acquires on every core fail with [`Error::PoolClosed`] from now on, so close a pool once
+    /// nothing needs it, such as at process shutdown: closing it as one worker thread stops fails
+    /// the queries of the others. This core's idle
     /// connections, and the shared ones of a SQLite pool, are closed now; other cores close
     /// theirs within a few seconds, and checked-out connections close when they are released.
     ///

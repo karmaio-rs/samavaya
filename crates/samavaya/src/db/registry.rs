@@ -97,7 +97,8 @@ impl Pools {
         &self.readers
     }
 
-    /// Closes the writer's and the replicas' pools: see [`AnyPool::close`].
+    /// Closes the writer's and the replicas' pools, for every thread that uses them: see
+    /// [`AnyPool::close`].
     pub fn close(&self) {
         self.writer.close();
         for reader in &self.readers {
@@ -242,7 +243,7 @@ pub(crate) fn default_entry() -> Result<Rc<Entry>> {
 ///
 /// A replaced or [unregistered](unregister) pool stays open while anything holds it: queries in
 /// flight, open transactions, and threads that have not looked up a connection since the change.
-/// Call [`Pools::close`] on the returned pools to close them now.
+/// Call [`Pools::close`] on the returned pools to close them now, on every thread.
 pub fn register(name: impl Into<String>, pools: impl Into<Pools>) -> Option<Pools> {
     let name: Arc<str> = name.into().into();
     let pools = pools.into();
