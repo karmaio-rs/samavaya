@@ -96,6 +96,13 @@ fn soft_deleting_queries_leave_out_trashed_rows() {
         sql(Article::query().only_trashed().with_trashed()),
         r#"SELECT "sd_articles".* FROM "sd_articles""#
     );
+
+    // A model without soft deletes takes `with_trashed` too, which changes nothing.
+    let plain = |query: Builder<Author>| query.to_sql(Dialect::Postgres).unwrap();
+    assert_eq!(
+        plain(Author::query().filter(Author::name.eq("Ada")).with_trashed()),
+        plain(Author::query().filter(Author::name.eq("Ada")))
+    );
 }
 
 fn run<F: Future>(future: F) -> F::Output {

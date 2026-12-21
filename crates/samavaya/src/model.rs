@@ -287,12 +287,13 @@
 //! let trashed = Post::query().only_trashed().get().await?;
 //! ```
 //!
-//! Only soft-deleting models have trashed rows to ask for:
+//! Only soft-deleting models have trashed rows to ask for. `with_trashed()` changes nothing on
+//! another model's query, so code generic over models can call it, but the rest is refused:
 //!
 //! ```compile_fail
 //! # use samavaya::model::model;
 //! # #[model] pub struct Post { pub id: i64 }
-//! let query = Post::query().with_trashed();
+//! let query = Post::query().only_trashed();
 //! ```
 //!
 //! ```compile_fail
@@ -1188,12 +1189,6 @@ pub mod __private {
 // Model queries.
 
 impl<M: SoftDeletes> Builder<M, M::Db> {
-    /// Includes soft-deleted rows.
-    pub fn with_trashed(mut self) -> Self {
-        remove_trashed_filter::<M, _>(&mut self.select.filter, true);
-        self
-    }
-
     /// Keeps only soft-deleted rows.
     pub fn only_trashed(mut self) -> Self {
         let deleted_at = M::__DELETED_AT.expect("soft-deleting models have `deleted_at`");
@@ -1232,6 +1227,13 @@ impl<M: SoftDeletes> Builder<M, M::Db> {
 }
 
 impl<M: Model> Builder<M, M::Db> {
+    /// Includes soft-deleted rows. A model without soft deletes has none, so its query is
+    /// unchanged: code generic over models can call it, to match what a unique index sees.
+    pub fn with_trashed(mut self) -> Self {
+        remove_trashed_filter::<M, _>(&mut self.select.filter, true);
+        self
+    }
+
     /// The first matching model.
     ///
     /// # Errors
