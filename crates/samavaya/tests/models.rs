@@ -16,7 +16,7 @@ use samavaya::db::{self, col};
 use samavaya::driver::any::{AnyKind, AnyPool};
 use samavaya::driver::types::Uuid;
 use samavaya::driver::types::jiff::Timestamp;
-use samavaya::model::{Changes, CreateMany, Draft, Fill, Hooks, Keys, create, model, update};
+use samavaya::model::{Changes, CreateMany, Draft, Fill, Hooks, Keys, Model, create, model, update};
 use samavaya::{Error, Result};
 
 #[model]
@@ -91,8 +91,6 @@ pub struct NewPost {
 
 #[test]
 fn models_follow_conventions() {
-    use samavaya::model::Model;
-
     assert_eq!(Post::TABLE, "posts");
     assert_eq!((Tag::TABLE, Tag::KEY), ("mt_tags", "slug"));
     assert_eq!(Tag::name.name(), "label");
@@ -254,7 +252,16 @@ async fn reads() -> Result<()> {
         .await?;
     assert_eq!(titles, ["Built", "From a form", "Second"]);
     assert_eq!(Post::query().sum(Post::views).await?, Some(8));
+
+    let (all, first, only) = generic_reads(Post::query().filter(Post::title.eq("Hello"))).await?;
+    assert_eq!((all.len(), first.map(|p| p.title)), (1, Some("Hello".to_owned())));
+    assert_eq!(only.title, "Hello");
     Ok(())
+}
+
+/// Code generic over models reads a query's rows with no bound but `Model`.
+async fn generic_reads<M: Model>(query: db::Builder<M, M::Db>) -> Result<(Vec<M>, Option<M>, M)> {
+    Ok((query.get().await?, query.first().await?, query.sole().await?))
 }
 
 async fn updates() -> Result<()> {

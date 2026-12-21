@@ -425,7 +425,14 @@ use crate::sql::ast;
 
 /// A model: what `#[model]` implements. Use the generated associated functions rather than this
 /// trait's hidden methods.
-pub trait Model: Record + Clone + PartialEq + fmt::Debug + Sized + 'static {
+///
+/// A model decodes from its backend's rows, so code generic over `M: Model` can call a model
+/// query's [`get`](Builder::get), [`first`](Builder::first) and [`sole`](Builder::sole) without
+/// naming [`FromRow`](samavaya_db::FromRow) itself.
+pub trait Model: Record + Clone + PartialEq + fmt::Debug + Sized + 'static
+where
+    Self: for<'r> samavaya_db::FromRow<'r, <<Self as Model>::Db as Database>::Row>,
+{
     /// The backend: [`Any`](samavaya_db::any::Any) unless the model declares one with
     /// `#[model(db = Postgres)]`.
     type Db: Backend;
