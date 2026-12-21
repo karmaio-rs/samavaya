@@ -26,7 +26,8 @@ What kavi's database integration needs.
 - `unsigned()` for integer columns on MySQL and MariaDB.
 - `Pools::time_precision(digits)` sets how many fractional digits of seconds a connection's times keep: its new time columns default to it, and models cut their managed timestamps to it. `precision()` on a time column, and on `timestamps()`, overrides it.
 - MySQL index hints: `use_index`, `force_index` and `ignore_index` on queries for MySQL, MariaDB and `Any`, written into reads and updates of the query's table. On `Any`, other databases leave them out.
-- The `IndexHints` capability trait, which the backends with index hints implement.
+- `insert_or_replace` and `insert_or_replace_using`, which delete the rows an insert conflicts with before inserting (`REPLACE` on MySQL and MariaDB, `INSERT OR REPLACE` on SQLite), and `insert_or_replace_returning` on SQLite and MariaDB. Postgres has none; `upsert` updates the conflicting row instead.
+- The `IndexHints` and `Replace` capability traits, which the backends with those features implement.
 
 ### Changed
 

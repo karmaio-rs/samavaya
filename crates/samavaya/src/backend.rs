@@ -119,6 +119,28 @@ pub trait FullText: Backend {}
 )]
 pub trait IndexHints: Backend {}
 
+/// A backend whose inserts can replace conflicting rows: MySQL and MariaDB (`REPLACE`), SQLite
+/// (`INSERT OR REPLACE`), and `Any`, where Postgres fails at run time.
+///
+/// ```compile_fail
+/// # use samavaya::driver::postgres::Postgres;
+/// async fn example(query: samavaya::db::Builder<(), Postgres>) -> samavaya::Result<u64> {
+///     query.insert_or_replace(samavaya::db::values! { id: 1 }).await
+/// }
+/// ```
+///
+/// ```
+/// # use samavaya::driver::sqlite::Sqlite;
+/// async fn example(query: samavaya::db::Builder<(), Sqlite>) -> samavaya::Result<u64> {
+///     query.insert_or_replace(samavaya::db::values! { id: 1 }).await
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't replace rows on insert",
+    note = "Postgres has no `REPLACE`; `upsert` updates the conflicting row instead"
+)]
+pub trait Replace: Backend {}
+
 #[cfg(feature = "_backend")]
 use {
     crate::db::listener::{self, Observation, Observed},
@@ -475,6 +497,15 @@ impl IndexHints for Any {}
 
 #[cfg(feature = "mysql")]
 impl IndexHints for samavaya_db::mysql::MySql {}
+
+#[cfg(feature = "_backend")]
+impl Replace for Any {}
+
+#[cfg(feature = "mysql")]
+impl Replace for samavaya_db::mysql::MySql {}
+
+#[cfg(feature = "_sqlite")]
+impl Replace for samavaya_db::sqlite::Sqlite {}
 
 #[cfg(feature = "_backend")]
 impl sealed::Sealed for Any {

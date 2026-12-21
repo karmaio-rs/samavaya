@@ -801,6 +801,45 @@ fn inserts_that_ignore_duplicates() {
 }
 
 #[test]
+fn inserts_that_replace_conflicting_rows() {
+    let mut replace = insert(&["id", "price"], vec![vec![val(1_i64), val(99_i64)]]);
+    replace.conflict = Some(Conflict {
+        target: vec![],
+        action: ConflictAction::Replace,
+    });
+    let statement = Statement::Insert(replace.clone());
+    assert_eq!(
+        sql(&statement, Dialect::MySql),
+        "REPLACE INTO `flights` (`id`, `price`) VALUES (?, ?)"
+    );
+    assert_eq!(
+        sql(&statement, Dialect::MariaDb),
+        "REPLACE INTO `flights` (`id`, `price`) VALUES (?, ?)"
+    );
+    assert_eq!(
+        sql(&statement, Dialect::Sqlite),
+        r#"INSERT OR REPLACE INTO "flights" ("id", "price") VALUES (?, ?)"#
+    );
+    assert_eq!(unsupported(&statement, Dialect::Postgres), "INSERT OR REPLACE");
+
+    // From a query, and returning rows where the database can.
+    let mut cheap = select("fares");
+    cheap.columns = vec![sel(bare("id")), sel(bare("price"))];
+    replace.source = InsertSource::Query(sub(cheap));
+    replace.returning = vec![sel(bare("id"))];
+    let statement = Statement::Insert(replace);
+    assert_eq!(
+        sql(&statement, Dialect::MariaDb),
+        "REPLACE INTO `flights` (`id`, `price`) SELECT `id`, `price` FROM `fares` RETURNING `id`"
+    );
+    assert_eq!(
+        sql(&statement, Dialect::Sqlite),
+        r#"INSERT OR REPLACE INTO "flights" ("id", "price") SELECT "id", "price" FROM "fares" RETURNING "id""#
+    );
+    assert_eq!(unsupported(&statement, Dialect::MySql), "RETURNING");
+}
+
+#[test]
 fn index_hints_on_mysql_only() {
     let mut hinted = select("posts");
     IndexHint::add(&mut hinted.index_hints, IndexHintKind::Use, vec!["a".into()]);

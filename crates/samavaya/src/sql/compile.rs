@@ -1032,10 +1032,13 @@ impl<DB: Sealed> Compiler<'_, DB> {
         let mysql_ignore = self.mysql()
             && matches!(&insert.conflict, Some(conflict) if conflict.target.is_empty()
                 && matches!(conflict.action, ConflictAction::Ignore));
-        self.push(if mysql_ignore {
-            "INSERT IGNORE INTO "
-        } else {
-            "INSERT INTO "
+        let replace = matches!(&insert.conflict, Some(conflict) if matches!(conflict.action, ConflictAction::Replace));
+        self.push(match self.dialect {
+            _ if mysql_ignore => "INSERT IGNORE INTO ",
+            Dialect::MySql | Dialect::MariaDb if replace => "REPLACE INTO ",
+            Dialect::Sqlite if replace => "INSERT OR REPLACE INTO ",
+            Dialect::Postgres if replace => return Err(self.unsupported("INSERT OR REPLACE")),
+            _ => "INSERT INTO ",
         });
         // An insert's table takes no alias.
         self.table(&Table {
@@ -1123,6 +1126,7 @@ impl<DB: Sealed> Compiler<'_, DB> {
                     self.push(" ON DUPLICATE KEY UPDATE ");
                     self.assignments(set)?;
                 }
+                (ConflictAction::Replace, _) => {}
             }
         }
         self.returning(&insert.returning, false)

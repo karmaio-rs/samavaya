@@ -1,5 +1,5 @@
 //! Backend-specific features: `RETURNING`, Postgres's `DISTINCT ON`, lock strengths and array
-//! columns, full-text search and MySQL's index hints.
+//! columns, full-text search, MySQL's index hints and inserts that replace rows.
 //!
 //! The portable parts run against SQLite, and against Postgres and MySQL (or MariaDB) when
 //! `SAMAVAYA_POSTGRES_URL` and `SAMAVAYA_MYSQL_URL` are set; the Postgres parts need
@@ -543,10 +543,10 @@ async fn postgres() -> Result<()> {
 }
 
 #[test]
-fn indexes_are_hinted() {
-    for (kind, url) in targets("index-hints") {
+fn rows_are_replaced_and_indexes_hinted() {
+    for (kind, url) in targets("replace-and-hints") {
         run(async {
-            let name = format!("index-hints-{kind}");
+            let name = format!("replace-and-hints-{kind}");
             db::register(&name, AnyPool::connect(&url).await.unwrap());
             let result = db::using_connection(&name, async {
                 let (id, text) = match db::default_connection()?.kind() {
@@ -562,6 +562,7 @@ fn indexes_are_hinted() {
                      CREATE TABLE bs_imports (name {text} NOT NULL, value {text} NOT NULL)"
                 ))
                 .await?;
+                replace().await?;
                 hints().await
             })
             .await;
@@ -575,6 +576,113 @@ fn indexes_are_hinted() {
             }
         });
     }
+}
+
+async fn replace() -> Result<()> {
+    let dialect = dialect().await?;
+    let settings = db::table("bs_settings");
+    let first = create!(Setting {
+        name: "theme",
+        value: "light",
+        note: "chosen"
+    })
+    .await?;
+    let second = create!(Setting {
+        name: "locale",
+        value: "en",
+        note: "chosen"
+    })
+    .await?;
+
+    let replaced = settings
+        .insert_or_replace(values! { name: "theme", value: "dark" })
+        .await;
+    if dialect == Dialect::Postgres {
+        assert!(
+            matches!(
+                replaced,
+                Err(Error::Unsupported {
+                    what: "INSERT OR REPLACE",
+                    dialect: Dialect::Postgres
+                })
+            ),
+            "{replaced:?}"
+        );
+        let returned = settings
+            .insert_or_replace_returning::<(i64,)>(values! { name: "a", value: "b" })
+            .await;
+        assert!(matches!(returned, Err(Error::Unsupported { .. })), "{returned:?}");
+        return settings.truncate().await;
+    }
+    // MySQL counts the deleted row and the inserted one; SQLite only the inserted one.
+    assert_eq!(replaced?, if dialect == Dialect::Sqlite { 1 } else { 2 });
+
+    // The row was deleted and inserted: a new key, and the default for the column not given.
+    let theme = Setting::query().filter(Setting::name.eq("theme")).sole().await?;
+    assert_ne!(theme.id, first.id);
+    assert_eq!((theme.value.as_str(), theme.note.as_str()), ("dark", "none"));
+
+    // One row replaces every row it conflicts with, on any unique index.
+    let replaced = settings
+        .insert_or_replace(values! { id: second.id, name: "theme", value: "both" })
+        .await?;
+    assert_eq!(replaced, if dialect == Dialect::Sqlite { 1 } else { 3 });
+    let all = Setting::query().get().await?;
+    assert_eq!(
+        all.iter().map(|s| (s.id, s.value.as_str())).collect::<Vec<_>>(),
+        [(second.id, "both")]
+    );
+
+    // Nothing to replace inserts; no rows run no query.
+    assert_eq!(settings.insert_or_replace(Vec::<db::Values>::new()).await?, 0);
+
+    // From a query.
+    db::table("bs_imports")
+        .insert([
+            values! { name: "theme", value: "imported" },
+            values! { name: "size", value: "large" },
+        ])
+        .await?;
+    settings
+        .insert_or_replace_using(["name", "value"], db::table("bs_imports").select(["name", "value"]))
+        .await?;
+    let mut values: Vec<(String, String)> = settings.clone().select(["name", "value"]).get().await?;
+    values.sort();
+    assert_eq!(
+        values,
+        [
+            ("size".to_owned(), "large".to_owned()),
+            ("theme".to_owned(), "imported".to_owned())
+        ]
+    );
+
+    // Returning the stored rows where the database can: as a type, and as models.
+    let returned = settings
+        .clone()
+        .select(["name", "note"])
+        .insert_or_replace_returning::<(String, String)>(values! { name: "size", value: "small" })
+        .await;
+    let models = Setting::query()
+        .insert_or_replace_returning(values! { name: "lang", value: "rust" })
+        .await;
+    if dialect == Dialect::MySql {
+        assert!(
+            matches!(returned, Err(Error::Unsupported { what: "RETURNING", .. })),
+            "{returned:?}"
+        );
+        assert!(matches!(models, Err(Error::Unsupported { .. })), "{models:?}");
+    } else {
+        assert_eq!(returned?, [("size".to_owned(), "none".to_owned())]);
+        let models = models?;
+        assert_eq!(
+            models
+                .iter()
+                .map(|s| (s.name.as_str(), s.value.as_str()))
+                .collect::<Vec<_>>(),
+            [("lang", "rust")]
+        );
+    }
+    settings.truncate().await
 }
 
 async fn hints() -> Result<()> {

@@ -506,6 +506,9 @@ pub(crate) struct Conflict<V> {
 pub(crate) enum ConflictAction<V> {
     Ignore,
     Update(Vec<Assignment<V>>),
+    /// Deletes the conflicting rows, then inserts: MySQL's `REPLACE`, SQLite's
+    /// `INSERT OR REPLACE`. Takes no target.
+    Replace,
 }
 
 /// `column = value`, or a value inside a JSON column.

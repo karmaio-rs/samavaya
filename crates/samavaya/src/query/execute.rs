@@ -69,7 +69,7 @@ impl<M, DB: Backend> Builder<M, DB> {
         fetch_optional(&self.on, &query(select), self.writer).await
     }
 
-    async fn execute(&self, statement: Statement<Value<DB>>) -> Result<u64> {
+    pub(super) async fn execute(&self, statement: Statement<Value<DB>>) -> Result<u64> {
         execute(&self.on, &statement).await
     }
 
@@ -600,6 +600,17 @@ impl<M, DB: Backend> Builder<M, DB> {
         columns: impl IntoIterator<Item = C>,
         query: Builder<N, DB>,
     ) -> Result<u64> {
+        self.execute(Statement::Insert(self.insert_using_statement(columns, query, None)?))
+            .await
+    }
+
+    /// `INSERT INTO .. (columns) SELECT ..`, for `insert_using` and its variants.
+    pub(super) fn insert_using_statement<C: IntoColumn<DB>, N>(
+        &self,
+        columns: impl IntoIterator<Item = C>,
+        query: Builder<N, DB>,
+        conflict: Option<Conflict<Value<DB>>>,
+    ) -> Result<Insert<Value<DB>>> {
         let table = self.write_table("an insert needs a query on one table")?;
         let columns = columns
             .into_iter()
@@ -608,14 +619,13 @@ impl<M, DB: Backend> Builder<M, DB> {
                 _ => Err(Error::InvalidQuery("`insert_using` inserts into plain columns")),
             })
             .collect::<Result<Vec<_>>>()?;
-        self.execute(Statement::Insert(Insert {
+        Ok(Insert {
             table,
             columns,
             source: InsertSource::Query(Box::new(ast::Query::Select(Box::new(query.select)))),
-            conflict: None,
+            conflict,
             returning: Vec::new(),
-        }))
-        .await
+        })
     }
 
     /// Inserts a row and returns the value of its auto-incrementing `key` column.

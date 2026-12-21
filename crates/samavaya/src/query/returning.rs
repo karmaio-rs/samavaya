@@ -9,7 +9,7 @@ use crate::backend::Returning;
 use crate::db::Record;
 use crate::error::{Error, Result};
 use crate::sql::Value;
-use crate::sql::ast::{self, Delete, Statement, Update};
+use crate::sql::ast::{self, Conflict, Delete, Statement, Update};
 
 impl<M, DB: Returning> Builder<M, DB> {
     /// What the write returns: the query's selection, or every column, read from the written
@@ -32,12 +32,16 @@ impl<M, DB: Returning> Builder<M, DB> {
         columns
     }
 
-    async fn insert_returning_rows(&self, rows: impl IntoRows<DB>) -> Result<Vec<DB::Row>> {
+    pub(super) async fn insert_returning_rows(
+        &self,
+        rows: impl IntoRows<DB>,
+        conflict: Option<Conflict<Value<DB>>>,
+    ) -> Result<Vec<DB::Row>> {
         let rows = rows.into_rows();
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let mut insert = self.insert_statement(rows, None)?;
+        let mut insert = self.insert_statement(rows, conflict)?;
         insert.returning = self.returning(&insert.table.name);
         fetch_all(&self.on, &Statement::Insert(insert), true).await
     }
@@ -82,7 +86,7 @@ impl<DB: Returning> Builder<(), DB> {
     where
         T: for<'r> FromRow<'r, DB::Row>,
     {
-        decode(&self.insert_returning_rows(rows).await?)
+        decode(&self.insert_returning_rows(rows, None).await?)
     }
 
     /// Updates the matching rows and returns them as updated, decoded as `T`. MySQL and MariaDB
@@ -113,7 +117,7 @@ impl<DB: Returning> Builder<(), DB> {
     }
 }
 
-fn decode<T, R: samavaya_db::Row>(rows: &[R]) -> Result<Vec<T>>
+pub(super) fn decode<T, R: samavaya_db::Row>(rows: &[R]) -> Result<Vec<T>>
 where
     T: for<'r> FromRow<'r, R>,
 {
@@ -122,7 +126,7 @@ where
 
 impl<M: Record, DB: Returning> Builder<M, DB> {
     /// Decodes returned rows, loading the query's relations for a model query.
-    async fn returned(&self, rows: Vec<DB::Row>) -> Result<Vec<M>>
+    pub(super) async fn returned(&self, rows: Vec<DB::Row>) -> Result<Vec<M>>
     where
         M: for<'r> FromRow<'r, DB::Row>,
     {
@@ -144,7 +148,7 @@ impl<M: Record, DB: Returning> Builder<M, DB> {
     where
         M: for<'r> FromRow<'r, DB::Row>,
     {
-        let rows = self.insert_returning_rows(rows).await?;
+        let rows = self.insert_returning_rows(rows, None).await?;
         self.returned(rows).await
     }
 

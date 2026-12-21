@@ -11,6 +11,7 @@ mod newtype;
 #[cfg(feature = "postgres")]
 mod postgres;
 mod raw;
+mod replace;
 mod returning;
 mod search;
 mod target;
