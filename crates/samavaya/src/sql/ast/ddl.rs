@@ -128,6 +128,12 @@ pub(crate) struct ColumnDef {
     pub position: Option<Position>,
     /// The first value of an auto-incrementing column.
     pub starting_value: Option<u64>,
+    /// MySQL's character set of a text column.
+    pub charset: Option<String>,
+    /// The column's collation.
+    pub collation: Option<String>,
+    /// Postgres: the expression that converts a changed column's values to its new type.
+    pub using: Option<String>,
 }
 
 /// Where MySQL places a column being added or changed.
@@ -228,6 +234,8 @@ pub(crate) struct Key {
     /// For an index on an existing table: built without blocking writes, with Postgres's
     /// `CONCURRENTLY`. Other dialects ignore it.
     pub concurrently: bool,
+    /// For a plain index: its index method, such as Postgres's `gin`. SQLite ignores it.
+    pub using: Option<String>,
 }
 
 #[derive(Debug, Clone)]

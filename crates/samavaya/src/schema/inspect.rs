@@ -36,6 +36,9 @@ pub struct ColumnInfo {
     /// For a generated column, its expression, in the database's own spelling, and whether it is
     /// stored. Its `default` is then `None`.
     pub generated: Option<Generated>,
+    /// The column's collation: on Postgres and SQLite only one the column declares, and on MySQL
+    /// any text column's.
+    pub collation: Option<String>,
 }
 
 /// An index of a table, including its primary key.
@@ -222,7 +225,9 @@ impl Schema {
                          pg_get_expr(d.adbin, d.adrelid) AS \"default\", \
                          (a.attidentity IN ('a', 'd') \
                           OR COALESCE(pg_get_expr(d.adbin, d.adrelid), '') LIKE 'nextval(%') AS auto_increment, \
-                         col_description(c.oid, a.attnum) AS comment, a.attgenerated::text AS generated \
+                         col_description(c.oid, a.attnum) AS comment, a.attgenerated::text AS generated, \
+                         CASE WHEN a.attcollation <> t.typcollation THEN \
+                          (SELECT collname::text FROM pg_collation WHERE oid = a.attcollation) END AS collation \
                          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
                          JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_type t ON t.oid = a.atttypid \
                          LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
@@ -234,7 +239,8 @@ impl Schema {
                          CASE WHEN is_nullable = 'YES' THEN 1 ELSE 0 END AS nullable, \
                          column_default AS `default`, \
                          CASE WHEN extra LIKE '%auto_increment%' THEN 1 ELSE 0 END AS auto_increment, \
-                         column_comment AS comment, extra AS extra, generation_expression AS generation \
+                         column_comment AS comment, extra AS extra, generation_expression AS generation, \
+                         collation_name AS collation \
                          FROM information_schema.columns WHERE table_name = $1 AND table_schema = {schema} \
                          ORDER BY ordinal_position"
                     ),
@@ -269,6 +275,7 @@ impl Schema {
                         }),
                         _ => None,
                     };
+                    let collation = optional_text(row, "sql")?.and_then(|sql| sqlite::column_collation(&sql, &name));
                     return Ok(ColumnInfo {
                         name,
                         type_name,
@@ -278,6 +285,7 @@ impl Schema {
                         auto_increment: rowid,
                         comment: None,
                         generated,
+                        collation,
                     });
                 }
                 let mut default = optional_text(row, "default")?;
@@ -316,6 +324,7 @@ impl Schema {
                     auto_increment: flag(row, "auto_increment", dialect)?,
                     comment: optional_text(row, "comment")?.filter(|c| !c.is_empty()),
                     generated,
+                    collation: optional_text(row, "collation")?,
                 })
             })
             .collect()

@@ -213,10 +213,11 @@ impl Ddl {
                     self.ident(&mut sql, &key.name);
                     sql.push(' ');
                     self.columns(&mut sql, &key.columns);
+                    self.index_using(&mut sql, key)?;
                 }
                 // A new table has no writes to let through: no `CONCURRENTLY`.
-                Constraint::Unique(key) => indexes.push(self.create_index(table, key, true, false)),
-                Constraint::Index(key) => indexes.push(self.create_index(table, key, false, false)),
+                Constraint::Unique(key) => indexes.push(self.create_index(table, key, true, false)?),
+                Constraint::Index(key) => indexes.push(self.create_index(table, key, false, false)?),
             }
         }
         sql.push(')');
@@ -436,9 +437,13 @@ impl Ddl {
                 // An enum's values may change, or it may stop being one.
                 let check = self.check_name(table, &column.name);
                 pieces.push(Piece::Column(format!("DROP CONSTRAINT IF EXISTS {check}")));
-                pieces.push(Piece::Column(format!(
-                    "ALTER COLUMN {name} TYPE {ty} USING {name}::{ty}"
-                )));
+                let mut sql = format!("ALTER COLUMN {name} TYPE {ty}");
+                self.collation(&mut sql, column)?;
+                match &column.using {
+                    Some(using) => sql.push_str(&format!(" USING {using}")),
+                    None => sql.push_str(&format!(" USING {name}::{ty}")),
+                }
+                pieces.push(Piece::Column(sql));
                 pieces.push(Piece::Column(format!(
                     "ALTER COLUMN {name} {} NOT NULL",
                     if column.nullable { "DROP" } else { "SET" }
@@ -475,7 +480,7 @@ impl Ddl {
             }
             AlterCommand::Add(Constraint::Unique(key)) if key.concurrently => {
                 // Built concurrently as an index, then made the constraint at once.
-                pieces.push(Piece::Statement(self.create_index(table, key, true, true)));
+                pieces.push(Piece::Statement(self.create_index(table, key, true, true)?));
                 let mut sql = String::from("ADD CONSTRAINT ");
                 self.ident(&mut sql, &key.name);
                 sql.push_str(" UNIQUE USING INDEX ");
@@ -486,7 +491,7 @@ impl Ddl {
                 pieces.push(Piece::Clause(format!("ADD {}", self.unique_constraint(key))));
             }
             AlterCommand::Add(Constraint::Index(key)) => {
-                pieces.push(Piece::Statement(self.create_index(table, key, false, true)));
+                pieces.push(Piece::Statement(self.create_index(table, key, false, true)?));
             }
             AlterCommand::Add(Constraint::Foreign(foreign)) => {
                 pieces.push(Piece::Clause(format!("ADD {}", self.foreign(foreign))));
@@ -564,6 +569,7 @@ impl Ddl {
                 self.ident(&mut sql, &key.name);
                 sql.push(' ');
                 self.columns(&mut sql, &key.columns);
+                self.index_using(&mut sql, key)?;
                 false
             }
             AlterCommand::Add(Constraint::Foreign(foreign)) => {
@@ -640,11 +646,11 @@ impl Ddl {
                 }
                 AlterCommand::Add(Constraint::Primary(key)) => RebuildChange::AddPrimary { sql: self.primary(key) },
                 AlterCommand::Add(Constraint::Unique(key)) => {
-                    self.steps.push(Step::Sql(self.create_index(table, key, true, false)));
+                    self.steps.push(Step::Sql(self.create_index(table, key, true, false)?));
                     continue;
                 }
                 AlterCommand::Add(Constraint::Index(key)) => {
-                    self.steps.push(Step::Sql(self.create_index(table, key, false, false)));
+                    self.steps.push(Step::Sql(self.create_index(table, key, false, false)?));
                     continue;
                 }
                 AlterCommand::Add(Constraint::Foreign(foreign)) => RebuildChange::AddConstraint {
@@ -734,6 +740,7 @@ impl Ddl {
         self.ident(&mut sql, &column.name);
         sql.push(' ');
         sql.push_str(&self.ty(&column.ty)?);
+        self.collation(&mut sql, column)?;
         if let Some(generated) = &column.generated {
             sql.push_str(" GENERATED ALWAYS AS (");
             sql.push_str(&generated.expression);
@@ -798,6 +805,25 @@ impl Ddl {
             sql.push_str(&self.enum_check(&column.name, values));
         }
         Ok(sql)
+    }
+
+    /// A column's character set (MySQL) and collation.
+    fn collation(&self, sql: &mut String, column: &ColumnDef) -> Result {
+        if self.mysql()
+            && let Some(charset) = &column.charset
+        {
+            sql.push_str(" CHARACTER SET ");
+            sql.push_str(bare_name(charset)?);
+        }
+        if let Some(collation) = &column.collation {
+            sql.push_str(" COLLATE ");
+            if self.dialect == Dialect::Postgres {
+                self.ident(sql, collation);
+            } else {
+                sql.push_str(bare_name(collation)?);
+            }
+        }
+        Ok(())
     }
 
     /// MySQL's `FIRST` or `AFTER` for a column being added or changed.
@@ -976,7 +1002,7 @@ impl Ddl {
     }
 
     /// `CREATE INDEX`; `concurrently` allows Postgres's `CONCURRENTLY`, if the key asks for it.
-    fn create_index(&self, table: &Table, key: &Key, unique: bool, concurrently: bool) -> String {
+    fn create_index(&self, table: &Table, key: &Key, unique: bool, concurrently: bool) -> Result<String> {
         let mut sql = String::from(if unique {
             "CREATE UNIQUE INDEX "
         } else {
@@ -996,8 +1022,24 @@ impl Ddl {
             self.table(&mut sql, table);
         }
         sql.push(' ');
+        if self.dialect == Dialect::Postgres
+            && let Some(using) = &key.using
+        {
+            sql.push_str("USING ");
+            sql.push_str(bare_name(using)?);
+            sql.push(' ');
+        }
         self.columns(&mut sql, &key.columns);
-        sql
+        Ok(sql)
+    }
+
+    /// MySQL's index method, after an index's columns.
+    fn index_using(&self, sql: &mut String, key: &Key) -> Result {
+        if let Some(using) = &key.using {
+            sql.push_str(" USING ");
+            sql.push_str(&bare_name(using)?.to_ascii_uppercase());
+        }
+        Ok(())
     }
 
     fn check(&self, name: &str, expression: &str) -> String {

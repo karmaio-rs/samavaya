@@ -709,3 +709,74 @@ fn temporary_tables_live_in_their_session() {
         Ok(())
     });
 }
+
+#[test]
+fn collations_charsets_and_index_methods() {
+    let codes = "sb_collation_codes";
+    each_target("collation", &[codes], async |kind| {
+        let collation = match kind {
+            AnyKind::Postgres => "C",
+            AnyKind::MySql => "utf8mb4_bin",
+            _ => "NOCASE",
+        };
+        schema::create(codes, |t| {
+            t.id();
+            t.string("code").collation(collation);
+            t.string("legacy").charset("latin1").nullable();
+            t.string("born").nullable();
+            t.json("meta").nullable();
+        })
+        .await?;
+        db::table(codes)
+            .insert([values! { code: "a" }, values! { code: "B" }])
+            .await?;
+        let ordered: Vec<String> = db::table(codes).order_by("code").pluck("code").await?;
+        let matched = db::table(codes).filter(col("code").eq("A")).count().await?;
+        if kind == AnyKind::Sqlite {
+            assert_eq!((ordered, matched), (vec!["a".to_owned(), "B".to_owned()], 1));
+        } else {
+            assert_eq!((ordered, matched), (vec!["B".to_owned(), "a".to_owned()], 0));
+        }
+
+        let reported = async |column: &str| {
+            let columns = schema::columns(codes).await?;
+            Ok::<_, Error>(columns.into_iter().find(|c| c.name == column).unwrap().collation)
+        };
+        assert_eq!(reported("code").await?.as_deref(), Some(collation));
+        match kind {
+            AnyKind::MySql => {
+                let legacy = reported("legacy").await?.unwrap_or_default();
+                assert!(legacy.starts_with("latin1"), "{legacy}");
+            }
+            _ => assert_eq!(reported("legacy").await?, None),
+        }
+
+        // A change elsewhere keeps the collation, also when SQLite recreates the table.
+        schema::table(codes, |t| {
+            t.string("legacy").length(50).nullable().change();
+        })
+        .await?;
+        assert_eq!(reported("code").await?.as_deref(), Some(collation));
+
+        // Index methods, as each server names them; SQLite ignores them.
+        let method = if kind == AnyKind::Postgres { "gin" } else { "hash" };
+        let column = if kind == AnyKind::Postgres { "meta" } else { "code" };
+        schema::table(codes, |t| {
+            t.index(column).using(method);
+        })
+        .await?;
+        assert!(schema::has_index(codes, [column]).await?);
+
+        if kind == AnyKind::Postgres {
+            // `using` converts what a plain cast can't.
+            db::table(codes).update(values! { born: "02/01/2024" }).await?;
+            schema::table(codes, |t| {
+                t.date("born").nullable().using("to_date(born, 'DD/MM/YYYY')").change();
+            })
+            .await?;
+            let born: Vec<Option<Date>> = db::table(codes).pluck("born").await?;
+            assert_eq!(born, [Some(date(2024, 1, 2)); 2]);
+        }
+        Ok(())
+    });
+}

@@ -81,7 +81,7 @@ enum Command {
     Index(usize),
     Foreign(usize),
     Check { name: Name, expression: String },
-    Alter(AlterCommand),
+    Alter(Box<AlterCommand>),
 }
 
 /// Column names: one name, or an array or `Vec` of them.
@@ -392,6 +392,7 @@ impl Blueprint {
             columns,
             name: None,
             concurrently: false,
+            using: None,
         });
         self.indexes.last_mut().expect("just added")
     }
@@ -508,7 +509,7 @@ impl Blueprint {
     // Changes.
 
     fn alter(&mut self, command: AlterCommand) {
-        self.commands.push(Command::Alter(command));
+        self.commands.push(Command::Alter(Box::new(command)));
     }
 
     fn name_of(&self, key: impl IntoKeyName, kind: &str) -> Name {
@@ -617,7 +618,10 @@ impl Blueprint {
         })
     }
 
-    fn index_constraint(&self, index: &IndexDefinition) -> Constraint {
+    fn index_constraint(&self, index: &IndexDefinition) -> Result<Constraint, &'static str> {
+        if index.using.is_some() && !matches!(index.kind, IndexKind::Index) {
+            return Err("only a plain index takes an index method");
+        }
         let kind = match index.kind {
             IndexKind::Primary => "primary",
             IndexKind::Unique => "unique",
@@ -631,12 +635,13 @@ impl Blueprint {
             columns: index.columns.clone(),
             named: index.name.is_some(),
             concurrently: index.concurrently,
+            using: index.using.clone(),
         };
-        match index.kind {
+        Ok(match index.kind {
             IndexKind::Primary => Constraint::Primary(key),
             IndexKind::Unique => Constraint::Unique(key),
             IndexKind::Index => Constraint::Index(key),
-        }
+        })
     }
 
     /// The keys and indexes a column's modifiers add.
@@ -649,7 +654,8 @@ impl Blueprint {
                 columns: columns.clone(),
                 name: None,
                 concurrently: false,
-            }));
+                using: None,
+            })?);
         }
         if column.unique {
             constraints.push(self.index_constraint(&IndexDefinition {
@@ -657,7 +663,8 @@ impl Blueprint {
                 columns: columns.clone(),
                 name: None,
                 concurrently: false,
-            }));
+                using: None,
+            })?);
         }
         if column.index {
             constraints.push(self.index_constraint(&IndexDefinition {
@@ -665,7 +672,8 @@ impl Blueprint {
                 columns: columns.clone(),
                 name: None,
                 concurrently: false,
-            }));
+                using: None,
+            })?);
         }
         match &column.foreign {
             Some(foreign) => {
@@ -693,6 +701,9 @@ impl Blueprint {
                     if column.change {
                         return Err("a table being created has no columns to change");
                     }
+                    if column.def.using.is_some() {
+                        return Err("`using` converts the values of a changed column: add `change`");
+                    }
                     columns.push(column.def.clone());
                     for constraint in self.column_constraints(column)? {
                         match constraint {
@@ -702,7 +713,7 @@ impl Blueprint {
                         }
                     }
                 }
-                Command::Index(i) => constraints.push(self.index_constraint(&self.indexes[*i])),
+                Command::Index(i) => constraints.push(self.index_constraint(&self.indexes[*i])?),
                 Command::Foreign(i) => constraints.push(Constraint::Foreign(self.foreign_key(&self.foreign_keys[*i])?)),
                 Command::Check { name, expression } => constraints.push(Constraint::Check {
                     name: name.clone(),
@@ -717,6 +728,7 @@ impl Blueprint {
                 columns: primary,
                 named: false,
                 concurrently: false,
+                using: None,
             };
             constraints.insert(0, Constraint::Primary(key));
         }
@@ -746,6 +758,9 @@ impl Blueprint {
             match command {
                 Command::Column(i) => {
                     let column = &self.columns[*i];
+                    if column.def.using.is_some() && !column.change {
+                        return Err("`using` converts the values of a changed column: add `change`");
+                    }
                     commands.push(if column.change {
                         AlterCommand::ChangeColumn(column.def.clone())
                     } else {
@@ -753,7 +768,7 @@ impl Blueprint {
                     });
                     commands.extend(self.column_constraints(column)?.into_iter().map(AlterCommand::Add));
                 }
-                Command::Index(i) => commands.push(AlterCommand::Add(self.index_constraint(&self.indexes[*i]))),
+                Command::Index(i) => commands.push(AlterCommand::Add(self.index_constraint(&self.indexes[*i])?)),
                 Command::Foreign(i) => {
                     commands.push(AlterCommand::Add(Constraint::Foreign(
                         self.foreign_key(&self.foreign_keys[*i])?,
@@ -763,7 +778,7 @@ impl Blueprint {
                     name: name.clone(),
                     expression: expression.clone(),
                 })),
-                Command::Alter(command) => commands.push(command.clone()),
+                Command::Alter(command) => commands.push((**command).clone()),
             }
         }
         Ok(SchemaStatement::Alter(AlterTable {
@@ -803,6 +818,9 @@ impl ColumnDefinition {
                 generated: None,
                 position: None,
                 starting_value: None,
+                charset: None,
+                collation: None,
+                using: None,
             },
             change: false,
             primary: false,
@@ -875,6 +893,29 @@ impl ColumnDefinition {
     /// Sets the column's comment. SQLite has none, and ignores it.
     pub fn comment(&mut self, comment: &str) -> &mut Self {
         self.def.comment = Some(comment.to_owned());
+        self
+    }
+
+    /// Sets the column's collation: `"C"` or `"und-x-icu"` on Postgres, `utf8mb4_bin` on MySQL
+    /// and MariaDB, `NOCASE` on SQLite.
+    pub fn collation(&mut self, collation: &str) -> &mut Self {
+        self.def.collation = Some(collation.to_owned());
+        self
+    }
+
+    /// Sets the character set of a text column on MySQL and MariaDB, such as `latin1`. Other
+    /// databases ignore it.
+    pub fn charset(&mut self, charset: &str) -> &mut Self {
+        self.def.charset = Some(charset.to_owned());
+        self
+    }
+
+    /// Converts the column's values with the SQL expression `sql` when [`change`](Self::change)
+    /// changes its type on Postgres, instead of casting them: `t.date("birthday").using(
+    /// "to_date(birthday, 'YYYY-MM-DD')").change()`. Other databases convert values themselves,
+    /// and ignore it.
+    pub fn using(&mut self, sql: &str) -> &mut Self {
+        self.def.using = Some(sql.to_owned());
         self
     }
 
@@ -1062,9 +1103,18 @@ pub struct IndexDefinition {
     columns: Vec<Name>,
     name: Option<Name>,
     concurrently: bool,
+    using: Option<String>,
 }
 
 impl IndexDefinition {
+    /// Builds a plain index with the index method `method`: `gin` or `gist` on Postgres, such as
+    /// `t.index("tags").using("gin")` for a JSON column, or `hash` on MySQL and MariaDB. SQLite
+    /// has one kind of index, and ignores it.
+    pub fn using(&mut self, method: &str) -> &mut Self {
+        self.using = Some(method.to_owned());
+        self
+    }
+
     /// Builds the index on an existing table without blocking writes: Postgres's `CREATE INDEX
     /// CONCURRENTLY`, which can't run in a transaction, so the migration must run without one.
     /// MySQL and MariaDB build indexes without blocking writes already, and other databases

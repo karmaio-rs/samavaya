@@ -481,6 +481,26 @@ pub(crate) fn generated_expression(sql: &str, column: &str) -> Option<String> {
     None
 }
 
+/// The collation the column `column` declares in a `CREATE TABLE` statement.
+pub(crate) fn column_collation(sql: &str, column: &str) -> Option<String> {
+    let table = CreateTable::parse(sql).ok()?;
+    let sql = table.items.iter().find_map(|item| match item {
+        Item::Column { name, sql } if name.eq_ignore_ascii_case(column) => Some(sql),
+        _ => None,
+    })?;
+    let tokens = tokens(sql);
+    let mut depth = 0;
+    for (i, token) in tokens.iter().enumerate() {
+        match token.kind {
+            Kind::Punct('(') => depth += 1,
+            Kind::Punct(')') => depth -= 1,
+            _ if depth == 0 && token.is("COLLATE") => return tokens.get(i + 1).map(Token::name),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Replaces the name in a `CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON ..` statement.
 fn rename_in_create_index(sql: &str, to: &str) -> Option<String> {
     let tokens = tokens(sql);
