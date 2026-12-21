@@ -801,6 +801,87 @@ fn inserts_that_ignore_duplicates() {
 }
 
 #[test]
+fn index_hints_on_mysql_only() {
+    let mut hinted = select("posts");
+    IndexHint::add(&mut hinted.index_hints, IndexHintKind::Use, vec!["a".into()]);
+    IndexHint::add(&mut hinted.index_hints, IndexHintKind::Ignore, vec!["PRIMARY".into()]);
+    // Names merge into the earlier hint of their kind, once each; an empty list adds nothing.
+    IndexHint::add(
+        &mut hinted.index_hints,
+        IndexHintKind::Use,
+        vec!["b".into(), "a".into()],
+    );
+    IndexHint::add(&mut hinted.index_hints, IndexHintKind::Force, vec![]);
+    hinted.filter = vec![eq(bare("user_id"), val(1_i64))];
+    check(
+        &query(hinted.clone()),
+        r#"SELECT * FROM "posts" WHERE "user_id" = $1"#,
+        "SELECT * FROM `posts` USE INDEX (`a`, `b`) IGNORE INDEX (`PRIMARY`) WHERE `user_id` = ?",
+        r#"SELECT * FROM "posts" WHERE "user_id" = ?"#,
+    );
+
+    // After the alias, and on the query's own table only.
+    let mut aliased = select("posts");
+    aliased.from = Some(Source::Table(Table::new("posts").alias("p")));
+    aliased.index_hints = hinted.index_hints.clone();
+    aliased.joins = vec![Join {
+        kind: JoinKind::Inner,
+        source: Source::Table(Table::new("users")),
+        on: Some(eq(col("users", "id"), col("p", "user_id"))),
+    }];
+    assert_eq!(
+        sql(&query(aliased), Dialect::MySql),
+        "SELECT * FROM `posts` AS `p` USE INDEX (`a`, `b`) IGNORE INDEX (`PRIMARY`) INNER JOIN `users` ON `users`.`id` = `p`.`user_id`"
+    );
+
+    // Kept inside a derived table.
+    let mut outer = Select::from(Source::Subquery(sub(hinted.clone()), "t".into()));
+    outer.columns = vec![sel(Expr::Aggregate(Aggregate::Count, Box::new(Expr::All(None))))];
+    assert_eq!(
+        sql(&query(outer), Dialect::MySql),
+        "SELECT COUNT(*) FROM (SELECT * FROM `posts` USE INDEX (`a`, `b`) IGNORE INDEX (`PRIMARY`) WHERE `user_id` = ?) AS `t`"
+    );
+
+    // `USE` and `FORCE` replace each other, which MySQL rejects together.
+    let mut hints = hinted.index_hints.clone();
+    IndexHint::add(&mut hints, IndexHintKind::Force, vec!["c".into()]);
+    assert_eq!(
+        hints,
+        [
+            IndexHint {
+                kind: IndexHintKind::Ignore,
+                names: vec!["PRIMARY".into()],
+            },
+            IndexHint {
+                kind: IndexHintKind::Force,
+                names: vec!["c".into()],
+            },
+        ]
+    );
+
+    let update = Statement::Update(Update {
+        table: Table::new("posts"),
+        index_hints: vec![IndexHint {
+            kind: IndexHintKind::Force,
+            names: vec!["a".into()],
+        }],
+        set: vec![Assignment {
+            column: "votes".into(),
+            path: vec![],
+            value: val(0_i64),
+        }],
+        filter: vec![],
+        returning: vec![],
+    });
+    check(
+        &update,
+        r#"UPDATE "posts" SET "votes" = $1"#,
+        "UPDATE `posts` FORCE INDEX (`a`) SET `votes` = ?",
+        r#"UPDATE "posts" SET "votes" = ?"#,
+    );
+}
+
+#[test]
 fn returning_where_supported() {
     let mut returning = insert(&["name"], vec![vec![val("Taylor".to_owned())]]);
     returning.returning = vec![sel(bare("id"))];
@@ -821,6 +902,7 @@ fn returning_where_supported() {
 
     let update = Statement::Update(Update {
         table: Table::new("users"),
+        index_hints: Vec::new(),
         set: vec![Assignment {
             column: "name".into(),
             path: vec![],
@@ -837,6 +919,7 @@ fn returning_where_supported() {
 fn updates_with_arithmetic_and_merged_json_paths() {
     let statement = Statement::Update(Update {
         table: Table::new("users"),
+        index_hints: Vec::new(),
         set: vec![
             Assignment {
                 column: "votes".into(),
@@ -866,6 +949,7 @@ fn updates_with_arithmetic_and_merged_json_paths() {
 
     let conflicting = Statement::Update(Update {
         table: Table::new("users"),
+        index_hints: Vec::new(),
         set: vec![
             Assignment {
                 column: "options".into(),

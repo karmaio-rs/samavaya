@@ -302,6 +302,7 @@ async fn exercise(mut conn: AnyConnection, json_type: &str) {
         &mut conn,
         &Statement::Update(Update {
             table: t(),
+            index_hints: Vec::new(),
             set: vec![
                 Assignment {
                     column: "votes".into(),

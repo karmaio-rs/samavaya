@@ -47,6 +47,7 @@ impl<M, DB: Returning> Builder<M, DB> {
         let returning = self.returning(&table.name);
         let update = Update {
             table,
+            index_hints: self.select.index_hints.clone(),
             set: values.assignments(),
             filter: self.select.filter.clone(),
             returning,

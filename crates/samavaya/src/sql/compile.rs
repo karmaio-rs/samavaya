@@ -9,8 +9,9 @@ use crate::backend::sealed::Sealed;
 use crate::db::listener::Binding;
 use crate::sql::ast::{
     Aggregate, Arithmetic, Assignment, Cast, ColumnRef, Compare, Condition, ConflictAction, Delete, Distinct, Expr,
-    Function, InList, Insert, InsertSource, JoinKind, JsonKey, LikeKind, LikePattern, Lock, LockMode, LockWait, Name,
-    Order, Query, Raw, RawPart, SearchMode, Select, Selection, Source, Statement, Table, TextSearch, Union, Update,
+    Function, InList, IndexHint, IndexHintKind, Insert, InsertSource, JoinKind, JsonKey, LikeKind, LikePattern, Lock,
+    LockMode, LockWait, Name, Order, Query, Raw, RawPart, SearchMode, Select, Selection, Source, Statement, Table,
+    TextSearch, Union, Update,
 };
 use crate::sql::{CompileError, Value};
 
@@ -95,6 +96,28 @@ impl<DB: Sealed> Compiler<'_, DB> {
         if let Some(alias) = &table.alias {
             self.push(" AS ");
             self.ident(alias);
+        }
+    }
+
+    /// MySQL's index hints, after a table. Other databases have none, and hints never change
+    /// results, so they are left out there.
+    fn index_hints(&mut self, hints: &[IndexHint]) {
+        if !self.mysql() {
+            return;
+        }
+        for hint in hints {
+            self.push(match hint.kind {
+                IndexHintKind::Use => " USE INDEX (",
+                IndexHintKind::Force => " FORCE INDEX (",
+                IndexHintKind::Ignore => " IGNORE INDEX (",
+            });
+            for (i, name) in hint.names.iter().enumerate() {
+                if i > 0 {
+                    self.push(", ");
+                }
+                self.ident(name);
+            }
+            self.sql.push(')');
         }
     }
 
@@ -925,6 +948,9 @@ impl<DB: Sealed> Compiler<'_, DB> {
         if let Some(from) = &select.from {
             self.push(" FROM ");
             self.source(from)?;
+            if let Source::Table(_) = from {
+                self.index_hints(&select.index_hints);
+            }
         }
         for join in &select.joins {
             self.push(match join.kind {
@@ -1105,6 +1131,7 @@ impl<DB: Sealed> Compiler<'_, DB> {
     fn update(&mut self, update: &Update<Value<DB>>) -> Result {
         self.push("UPDATE ");
         self.table(&update.table);
+        self.index_hints(&update.index_hints);
         self.push(" SET ");
         self.assignments(&update.set)?;
         self.filter(" WHERE ", &update.filter)?;

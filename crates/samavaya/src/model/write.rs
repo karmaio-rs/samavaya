@@ -1562,6 +1562,7 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
 
         let statement = Statement::Update(Update {
             table: Table::new(M::TABLE),
+            index_hints: Vec::new(),
             set,
             filter: vec![key_of(&before).0],
             returning: Vec::new(),

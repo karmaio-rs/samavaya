@@ -38,7 +38,7 @@ pub mod schema;
 #[cfg(feature = "_backend")]
 mod sql;
 
-pub use backend::{Backend, Dialect, FullText, Returning};
+pub use backend::{Backend, Dialect, FullText, IndexHints, Returning};
 pub use error::{Error, Result};
 
 #[doc(inline)]

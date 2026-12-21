@@ -1,5 +1,5 @@
 //! Backend-specific features: `RETURNING`, Postgres's `DISTINCT ON`, lock strengths and array
-//! columns, and full-text search.
+//! columns, full-text search and MySQL's index hints.
 //!
 //! The portable parts run against SQLite, and against Postgres and MySQL (or MariaDB) when
 //! `SAMAVAYA_POSTGRES_URL` and `SAMAVAYA_MYSQL_URL` are set; the Postgres parts need
@@ -60,6 +60,15 @@ pub struct Draft {
     pub writer_handle: String,
 }
 
+#[model(table = "bs_settings")]
+pub struct Setting {
+    pub id: i64,
+    pub name: String,
+    pub value: String,
+    #[samavaya(db_default)]
+    pub note: String,
+}
+
 #[derive(FromRow, Debug, PartialEq)]
 struct Titled {
     id: i64,
@@ -90,6 +99,20 @@ fn backend_specific_sql() {
             .lock_for_key_share()
             .lock_of(["bs_articles"])),
         r#"SELECT "bs_articles".* FROM "bs_articles" INNER JOIN "bs_notes" ON "bs_notes"."id" = "bs_articles"."id" FOR KEY SHARE OF "bs_articles""#
+    );
+
+    // Index hints reach MySQL only.
+    let hinted = Note::query()
+        .use_index(["bs_notes_votes_index"])
+        .ignore_index(["PRIMARY"])
+        .filter(Note::votes.gt(1));
+    assert_eq!(
+        hinted.to_sql(Dialect::MySql).unwrap(),
+        "SELECT `bs_notes`.* FROM `bs_notes` USE INDEX (`bs_notes_votes_index`) IGNORE INDEX (`PRIMARY`) WHERE `bs_notes`.`votes` > ?"
+    );
+    assert_eq!(
+        hinted.to_sql(Dialect::Sqlite).unwrap(),
+        r#"SELECT "bs_notes".* FROM "bs_notes" WHERE "bs_notes"."votes" > ?"#
     );
 
     let search = db::search([Note::title], "rust async");
@@ -133,8 +156,9 @@ fn run<F: Future>(future: F) -> F::Output {
     karmaio::Runtime::new().expect("runtime").block_on(future)
 }
 
-fn targets() -> Vec<(&'static str, String)> {
-    let path = std::env::temp_dir().join(format!("samavaya-backend-specific-{}.db", std::process::id()));
+/// SQLite, in a file of the test's own, and the configured servers.
+fn targets(test: &str) -> Vec<(&'static str, String)> {
+    let path = std::env::temp_dir().join(format!("samavaya-{test}-{}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let mut targets = vec![("sqlite", format!("sqlite://{}?mode=rwc", path.display()))];
     if let Ok(url) = std::env::var("SAMAVAYA_POSTGRES_URL") {
@@ -155,7 +179,7 @@ async fn execute(sql: String) -> Result<()> {
 
 #[test]
 fn writes_return_rows_and_text_is_searched() {
-    for (kind, url) in targets() {
+    for (kind, url) in targets("backend-specific") {
         run(async {
             let name = format!("backend-specific-{kind}");
             db::register(&name, AnyPool::connect(&url).await.unwrap());
@@ -516,4 +540,94 @@ async fn postgres() -> Result<()> {
         .await?;
     assert_eq!(renamed.len(), 2);
     Ok(())
+}
+
+#[test]
+fn indexes_are_hinted() {
+    for (kind, url) in targets("index-hints") {
+        run(async {
+            let name = format!("index-hints-{kind}");
+            db::register(&name, AnyPool::connect(&url).await.unwrap());
+            let result = db::using_connection(&name, async {
+                let (id, text) = match db::default_connection()?.kind() {
+                    AnyKind::Postgres => ("BIGSERIAL PRIMARY KEY", "TEXT"),
+                    AnyKind::MySql => ("BIGINT AUTO_INCREMENT PRIMARY KEY", "VARCHAR(100)"),
+                    _ => ("INTEGER PRIMARY KEY AUTOINCREMENT", "TEXT"),
+                };
+                execute(format!(
+                    "DROP TABLE IF EXISTS bs_settings; DROP TABLE IF EXISTS bs_imports; \
+                     CREATE TABLE bs_settings (id {id}, name {text} NOT NULL UNIQUE, value {text} NOT NULL, \
+                     note {text} NOT NULL DEFAULT 'none'); \
+                     CREATE INDEX bs_settings_value_index ON bs_settings (value); \
+                     CREATE TABLE bs_imports (name {text} NOT NULL, value {text} NOT NULL)"
+                ))
+                .await?;
+                hints().await
+            })
+            .await;
+            let _ = db::query!("DROP TABLE IF EXISTS bs_settings; DROP TABLE IF EXISTS bs_imports")
+                .connection(&name)
+                .unprepared()
+                .await;
+            db::unregister(&name).unwrap().close();
+            if let Err(error) = result {
+                panic!("{kind}: {error}");
+            }
+        });
+    }
+}
+
+async fn hints() -> Result<()> {
+    let dialect = dialect().await?;
+    let mysql = matches!(dialect, Dialect::MySql | Dialect::MariaDb);
+    for (name, value) in [("theme", "dark"), ("locale", "en"), ("size", "dark")] {
+        create!(Setting { name, value, note: "x" }).await?;
+    }
+
+    // Reads, counts and models take hints; other databases leave them out.
+    let dark = db::table("bs_settings")
+        .use_index(["bs_settings_value_index"])
+        .filter(col("value").eq("dark"));
+    assert_eq!(dark.count().await?, 2);
+    assert!(dark.exists().await?);
+    let forced = Setting::query()
+        .force_index(["bs_settings_value_index"])
+        .filter(Setting::value.eq("dark"))
+        .order_by(Setting::name)
+        .get()
+        .await?;
+    assert_eq!(
+        forced.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        ["size", "theme"]
+    );
+    let page = Setting::query()
+        .ignore_index(["PRIMARY"])
+        .use_index(["bs_settings_value_index"])
+        .order_by(Setting::name)
+        .paginate(2)
+        .await?;
+    assert_eq!(page.total(), 3);
+
+    // Updates take them too; deletes leave them out, since MySQL rejects them there.
+    let updated = Setting::query()
+        .force_index(["bs_settings_value_index"])
+        .filter(Setting::value.eq("dark"))
+        .update(values! { note: "hinted" })
+        .await?;
+    assert_eq!(updated, 2);
+    let deleted = Setting::query()
+        .force_index(["bs_settings_value_index"])
+        .filter(Setting::name.eq("size"))
+        .delete()
+        .await?;
+    assert_eq!(deleted, 1);
+
+    // MySQL refuses an index that doesn't exist; elsewhere the hint is left out.
+    let missing = db::table("bs_settings").use_index(["bs_settings_nope"]).count().await;
+    if mysql {
+        assert!(matches!(missing, Err(Error::Database(_))), "{missing:?}");
+    } else {
+        assert_eq!(missing?, 2);
+    }
+    db::table("bs_settings").truncate().await
 }

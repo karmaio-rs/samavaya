@@ -25,6 +25,8 @@ What kavi's database integration needs.
 - Full-text indexes for `db::search`: `full_text()`, `drop_full_text()` and `IndexDefinition::language()`. On Postgres the index covers the expression a search writes; SQLite leaves them out. `IndexInfo::full_text` reports them.
 - `unsigned()` for integer columns on MySQL and MariaDB.
 - `Pools::time_precision(digits)` sets how many fractional digits of seconds a connection's times keep: its new time columns default to it, and models cut their managed timestamps to it. `precision()` on a time column, and on `timestamps()`, overrides it.
+- MySQL index hints: `use_index`, `force_index` and `ignore_index` on queries for MySQL, MariaDB and `Any`, written into reads and updates of the query's table. On `Any`, other databases leave them out.
+- The `IndexHints` capability trait, which the backends with index hints implement.
 
 ### Changed
 

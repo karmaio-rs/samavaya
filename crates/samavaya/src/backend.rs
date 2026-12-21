@@ -95,6 +95,30 @@ pub trait Returning: Backend {}
 )]
 pub trait FullText: Backend {}
 
+/// A backend with MySQL's index hints: MySQL and MariaDB, and `Any`, where other databases
+/// leave them out, since hints never change results.
+///
+/// ```compile_fail
+/// # use samavaya::driver::postgres::Postgres;
+/// let query = samavaya::db::table("posts").narrow::<Postgres>().use_index(["posts_user_id_index"]);
+/// ```
+///
+/// ```compile_fail
+/// # use samavaya::driver::sqlite::Sqlite;
+/// let query = samavaya::db::table("posts").narrow::<Sqlite>().force_index(["posts_user_id_index"]);
+/// ```
+///
+/// ```
+/// # use samavaya::driver::mysql::MySql;
+/// let query = samavaya::db::table("posts").narrow::<MySql>().use_index(["posts_user_id_index"]);
+/// let query = samavaya::db::table("posts").ignore_index(["posts_user_id_index"]);
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has no index hints",
+    note = "index hints are MySQL's and MariaDB's; a query on `Any` takes them and leaves them out elsewhere"
+)]
+pub trait IndexHints: Backend {}
+
 #[cfg(feature = "_backend")]
 use {
     crate::db::listener::{self, Observation, Observed},
@@ -445,6 +469,12 @@ impl FullText for samavaya_db::postgres::Postgres {}
 
 #[cfg(feature = "mysql")]
 impl FullText for samavaya_db::mysql::MySql {}
+
+#[cfg(feature = "_backend")]
+impl IndexHints for Any {}
+
+#[cfg(feature = "mysql")]
+impl IndexHints for samavaya_db::mysql::MySql {}
 
 #[cfg(feature = "_backend")]
 impl sealed::Sealed for Any {

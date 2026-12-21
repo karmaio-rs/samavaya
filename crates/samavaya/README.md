@@ -56,7 +56,7 @@ db::transaction(async |tx| {
 ## What's in it
 
 - **Connections** (`samavaya::db`): named connection pools with read replicas, ambient queries, scoped transactions with savepoints, after-commit work and transaction observers, retries after deadlocks and lost connections, and query listeners.
-- **Queries**: a query builder (`db::table`), raw SQL with captured values (`db::query!`), typed tables (`#[derive(Table)]`) and typed expressions, `#[derive(FromRow)]`, returning writes, Postgres features and full-text search.
+- **Queries**: a query builder (`db::table`), raw SQL with captured values (`db::query!`), typed tables (`#[derive(Table)]`) and typed expressions, `#[derive(FromRow)]`, returning writes, Postgres features, full-text search and MySQL index hints.
 - **Models** (`samavaya::model`): `#[model]`, `create!` and `update!`, hooks and events, local scopes, soft deletes, enum, JSON, embedded, newtype, encrypted and password-hash columns.
 - **Relations**: belongs-to, has-one/many, many-to-many with typed join rows, through and polymorphic relations; eager loading, relation conditions and aggregates.
 - **Pagination** (`samavaya::pagination`): numbered, simple and cursor pages.

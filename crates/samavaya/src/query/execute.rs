@@ -735,6 +735,7 @@ impl<M, DB: Backend> Builder<M, DB> {
         let table = self.write_table("an update needs a query on one table, with filters only")?;
         self.execute(Statement::Update(Update {
             table,
+            index_hints: self.select.index_hints.clone(),
             set: values.assignments(),
             filter: self.select.filter.clone(),
             returning: Vec::new(),

@@ -298,6 +298,48 @@ pub struct Select<V> {
     pub limit: Option<u64>,
     pub offset: Option<u64>,
     pub lock: Option<Lock>,
+    /// Index hints on the `FROM` table, written on MySQL and MariaDB only.
+    pub index_hints: Vec<IndexHint>,
+}
+
+/// A MySQL index hint: `USE`, `FORCE` or `IGNORE INDEX (names)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexHint {
+    pub kind: IndexHintKind,
+    pub names: Vec<Name>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexHintKind {
+    Use,
+    Force,
+    Ignore,
+}
+
+impl IndexHint {
+    /// Adds a hint to `hints`, merging its names into an earlier hint of the same kind. `USE`
+    /// and `FORCE` replace each other, since MySQL rejects both on one table.
+    pub(crate) fn add(hints: &mut Vec<Self>, kind: IndexHintKind, names: Vec<Name>) {
+        if names.is_empty() {
+            return;
+        }
+        let rival = match kind {
+            IndexHintKind::Use => Some(IndexHintKind::Force),
+            IndexHintKind::Force => Some(IndexHintKind::Use),
+            IndexHintKind::Ignore => None,
+        };
+        hints.retain(|hint| Some(hint.kind) != rival);
+        match hints.iter_mut().find(|hint| hint.kind == kind) {
+            Some(hint) => {
+                for name in names {
+                    if !hint.names.contains(&name) {
+                        hint.names.push(name);
+                    }
+                }
+            }
+            None => hints.push(Self { kind, names }),
+        }
+    }
 }
 
 impl<V> Select<V> {
@@ -314,6 +356,7 @@ impl<V> Select<V> {
             limit: None,
             offset: None,
             lock: None,
+            index_hints: Vec::new(),
         }
     }
 
@@ -476,6 +519,8 @@ pub(crate) struct Assignment<V> {
 #[derive(Debug, Clone)]
 pub(crate) struct Update<V> {
     pub table: Table,
+    /// Index hints on the table, written on MySQL and MariaDB only.
+    pub index_hints: Vec<IndexHint>,
     pub set: Vec<Assignment<V>>,
     pub filter: Vec<Condition<V>>,
     pub returning: Vec<Selection<V>>,
@@ -719,6 +764,7 @@ impl<V> Select<V> {
             limit: self.limit,
             offset: self.offset,
             lock: self.lock,
+            index_hints: self.index_hints,
         }
     }
 }

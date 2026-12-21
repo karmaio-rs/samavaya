@@ -471,6 +471,7 @@ impl<N: Model> JoinRows<N> {
         }
         let update = Update {
             table: Table::new(self.table),
+            index_hints: Vec::new(),
             set: values
                 .entries
                 .into_iter()

@@ -6,6 +6,7 @@ mod builder;
 mod computed;
 mod execute;
 mod expr;
+mod hints;
 mod newtype;
 #[cfg(feature = "postgres")]
 mod postgres;
