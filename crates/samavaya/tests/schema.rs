@@ -586,3 +586,126 @@ fn generated_columns_checks_and_large_table_options() {
         Ok(())
     });
 }
+
+#[test]
+fn table_options_placement_and_starting_values() {
+    let (logs, tickets, people) = ("sb_options_logs", "sb_options_tickets", "sb_options_people");
+    each_target("options", &[logs, tickets, people], async |kind| {
+        schema::create(logs, |t| {
+            t.id().starting_value(1000);
+            t.string("message");
+            t.engine("InnoDB");
+            t.charset("utf8mb4");
+            t.collation("utf8mb4_bin");
+            t.comment("Audit log's entries");
+        })
+        .await?;
+        db::table(logs).insert(values! { message: "first" }).await?;
+        let id: i64 = db::table(logs).value("id").await?.expect("a row");
+        assert_eq!(id, 1000);
+
+        let comment = |table: &'static str| async move {
+            let (comment,): (Option<String>,) = match kind {
+                AnyKind::Postgres => {
+                    db::query!("SELECT obj_description({table}::regclass) AS c")
+                        .sole()
+                        .await?
+                }
+                AnyKind::MySql => {
+                    db::query!(
+                        "SELECT table_comment AS c FROM information_schema.tables \
+                         WHERE table_schema = DATABASE() AND table_name = {table}"
+                    )
+                    .sole()
+                    .await?
+                }
+                _ => (None,),
+            };
+            Ok::<_, Error>(comment)
+        };
+        match kind {
+            AnyKind::Sqlite => assert_eq!(comment(logs).await?, None),
+            _ => assert_eq!(comment(logs).await?.as_deref(), Some("Audit log's entries")),
+        }
+        if kind == AnyKind::MySql {
+            let (engine, collation): (String, String) = db::query!(
+                "SELECT engine, table_collation FROM information_schema.tables \
+                 WHERE table_schema = DATABASE() AND table_name = {logs}"
+            )
+            .sole()
+            .await?;
+            assert_eq!((engine.as_str(), collation.as_str()), ("InnoDB", "utf8mb4_bin"));
+        }
+
+        // A comment can change later; table options can't.
+        schema::table(logs, |t| t.comment("Entries")).await?;
+        if kind != AnyKind::Sqlite {
+            assert_eq!(comment(logs).await?.as_deref(), Some("Entries"));
+        }
+        assert!(matches!(
+            schema::table(logs, |t| t.engine("MyISAM")).await,
+            Err(Error::InvalidQuery(_))
+        ));
+
+        // Auto-incrementing columns added later start where asked.
+        schema::create(tickets, |t| {
+            t.string("title");
+        })
+        .await?;
+        schema::table(tickets, |t| {
+            t.increments("number").starting_value(500);
+        })
+        .await?;
+        db::table(tickets).insert(values! { title: "a" }).await?;
+        db::table(tickets).insert(values! { title: "b" }).await?;
+        let numbers: Vec<i32> = db::table(tickets).order_by("number").pluck("number").await?;
+        assert_eq!(numbers, [500, 501]);
+
+        // Columns are placed where asked on MySQL, and added at the end elsewhere.
+        schema::create(people, |t| {
+            t.id();
+            t.string("email");
+            t.string("password");
+        })
+        .await?;
+        schema::table(people, |t| {
+            t.after("email", |t| {
+                t.string("line1").nullable();
+                t.string("line2").nullable();
+            });
+            t.string("nickname").nullable().first();
+        })
+        .await?;
+        let names = schema::column_names(people).await?;
+        if kind == AnyKind::MySql {
+            assert_eq!(names, ["nickname", "id", "email", "line1", "line2", "password"]);
+        } else {
+            assert_eq!(names, ["id", "email", "password", "line1", "line2", "nickname"]);
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn temporary_tables_live_in_their_session() {
+    let scratch = "sb_temporary_scratch";
+    each_target("temporary", &[], async |_| {
+        let rows = db::transaction(async |tx| {
+            tx.schema()
+                .create(scratch, |t| {
+                    t.temporary();
+                    t.id().starting_value(10);
+                    t.string("name");
+                })
+                .await?;
+            db::table(scratch).insert(values! { name: "a" }).await?;
+            let ids: Vec<i64> = db::table(scratch).pluck("id").await?;
+            tx.schema().drop(scratch).await?;
+            Ok::<_, Error>(ids)
+        })
+        .await?;
+        assert_eq!(rows, [10]);
+        assert!(!schema::has_table(scratch).await?);
+        Ok(())
+    });
+}

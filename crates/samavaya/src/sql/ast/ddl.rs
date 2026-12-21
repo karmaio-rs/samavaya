@@ -19,6 +19,22 @@ pub(crate) struct CreateTable {
     pub columns: Vec<ColumnDef>,
     /// Keys and indexes, in the order they were declared.
     pub constraints: Vec<Constraint>,
+    pub options: TableOptions,
+}
+
+/// Options of a table being created.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TableOptions {
+    /// A `TEMPORARY` table, which only its session sees.
+    pub temporary: bool,
+    /// MySQL's storage engine.
+    pub engine: Option<String>,
+    /// MySQL's default character set for the table's text columns.
+    pub charset: Option<String>,
+    /// MySQL's default collation for the table's text columns.
+    pub collation: Option<String>,
+    /// The table's comment; SQLite has none.
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +45,8 @@ pub(crate) struct AlterTable {
     pub algorithm: Option<Algorithm>,
     /// MySQL's `LOCK=..` for each `ALTER TABLE`; other dialects ignore it.
     pub lock: Option<AlterLock>,
+    /// A new comment for the table; SQLite has none.
+    pub comment: Option<String>,
 }
 
 /// How MySQL and MariaDB carry out an `ALTER TABLE`: `ALGORITHM=..`. The statement fails if the
@@ -106,6 +124,17 @@ pub(crate) struct ColumnDef {
     pub comment: Option<String>,
     /// A column computed from others.
     pub generated: Option<Generated>,
+    /// MySQL's placement of a column being added or changed.
+    pub position: Option<Position>,
+    /// The first value of an auto-incrementing column.
+    pub starting_value: Option<u64>,
+}
+
+/// Where MySQL places a column being added or changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Position {
+    First,
+    After(Name),
 }
 
 /// A generated column's expression, used as written.

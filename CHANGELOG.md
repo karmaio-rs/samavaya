@@ -17,6 +17,9 @@ What kavi's database integration needs.
 - `with_trashed()` on every model's query, so code generic over models can include soft-deleted rows; on a model without soft deletes it changes nothing.
 - `Error::downcast_other` and `downcast_other_ref` return an application error passed to `Error::other`, also from inside `AfterCommit`.
 - `AnyConnectOptions::host` and `port`, which replace the URL's, for example to reach a read replica.
+- Schema table options: `temporary()`, a table `comment()` (when creating or altering), and MySQL's `engine()`, `charset()` and `collation()` (when creating).
+- Schema column placement on MySQL and MariaDB: `after()`, `first()` and `Blueprint::after(column, ..)` for a group of columns.
+- `starting_value(n)` for an auto-incrementing column's first value, on every backend.
 
 ### Changed
 

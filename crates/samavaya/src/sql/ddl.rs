@@ -9,7 +9,7 @@ use crate::sql::CompileError;
 use crate::sql::ast::Table;
 use crate::sql::ast::ddl::{
     Algorithm, AlterCommand, AlterLock, AlterTable, ColumnDef, ColumnType, Constraint, CreateTable, DefaultValue,
-    ForeignAction, ForeignKey, ForeignRef, Key, SchemaStatement,
+    ForeignAction, ForeignKey, ForeignRef, Key, Position, SchemaStatement,
 };
 use crate::sql::compile::{push_ident, push_literal};
 
@@ -168,7 +168,12 @@ impl Ddl {
         }
 
         let table = &create.table;
-        let mut sql = String::from("CREATE TABLE ");
+        let options = &create.options;
+        let mut sql = String::from(if options.temporary {
+            "CREATE TEMPORARY TABLE "
+        } else {
+            "CREATE TABLE "
+        });
         self.table(&mut sql, table);
         sql.push_str(" (");
         let mut indexes = Vec::new();
@@ -215,9 +220,72 @@ impl Ddl {
             }
         }
         sql.push(')');
+        if self.mysql() {
+            if let Some(engine) = &options.engine {
+                sql.push_str(" ENGINE = ");
+                sql.push_str(bare_name(engine)?);
+            }
+            if let Some(charset) = &options.charset {
+                sql.push_str(" DEFAULT CHARACTER SET ");
+                sql.push_str(bare_name(charset)?);
+            }
+            if let Some(collation) = &options.collation {
+                sql.push_str(" COLLATE ");
+                sql.push_str(bare_name(collation)?);
+            }
+            if let Some(value) = create.columns.iter().find_map(|c| c.starting_value) {
+                sql.push_str(&format!(" AUTO_INCREMENT = {value}"));
+            }
+            if let Some(comment) = &options.comment {
+                sql.push_str(" COMMENT = ");
+                push_literal(&mut sql, comment, self.dialect);
+            }
+        }
         self.steps.push(Step::Sql(sql));
         self.steps.extend(indexes.into_iter().chain(comments).map(Step::Sql));
+        if let Some(comment) = self.table_comment(table, options.comment.as_deref()) {
+            self.steps.push(Step::Sql(comment));
+        }
+        if self.dialect == Dialect::Sqlite
+            && let Some(value) = create.columns.iter().find_map(|c| c.starting_value)
+        {
+            self.sqlite_sequence(table, options.temporary, value);
+        }
         Ok(())
+    }
+
+    /// Postgres's `COMMENT ON TABLE`; MySQL writes the comment as a table option, and SQLite has
+    /// none.
+    fn table_comment(&self, table: &Table, comment: Option<&str>) -> Option<String> {
+        let comment = comment.filter(|_| self.dialect == Dialect::Postgres)?;
+        let mut sql = String::from("COMMENT ON TABLE ");
+        self.table(&mut sql, table);
+        sql.push_str(" IS ");
+        push_literal(&mut sql, comment, self.dialect);
+        Some(sql)
+    }
+
+    /// SQLite: makes the next key of `table`'s `AUTOINCREMENT` column `value`. The sequence table
+    /// has no key, so the table's row, if any, is deleted first.
+    fn sqlite_sequence(&mut self, table: &Table, temporary: bool, value: u64) {
+        let mut sequence = String::new();
+        match (&table.schema, temporary) {
+            (Some(schema), _) => {
+                self.ident(&mut sequence, schema);
+                sequence.push('.');
+            }
+            (None, true) => sequence.push_str("temp."),
+            (None, false) => {}
+        }
+        sequence.push_str("sqlite_sequence");
+        let mut name = String::new();
+        push_literal(&mut name, &table.name, self.dialect);
+        self.steps
+            .push(Step::Sql(format!("DELETE FROM {sequence} WHERE name = {name}")));
+        self.steps.push(Step::Sql(format!(
+            "INSERT INTO {sequence} (name, seq) VALUES ({name}, {})",
+            value.saturating_sub(1)
+        )));
     }
 
     fn rename(&mut self, from: &Table, to: &str) {
@@ -242,9 +310,38 @@ impl Ddl {
 
     fn alter(&mut self, alter: &AlterTable) -> Result {
         if self.dialect == Dialect::Sqlite {
-            return self.alter_sqlite(alter);
+            self.alter_sqlite(alter)?;
+        } else {
+            self.alter_server(alter)?;
         }
+        self.starting_values(alter);
+        Ok(())
+    }
 
+    /// The starting values of the auto-incrementing columns an alter adds or changes: Postgres
+    /// writes them into the column's definition.
+    fn starting_values(&mut self, alter: &AlterTable) {
+        for command in &alter.commands {
+            let (AlterCommand::AddColumn(column) | AlterCommand::ChangeColumn(column)) = command else {
+                continue;
+            };
+            let Some(value) = column.starting_value else {
+                continue;
+            };
+            match self.dialect {
+                Dialect::Postgres => {}
+                Dialect::MySql | Dialect::MariaDb => {
+                    let mut sql = String::from("ALTER TABLE ");
+                    self.table(&mut sql, &alter.table);
+                    sql.push_str(&format!(" AUTO_INCREMENT = {value}"));
+                    self.steps.push(Step::Sql(sql));
+                }
+                Dialect::Sqlite => self.sqlite_sequence(&alter.table, false, value),
+            }
+        }
+    }
+
+    fn alter_server(&mut self, alter: &AlterTable) -> Result {
         if self.mysql() {
             for option in [
                 alter.algorithm.map(|a| format!("ALGORITHM={}", a.sql())),
@@ -286,6 +383,16 @@ impl Ddl {
             }
         }
         self.flush(table, &mut columns);
+        if let Some(comment) = &alter.comment {
+            if self.mysql() {
+                let mut sql = String::from("COMMENT = ");
+                push_literal(&mut sql, comment, self.dialect);
+                self.alter_table(table, &[sql]);
+            } else {
+                self.steps
+                    .extend(self.table_comment(table, Some(comment)).map(Step::Sql));
+            }
+        }
         Ok(())
     }
 
@@ -422,11 +529,13 @@ impl Ddl {
             AlterCommand::AddColumn(column) => {
                 sql.push_str("ADD COLUMN ");
                 sql.push_str(&self.column(table, column, false)?);
+                self.position(&mut sql, column);
                 true
             }
             AlterCommand::ChangeColumn(column) => {
                 sql.push_str("MODIFY COLUMN ");
                 sql.push_str(&self.column(table, column, true)?);
+                self.position(&mut sql, column);
                 true
             }
             AlterCommand::DropColumn(name) => {
@@ -615,6 +724,11 @@ impl Ddl {
         if column.generated.is_some() && (column.default.is_some() || column.auto_increment) {
             return Err(CompileError::Invalid("a generated column has no default"));
         }
+        if column.starting_value.is_some() && !column.auto_increment {
+            return Err(CompileError::Invalid(
+                "a starting value needs an auto-incrementing column",
+            ));
+        }
 
         let mut sql = String::new();
         self.ident(&mut sql, &column.name);
@@ -629,7 +743,11 @@ impl Ddl {
         match self.dialect {
             Dialect::Postgres => {
                 if column.auto_increment {
-                    sql.push_str(" GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY");
+                    sql.push_str(" GENERATED BY DEFAULT AS IDENTITY");
+                    if let Some(value) = column.starting_value {
+                        sql.push_str(&format!(" (START WITH {value})"));
+                    }
+                    sql.push_str(" PRIMARY KEY");
                 } else if !column.nullable {
                     sql.push_str(" NOT NULL");
                 }
@@ -680,6 +798,18 @@ impl Ddl {
             sql.push_str(&self.enum_check(&column.name, values));
         }
         Ok(sql)
+    }
+
+    /// MySQL's `FIRST` or `AFTER` for a column being added or changed.
+    fn position(&self, sql: &mut String, column: &ColumnDef) {
+        match &column.position {
+            Some(Position::First) => sql.push_str(" FIRST"),
+            Some(Position::After(after)) => {
+                sql.push_str(" AFTER ");
+                self.ident(sql, after);
+            }
+            None => {}
+        }
     }
 
     /// Postgres's `COMMENT ON COLUMN`; a changed column without a comment loses its comment.
@@ -936,5 +1066,17 @@ impl ForeignAction {
             Self::SetDefault => "SET DEFAULT",
             Self::NoAction => "NO ACTION",
         }
+    }
+}
+
+/// A name MySQL and SQLite take unquoted, such as a charset, collation or engine: letters, digits
+/// and underscores.
+fn bare_name(name: &str) -> Result<&str> {
+    if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        Ok(name)
+    } else {
+        Err(CompileError::Invalid(
+            "a charset, collation, engine or index method is a name of letters, digits and underscores",
+        ))
     }
 }

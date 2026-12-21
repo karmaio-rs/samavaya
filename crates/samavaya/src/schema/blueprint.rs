@@ -2,7 +2,7 @@
 
 use crate::sql::ast::ddl::{
     Algorithm, AlterCommand, AlterLock, AlterTable, ColumnDef, ColumnType, Constraint, CreateTable, DefaultValue,
-    ForeignAction, ForeignKey, ForeignRef, Generated, Key, SchemaStatement,
+    ForeignAction, ForeignKey, ForeignRef, Generated, Key, Position, SchemaStatement, TableOptions,
 };
 use crate::sql::ast::{Name, Table};
 
@@ -72,6 +72,7 @@ pub struct Blueprint {
     commands: Vec<Command>,
     algorithm: Option<Algorithm>,
     lock: Option<AlterLock>,
+    options: TableOptions,
 }
 
 #[derive(Debug)]
@@ -198,6 +199,7 @@ impl Blueprint {
             commands: Vec::new(),
             algorithm: None,
             lock: None,
+            options: TableOptions::default(),
         }
     }
 
@@ -441,6 +443,68 @@ impl Blueprint {
         self.lock = Some(lock);
     }
 
+    /// Creates the table as `TEMPORARY`: only the session that creates it sees it, and the
+    /// database drops it when the session ends. Pooled connections are shared, so create one
+    /// through [`Transaction::schema`](crate::db::Transaction::schema) or on a connection held for
+    /// the work that uses it. Only when creating a table.
+    pub fn temporary(&mut self) {
+        self.options.temporary = true;
+    }
+
+    /// Sets the table's storage engine on MySQL and MariaDB, such as `InnoDB`. Other databases
+    /// ignore it. Only when creating a table.
+    pub fn engine(&mut self, engine: &str) {
+        self.options.engine = Some(engine.to_owned());
+    }
+
+    /// Sets the default character set of the table's text columns on MySQL and MariaDB, such as
+    /// `utf8mb4`. Other databases ignore it. Only when creating a table.
+    pub fn charset(&mut self, charset: &str) {
+        self.options.charset = Some(charset.to_owned());
+    }
+
+    /// Sets the default collation of the table's text columns on MySQL and MariaDB, such as
+    /// `utf8mb4_unicode_ci`. Other databases ignore it, and take a collation per column
+    /// ([`ColumnDefinition::collation`]). Only when creating a table.
+    pub fn collation(&mut self, collation: &str) {
+        self.options.collation = Some(collation.to_owned());
+    }
+
+    /// Sets the table's comment, when creating or altering it. SQLite has none, and ignores it.
+    pub fn comment(&mut self, comment: &str) {
+        self.options.comment = Some(comment.to_owned());
+    }
+
+    /// Places the columns `define` adds after `column`, in the order added, on MySQL and MariaDB:
+    ///
+    /// ```rust,no_run
+    /// # async fn example() -> samavaya::Result<()> {
+    /// samavaya::schema::table("users", |t| {
+    ///     t.after("password", |t| {
+    ///         t.string("address_line1");
+    ///         t.string("address_line2").nullable();
+    ///         t.string("city");
+    ///     });
+    /// })
+    /// .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Other databases add columns at the end, and ignore it.
+    pub fn after(&mut self, column: &str, define: impl FnOnce(&mut Self)) {
+        let start = self.columns.len();
+        define(self);
+        let mut previous: Name = column.to_owned().into();
+        for column in &mut self.columns[start..] {
+            let name = column.def.name.clone();
+            column
+                .def
+                .position
+                .get_or_insert(Position::After(std::mem::replace(&mut previous, name)));
+        }
+    }
+
     // Changes.
 
     fn alter(&mut self, command: AlterCommand) {
@@ -660,11 +724,23 @@ impl Blueprint {
             table: self.table,
             columns,
             constraints,
+            options: self.options,
         }))
     }
 
     /// The `ALTER TABLE` statement.
     pub(crate) fn alter_table(self) -> Result<SchemaStatement, &'static str> {
+        let TableOptions {
+            temporary,
+            engine,
+            charset,
+            collation,
+            comment,
+        } = &self.options;
+        let comment = comment.clone();
+        if *temporary || engine.is_some() || charset.is_some() || collation.is_some() {
+            return Err("`temporary`, `engine`, `charset` and `collation` apply only when creating a table");
+        }
         let mut commands = Vec::new();
         for command in &self.commands {
             match command {
@@ -695,6 +771,7 @@ impl Blueprint {
             commands,
             algorithm: self.algorithm,
             lock: self.lock,
+            comment,
         }))
     }
 }
@@ -724,6 +801,8 @@ impl ColumnDefinition {
                 auto_increment: false,
                 comment: None,
                 generated: None,
+                position: None,
+                starting_value: None,
             },
             change: false,
             primary: false,
@@ -796,6 +875,26 @@ impl ColumnDefinition {
     /// Sets the column's comment. SQLite has none, and ignores it.
     pub fn comment(&mut self, comment: &str) -> &mut Self {
         self.def.comment = Some(comment.to_owned());
+        self
+    }
+
+    /// Places the column after `column` when adding or changing it, on MySQL and MariaDB. Other
+    /// databases, and a table being created, ignore it.
+    pub fn after(&mut self, column: &str) -> &mut Self {
+        self.def.position = Some(Position::After(column.to_owned().into()));
+        self
+    }
+
+    /// Places the column first when adding or changing it, on MySQL and MariaDB. Other
+    /// databases, and a table being created, ignore it.
+    pub fn first(&mut self) -> &mut Self {
+        self.def.position = Some(Position::First);
+        self
+    }
+
+    /// Sets the first value of an auto-incrementing column, such as `t.id().starting_value(1000)`.
+    pub fn starting_value(&mut self, value: u64) -> &mut Self {
+        self.def.starting_value = Some(value);
         self
     }
 
