@@ -24,10 +24,10 @@ pub(crate) enum Kind {
     /// Model writes report no events (`model::without_events`).
     Quiet,
     /// Reads on a connection this scope has written to use its writer ([`db::sticky`](super::sticky)).
-    Sticky(RefCell<HashSet<Arc<str>>>),
-    /// A copy of a sticky frame, made when [`Scope::without_transactions`] rebuilds the frames
-    /// above a transaction: it records writes into the original frame's set.
-    StickyOf(Rc<Frame>),
+    /// The set of written connections is shared with the frame's copies, which
+    /// [`Scope::without_transactions`] makes, and only the set: a copy must not keep the frames
+    /// around the original, whose transactions hold pooled connections.
+    Sticky(Rc<RefCell<HashSet<Arc<str>>>>),
     /// Reads use the writer ([`db::read_from_writer`](super::read_from_writer)).
     Writer,
     /// A seeding run, which runs each seeder at most once.
@@ -36,28 +36,26 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    /// The kind of a copy of `frame`, which shares its state.
-    fn copy_of(frame: &Rc<Frame>) -> Self {
-        match &frame.kind {
+    /// A copy of this kind, which shares its state.
+    fn copy(&self) -> Self {
+        match self {
             Self::Default(name) => Self::Default(name.clone()),
             Self::Transaction { shared, depth } => Self::Transaction {
                 shared: shared.clone(),
                 depth: *depth,
             },
             Self::Quiet => Self::Quiet,
-            Self::Sticky(_) => Self::StickyOf(frame.clone()),
-            Self::StickyOf(original) => Self::StickyOf(original.clone()),
+            Self::Sticky(written) => Self::Sticky(written.clone()),
             Self::Writer => Self::Writer,
             #[cfg(feature = "seeders")]
             Self::Seeding(run) => Self::Seeding(run.clone()),
         }
     }
 
-    /// The written-connections set of a sticky frame or a copy of one.
+    /// The written-connections set of a sticky frame.
     fn written(&self) -> Option<&RefCell<HashSet<Arc<str>>>> {
         match self {
             Self::Sticky(written) => Some(written),
-            Self::StickyOf(original) => original.kind.written(),
             _ => None,
         }
     }
@@ -156,7 +154,7 @@ impl Scope {
         };
         for frame in above[..kept].iter().rev() {
             parent = Some(Rc::new(Frame {
-                kind: Kind::copy_of(frame),
+                kind: frame.kind.copy(),
                 parent,
             }));
         }

@@ -685,6 +685,85 @@ fn spawned_tasks_do_not_inherit_the_scope() {
     });
 }
 
+#[test]
+fn captured_scopes_carry_into_spawned_tasks() {
+    each_target("captured_scope", async |t| {
+        let name = conn().name().to_owned();
+
+        db::transaction(async |tx| {
+            t.insert(&mut *tx, 1).await?;
+
+            // With its transactions, the task joins the transaction and sees the uncommitted row.
+            let task = t.clone();
+            let joined = karmaio::runtime::spawn_local(
+                db::Scope::current()
+                    .run(async move { Ok::<_, Error>((conn().name().to_owned(), task.ids(&conn()).await?)) }),
+            )
+            .await
+            .expect("task")?;
+            assert_eq!(joined, (name.clone(), vec![1]));
+
+            // Without them, it keeps the default connection but runs outside the transaction.
+            let outside = karmaio::runtime::spawn_local(
+                db::Scope::current()
+                    .without_transactions()
+                    .run(async { (conn().name().to_owned(), db::observe_transaction().is_some()) }),
+            )
+            .await
+            .expect("task");
+            assert_eq!(outside, (name.clone(), false));
+            Ok(())
+        })
+        .await?;
+
+        Ok(())
+    });
+}
+
+/// A sticky scope opened inside a transaction, and copied without the transaction, must not keep
+/// the transaction's connection checked out: here after-commit work needs the pool's only
+/// connection.
+#[cfg(feature = "_sqlite")]
+#[test]
+fn scopes_without_transactions_release_the_transaction_connection() {
+    let path = std::env::temp_dir().join(format!("samavaya-db-sticky-copy-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+
+    run(async {
+        let pool = samavaya::driver::any::AnyPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(2))
+            .connect(&url)
+            .await
+            .expect("connect");
+        db::register("sticky-copy", pool);
+
+        let ran = Rc::new(RefCell::new(false));
+        let result = db::using_connection("sticky-copy", async {
+            db::transaction(async |_| {
+                db::sticky(async {
+                    let ran = ran.clone();
+                    db::after_commit(async move {
+                        raw_sql("SELECT 1").execute(&conn()).await?;
+                        *ran.borrow_mut() = true;
+                        Ok(())
+                    })
+                    .await
+                })
+                .await
+            })
+            .await
+        })
+        .await;
+
+        db::unregister("sticky-copy").expect("registered").close();
+        result.expect("after-commit work gets the connection");
+        assert!(*ran.borrow());
+    });
+    let _ = std::fs::remove_file(&path);
+}
+
 #[cfg(feature = "_sqlite")]
 #[test]
 fn using_connection_sets_the_default_for_a_future() {
