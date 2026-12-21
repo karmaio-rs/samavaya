@@ -717,16 +717,22 @@ impl ModelKey for samavaya_db::types::Uuid {
     }
 }
 
-/// A value that can be a managed timestamp (`created_at`, `updated_at`): set to the current
-/// time, truncated to microseconds, as the databases store it.
+/// A value that can be a managed timestamp (`created_at`, `updated_at`, `deleted_at`): set to
+/// the current time, cut to the fractional digits of seconds the model's connection keeps
+/// ([`Pools::time_precision`](crate::db::Pools::time_precision)), as the database stores it.
 pub trait Timestamp: Sized {
-    /// The current time.
-    fn now() -> Self;
+    /// The current time, cut to `digits` fractional digits of seconds, from 0 to 6.
+    fn now_with_precision(digits: u8) -> Self;
+
+    /// The current time, cut to microseconds.
+    fn now() -> Self {
+        Self::now_with_precision(6)
+    }
 }
 
 impl<T: Timestamp> Timestamp for Option<T> {
-    fn now() -> Self {
-        Some(T::now())
+    fn now_with_precision(digits: u8) -> Self {
+        Some(T::now_with_precision(digits))
     }
 }
 
@@ -739,16 +745,18 @@ mod jiff_timestamps {
     use super::Timestamp;
 
     impl Timestamp for Instant {
-        fn now() -> Self {
+        fn now_with_precision(digits: u8) -> Self {
             let now = Instant::now();
-            Instant::from_microsecond(now.as_microsecond()).unwrap_or(now)
+            let unit = 10_i128.pow(9 - u32::from(digits.min(6)));
+            let nanos = now.as_nanosecond();
+            Instant::from_nanosecond(nanos - nanos.rem_euclid(unit)).unwrap_or(now)
         }
     }
 
     /// The current date and time in UTC.
     impl Timestamp for DateTime {
-        fn now() -> Self {
-            Offset::UTC.to_datetime(<Instant as Timestamp>::now())
+        fn now_with_precision(digits: u8) -> Self {
+            Offset::UTC.to_datetime(<Instant as Timestamp>::now_with_precision(digits))
         }
     }
 }
@@ -947,6 +955,17 @@ pub mod __private {
     /// in `#[derive(Table)]`'s bounds, which mention the backend so a table whose fields aren't
     /// timestamps still compiles.
     pub trait StampValue<DB: crate::Backend>: super::Timestamp + crate::db::IntoExpr<DB> + Clone {}
+
+    /// The fractional digits of seconds `M`'s connection keeps, for its managed timestamps.
+    pub fn time_precision<M: super::Model>() -> u8 {
+        super::target::<M>().time_precision()
+    }
+
+    /// The fractional digits of seconds the scope's default connection keeps, for join rows'
+    /// timestamps.
+    pub fn default_time_precision() -> u8 {
+        crate::query::On::<samavaya_db::any::Any>::Default.time_precision()
+    }
 
     impl<DB: crate::Backend, T: super::Timestamp + crate::db::IntoExpr<DB> + Clone> StampValue<DB> for T {}
 

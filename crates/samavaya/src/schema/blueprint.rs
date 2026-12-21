@@ -48,12 +48,15 @@ use crate::sql::ast::{Name, Table};
 /// | [`enumeration`](Self::enumeration) | `String` | `VARCHAR(255)` with a check | `ENUM(..)` | `VARCHAR(255)` with a check |
 /// | [`binary`](Self::binary) | `Vec<u8>` | `BYTEA` | `BLOB` | `BLOB` |
 /// | [`date`](Self::date) | `civil::Date` | `DATE` | `DATE` | `TEXT` |
-/// | [`time`](Self::time) | `civil::Time` | `TIME(6)` | `TIME(6)` | `TEXT` |
-/// | [`date_time`](Self::date_time) | `civil::DateTime` | `TIMESTAMP(6)` | `DATETIME(6)` | `TEXT` |
-/// | [`timestamp`](Self::timestamp) | `Timestamp` | `TIMESTAMP(6) WITH TIME ZONE` | `DATETIME(6)` | `TEXT` |
+/// | [`time`](Self::time) | `civil::Time` | `TIME(p)` | `TIME(p)` | `TEXT` |
+/// | [`date_time`](Self::date_time) | `civil::DateTime` | `TIMESTAMP(p)` | `DATETIME(p)` | `TEXT` |
+/// | [`timestamp`](Self::timestamp) | `Timestamp` | `TIMESTAMP(p) WITH TIME ZONE` | `DATETIME(p)` | `TEXT` |
 /// | [`json`](Self::json) | `serde_json::Value`, `Json<T>` | `JSONB` | `JSON` | `TEXT` |
 /// | [`uuid`](Self::uuid) | `Uuid` | `UUID` | `BINARY(16)` | `BLOB` |
 /// | [`ulid`](Self::ulid) | `String` | `CHAR(26)` | `CHAR(26)` | `CHAR(26)` |
+///
+/// `p` is the connection's [`time_precision`](crate::db::Pools::time_precision), 6 (microseconds)
+/// by default, or the column's own [`precision`](ColumnDefinition::precision).
 ///
 /// [`column`](Self::column) adds a column of a type spelled out, used as written.
 ///
@@ -271,13 +274,13 @@ impl Blueprint {
         binary => ColumnType::Binary(None);
         /// Adds a date column.
         date => ColumnType::Date;
-        /// Adds a time-of-day column, with microseconds.
-        time => ColumnType::Time;
-        /// Adds a date and time column without a time zone, with microseconds.
-        date_time => ColumnType::DateTime;
-        /// Adds a timestamp column, with microseconds, read as jiff's `Timestamp`: `TIMESTAMP WITH
-        /// TIME ZONE` on Postgres, and UTC by convention elsewhere.
-        timestamp => ColumnType::Timestamp;
+        /// Adds a time-of-day column, with the connection's time precision.
+        time => ColumnType::Time(None);
+        /// Adds a date and time column without a time zone, with the connection's time precision.
+        date_time => ColumnType::DateTime(None);
+        /// Adds a timestamp column, with the connection's time precision, read as jiff's
+        /// `Timestamp`: `TIMESTAMP WITH TIME ZONE` on Postgres, and UTC by convention elsewhere.
+        timestamp => ColumnType::Timestamp(None);
         /// Adds a JSON column (`JSONB` on Postgres).
         json => ColumnType::Json;
         /// Adds a UUID column, read as `Uuid`.
@@ -324,10 +327,15 @@ impl Blueprint {
         self.ulid(name)
     }
 
-    /// Adds nullable `created_at` and `updated_at` timestamps.
-    pub fn timestamps(&mut self) {
+    /// Adds nullable `created_at` and `updated_at` timestamps; [`Timestamps::precision`] sets
+    /// both columns' precision.
+    pub fn timestamps(&mut self) -> Timestamps<'_> {
         self.timestamp("created_at").nullable();
         self.timestamp("updated_at").nullable();
+        let at = self.columns.len() - 2;
+        Timestamps {
+            columns: &mut self.columns[at..],
+        }
     }
 
     /// Adds a nullable `deleted_at` timestamp.
@@ -966,6 +974,23 @@ impl ColumnDefinition {
         self
     }
 
+    /// Sets how many fractional digits of seconds a time, date and time, or timestamp column
+    /// keeps, from 0 to 6, instead of its connection's
+    /// [`time_precision`](crate::db::Pools::time_precision). SQLite stores times as text, and
+    /// ignores it.
+    pub fn precision(&mut self, digits: u8) -> &mut Self {
+        match &mut self.def.ty {
+            ColumnType::Time(precision) | ColumnType::DateTime(precision) | ColumnType::Timestamp(precision) => {
+                *precision = Some(digits);
+                if digits > 6 {
+                    self.invalid = Some("a time precision is at most 6 digits (microseconds)");
+                }
+            }
+            _ => self.invalid = Some("only a time, date and time, or timestamp column has a precision"),
+        }
+        self
+    }
+
     /// Sets the column's collation: `"C"` or `"und-x-icu"` on Postgres, `utf8mb4_bin` on MySQL
     /// and MariaDB, `NOCASE` on SQLite.
     pub fn collation(&mut self, collation: &str) -> &mut Self {
@@ -1114,6 +1139,23 @@ impl ColumnDefinition {
     /// Sets the column to `NULL` when the key it references changes.
     pub fn null_on_update(&mut self) -> &mut Self {
         self.on_update(ForeignAction::SetNull)
+    }
+}
+
+/// The `created_at` and `updated_at` columns [`Blueprint::timestamps`] adds.
+#[derive(Debug)]
+pub struct Timestamps<'a> {
+    columns: &'a mut [ColumnDefinition],
+}
+
+impl Timestamps<'_> {
+    /// Sets how many fractional digits of seconds both columns keep: see
+    /// [`ColumnDefinition::precision`].
+    pub fn precision(&mut self, digits: u8) -> &mut Self {
+        for column in self.columns.iter_mut() {
+            column.precision(digits);
+        }
+        self
     }
 }
 

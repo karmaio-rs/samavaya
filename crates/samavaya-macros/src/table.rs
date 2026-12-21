@@ -145,7 +145,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             let now = if shared {
                 quote!(::core::clone::Clone::clone(&now))
             } else {
-                quote!(<#ty as #krate::model::Timestamp>::now())
+                quote!(<#ty as #krate::model::Timestamp>::now_with_precision(#krate::model::__private::default_time_precision()))
             };
             let push = quote! {
                 stamps.push((#column, #krate::db::IntoExpr::<__DB>::into_expr(#now)));
@@ -160,7 +160,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     };
     let shared_now = if same_type {
         let (ty, _) = created_at.as_ref().expect("checked above");
-        quote!(let now = <#ty as #krate::model::Timestamp>::now();)
+        quote!(let now = <#ty as #krate::model::Timestamp>::now_with_precision(#krate::model::__private::default_time_precision());)
     } else {
         quote!()
     };

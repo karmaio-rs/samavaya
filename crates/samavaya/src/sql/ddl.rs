@@ -67,9 +67,11 @@ pub(crate) enum RebuildChange {
 }
 
 /// Compiles `statement` for `dialect`.
-pub(crate) fn compile_schema(statement: &SchemaStatement, dialect: Dialect) -> Result<Vec<Step>> {
+/// Time columns without a precision of their own keep `time_precision` fractional digits.
+pub(crate) fn compile_schema(statement: &SchemaStatement, dialect: Dialect, time_precision: u8) -> Result<Vec<Step>> {
     let mut c = Ddl {
         dialect,
+        time_precision,
         steps: Vec::new(),
         alter_options: String::new(),
     };
@@ -92,6 +94,8 @@ pub(crate) fn compile_schema(statement: &SchemaStatement, dialect: Dialect) -> R
 
 struct Ddl {
     dialect: Dialect,
+    /// The fractional digits of time columns that don't set their own.
+    time_precision: u8,
     steps: Vec<Step>,
     /// MySQL's `ALGORITHM` and `LOCK` options, appended to each `ALTER TABLE`.
     alter_options: String,
@@ -807,7 +811,7 @@ impl Ddl {
         if self.mysql() {
             if column.on_update_current {
                 sql.push_str(" ON UPDATE ");
-                sql.push_str(&self.current_timestamp(&column.ty));
+                sql.push_str(&self.current_timestamp(&column.ty)?);
             }
             if column.auto_increment {
                 sql.push_str(" AUTO_INCREMENT");
@@ -935,12 +939,14 @@ impl Ddl {
             (Postgres, T::Binary(_)) => "BYTEA".into(),
             (MySql | MariaDb, T::Binary(Some(length))) => format!("VARBINARY({length})"),
             (_, T::Binary(_)) => "BLOB".into(),
-            (Sqlite, T::Date | T::Time | T::DateTime | T::Timestamp) => "TEXT".into(),
+            (Sqlite, T::Date | T::Time(_) | T::DateTime(_) | T::Timestamp(_)) => "TEXT".into(),
             (_, T::Date) => "DATE".into(),
-            (_, T::Time) => "TIME(6)".into(),
-            (Postgres, T::DateTime) => "TIMESTAMP(6)".into(),
-            (Postgres, T::Timestamp) => "TIMESTAMP(6) WITH TIME ZONE".into(),
-            (MySql | MariaDb, T::DateTime | T::Timestamp) => "DATETIME(6)".into(),
+            (_, T::Time(digits)) => format!("TIME({})", self.digits(*digits)?),
+            (Postgres, T::DateTime(digits)) => format!("TIMESTAMP({})", self.digits(*digits)?),
+            (Postgres, T::Timestamp(digits)) => format!("TIMESTAMP({}) WITH TIME ZONE", self.digits(*digits)?),
+            (MySql | MariaDb, T::DateTime(digits) | T::Timestamp(digits)) => {
+                format!("DATETIME({})", self.digits(*digits)?)
+            }
             (Postgres, T::Json) => "JSONB".into(),
             (MySql | MariaDb, T::Json) => "JSON".into(),
             (Sqlite, T::Json) => "TEXT".into(),
@@ -990,17 +996,29 @@ impl Ddl {
                 push_literal(&mut sql, text, self.dialect);
                 sql
             }
-            DefaultValue::CurrentTimestamp => self.current_timestamp(&column.ty),
+            DefaultValue::CurrentTimestamp => self.current_timestamp(&column.ty)?,
             DefaultValue::Raw(sql) => sql.clone(),
         })
     }
 
-    fn current_timestamp(&self, ty: &ColumnType) -> String {
+    fn current_timestamp(&self, ty: &ColumnType) -> Result<String> {
         // MySQL wants the column's fractional precision repeated.
-        if self.mysql() && ty.has_fraction() {
-            "CURRENT_TIMESTAMP(6)".into()
-        } else {
-            "CURRENT_TIMESTAMP".into()
+        match ty.fraction() {
+            Some(digits) if self.mysql() => match self.digits(digits)? {
+                0 => Ok("CURRENT_TIMESTAMP".into()),
+                digits => Ok(format!("CURRENT_TIMESTAMP({digits})")),
+            },
+            _ => Ok("CURRENT_TIMESTAMP".into()),
+        }
+    }
+
+    /// A time column's fractional digits of seconds: its own, or the connection's.
+    fn digits(&self, digits: Option<u8>) -> Result<u8> {
+        match digits.unwrap_or(self.time_precision) {
+            digits @ 0..=6 => Ok(digits),
+            _ => Err(CompileError::Invalid(
+                "a time precision is at most 6 digits (microseconds)",
+            )),
         }
     }
 

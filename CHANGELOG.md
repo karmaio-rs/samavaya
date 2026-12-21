@@ -24,6 +24,7 @@ What kavi's database integration needs.
 - `IndexDefinition::using(method)` for an index method, such as `gin` on Postgres, and `ColumnDefinition::using(sql)` to convert values when `change()` changes a Postgres column's type.
 - Full-text indexes for `db::search`: `full_text()`, `drop_full_text()` and `IndexDefinition::language()`. On Postgres the index covers the expression a search writes; SQLite leaves them out. `IndexInfo::full_text` reports them.
 - `unsigned()` for integer columns on MySQL and MariaDB.
+- `Pools::time_precision(digits)` sets how many fractional digits of seconds a connection's times keep: its new time columns default to it, and models cut their managed timestamps to it. `precision()` on a time column, and on `timestamps()`, overrides it.
 
 ### Changed
 
@@ -35,6 +36,8 @@ What kavi's database integration needs.
 - **Breaking:** `samavaya` fails to compile, with a message naming the backend features, unless `postgres`, `mysql` or `sqlite` (or `sqlite-unbundled`) is enabled. Before, a build without one left out `db` and `model`, so code using them failed far from the cause; `crypt` and `hash` alone no longer build.
 - **Breaking:** on MySQL and MariaDB, `id()`, the `increments` columns, `foreign_id()` and the id columns of `morphs()` are `UNSIGNED`. MySQL foreign keys need matching signedness, so a new `foreign_id()` referencing a key created by 0.1 needs a signed column instead (`big_integer`).
 - The MySQL driver decodes unsigned integer columns into the signed integer types, failing for a value they can't hold, so a column reads into the same Rust type on every backend.
+- **Breaking:** `model::Timestamp` has a required `now_with_precision(digits)`; `now()` is provided and keeps microseconds.
+- **Breaking:** `Blueprint::timestamps()` returns `Timestamps`, so a closure `|t| t.timestamps()` needs braces: `|t| { t.timestamps(); }`.
 - `db::after_commit` work keeps the registering scope's sticky reads, `read_from_writer` and muted events, not only its default connection.
 
 ## [0.1.0] - 2026-12-19

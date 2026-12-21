@@ -212,6 +212,20 @@ impl<DB: Backend> On<DB> {
             .ok_or_else(|| wrong_backend::<DB>(&entry.name))
     }
 
+    /// The fractional digits of seconds the target's connection keeps
+    /// ([`Pools::time_precision`](crate::db::Pools::time_precision)): 6 for a pool or a
+    /// connection that isn't registered.
+    pub(crate) fn time_precision(&self) -> u8 {
+        let entry = match self {
+            Self::Default => db::default_entry(),
+            Self::Named(name) => registry::lookup(name),
+            Self::Connection(conn) => return conn.entry().time_precision,
+            Self::Transaction { shared, .. } => registry::lookup(shared.name()),
+            Self::AnyPool(_) | Self::Pool(_) => return 6,
+        };
+        entry.map_or(6, |entry| entry.time_precision)
+    }
+
     /// Runs `f`, a write, on a connection of the target.
     pub(crate) async fn run<R>(&self, f: impl AsyncFnOnce(&mut DB::Connection) -> Result<R>) -> Result<R> {
         self.run_in(async |conn, _| f(conn).await).await

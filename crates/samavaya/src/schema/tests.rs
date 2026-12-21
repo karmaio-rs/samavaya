@@ -909,3 +909,53 @@ fn writes_unsigned_integers_on_mysql() {
         "only an integer column can be unsigned"
     );
 }
+
+#[test]
+fn writes_time_precision() {
+    check(
+        create("events", |t| {
+            t.time("starts").precision(0);
+            t.date_time("local").precision(3);
+            t.timestamp("at").precision(2).use_current();
+            t.timestamps().precision(0);
+        }),
+        &[
+            "CREATE TABLE \"events\" (\"starts\" TIME(0) NOT NULL, \"local\" TIMESTAMP(3) NOT NULL, \
+           \"at\" TIMESTAMP(2) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, \
+           \"created_at\" TIMESTAMP(0) WITH TIME ZONE, \"updated_at\" TIMESTAMP(0) WITH TIME ZONE)",
+        ],
+        &[
+            "CREATE TABLE `events` (`starts` TIME(0) NOT NULL, `local` DATETIME(3) NOT NULL, \
+           `at` DATETIME(2) NOT NULL DEFAULT CURRENT_TIMESTAMP(2), `created_at` DATETIME(0) NULL, \
+           `updated_at` DATETIME(0) NULL)",
+        ],
+        &[
+            "CREATE TABLE \"events\" (\"starts\" TEXT NOT NULL, \"local\" TEXT NOT NULL, \
+           \"at\" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, \"created_at\" TEXT, \"updated_at\" TEXT)",
+        ],
+    );
+    assert_eq!(
+        sql(
+            &table("events", |t| {
+                t.timestamp("seen").precision(0).use_current().use_current_on_update();
+            }),
+            Dialect::MySql
+        ),
+        [
+            "ALTER TABLE `events` ADD COLUMN `seen` DATETIME(0) NOT NULL DEFAULT CURRENT_TIMESTAMP \
+          ON UPDATE CURRENT_TIMESTAMP"
+        ],
+    );
+    assert_eq!(
+        invalid(create("events", |t| {
+            t.timestamp("at").precision(7);
+        })),
+        "a time precision is at most 6 digits (microseconds)"
+    );
+    assert_eq!(
+        invalid(create("events", |t| {
+            t.string("name").precision(3);
+        })),
+        "only a time, date and time, or timestamp column has a precision"
+    );
+}

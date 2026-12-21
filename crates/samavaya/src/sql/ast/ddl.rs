@@ -180,11 +180,12 @@ pub(crate) enum ColumnType {
     /// Bytes; a length makes it `VARBINARY(n)` on MySQL.
     Binary(Option<u32>),
     Date,
-    Time,
+    /// A time of day, with its fractional digits of seconds; the connection's when `None`.
+    Time(Option<u8>),
     /// A date and time without a time zone.
-    DateTime,
+    DateTime(Option<u8>),
     /// A point in time, read as UTC.
-    Timestamp,
+    Timestamp(Option<u8>),
     Json,
     Uuid,
     /// Text limited to the given values.
@@ -194,10 +195,12 @@ pub(crate) enum ColumnType {
 }
 
 impl ColumnType {
-    /// Whether the type holds a time of day with fractional seconds, whose `CURRENT_TIMESTAMP`
-    /// default MySQL wants at the same precision.
-    pub(crate) fn has_fraction(&self) -> bool {
-        matches!(self, Self::Time | Self::DateTime | Self::Timestamp)
+    /// For a type that holds a time of day: its fractional digits of seconds, if set.
+    pub(crate) fn fraction(&self) -> Option<Option<u8>> {
+        match self {
+            Self::Time(digits) | Self::DateTime(digits) | Self::Timestamp(digits) => Some(*digits),
+            _ => None,
+        }
     }
 }
 

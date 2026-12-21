@@ -49,6 +49,7 @@ use samavaya_db::any::Any;
 
 pub use blueprint::{
     Blueprint, ColumnDefinition, ForeignKeyDefinition, IndexDefinition, IntoColumns, IntoDefault, IntoKeyName,
+    Timestamps,
 };
 pub use inspect::{ColumnInfo, ForeignKeyInfo, IndexInfo};
 
@@ -252,7 +253,7 @@ impl Operation {
     /// the operation rebuilds a table, whose statements depend on the table's current definition.
     pub fn to_sql(&self, dialect: Dialect) -> Result<Vec<String>> {
         let statement = self.statement.as_ref().map_err(|why| Error::InvalidQuery(why))?;
-        compile_schema(statement, dialect)?
+        compile_schema(statement, dialect, self.on.time_precision())?
             .into_iter()
             .map(|step| match step {
                 Step::Sql(sql) => Ok(sql),
@@ -266,9 +267,10 @@ impl Operation {
 
     async fn run(self) -> Result<()> {
         let statement = self.statement.map_err(Error::InvalidQuery)?;
+        let time_precision = self.on.time_precision();
         self.on
             .run_in(async |conn, in_transaction| {
-                for step in compile_schema(&statement, Any::dialect(conn))? {
+                for step in compile_schema(&statement, Any::dialect(conn), time_precision)? {
                     match step {
                         Step::Sql(sql) => Any::execute_unprepared(conn, sql).await?,
                         Step::Rebuild(rebuild) => sqlite::rebuild(conn, &rebuild, in_transaction).await?,

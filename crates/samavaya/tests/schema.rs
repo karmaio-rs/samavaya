@@ -883,3 +883,81 @@ fn unsigned_keys_and_columns_read_as_signed_types() {
         Ok(())
     });
 }
+
+#[samavaya::model::model(table = "sb_precision_events", soft_deletes)]
+pub struct PrecisionEvent {
+    pub id: i64,
+    pub name: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub deleted_at: Option<Timestamp>,
+}
+
+#[test]
+fn time_precision_per_connection_and_column() {
+    use samavaya::Dialect;
+    use samavaya::db::Pools;
+    use samavaya::model::create;
+
+    let events = "sb_precision_events";
+    for (kind, url) in targets("precision") {
+        let name = format!("schema-precision-{kind:?}");
+        run(async {
+            let pool = AnyPool::connect(&url).await.expect("connect");
+            db::register(&name, Pools::new(pool).time_precision(0).expect("in range"));
+            let scenario = async || {
+                schema::drop_if_exists(events).await?;
+                let create = schema::create(events, |t| {
+                    t.id();
+                    t.string("name");
+                    t.timestamps();
+                    t.soft_deletes();
+                    t.timestamp("noted_at").precision(3).nullable().use_current();
+                });
+                // The connection's precision shows in the SQL too.
+                let sql = create.to_sql(Dialect::Postgres)?;
+                assert!(sql[0].contains("\"created_at\" TIMESTAMP(0) WITH TIME ZONE"), "{sql:?}");
+                assert!(sql[0].contains("\"noted_at\" TIMESTAMP(3) WITH TIME ZONE"), "{sql:?}");
+                let sql = create.to_sql(Dialect::MySql)?;
+                assert!(
+                    sql[0].contains("`noted_at` DATETIME(3) NULL DEFAULT CURRENT_TIMESTAMP(3)"),
+                    "{sql:?}"
+                );
+                create.await?;
+
+                if kind != AnyKind::Sqlite {
+                    let columns = schema::columns(events).await?;
+                    let full_type = |name: &str| columns.iter().find(|c| c.name == name).unwrap().full_type.clone();
+                    assert!(full_type("created_at").contains('0') || full_type("created_at") == "datetime");
+                    assert!(full_type("noted_at").contains('3'), "{}", full_type("noted_at"));
+                }
+
+                // Models cut their timestamps to the connection's precision, so they match their rows.
+                for name in ["a", "b", "c"] {
+                    let event = create!(PrecisionEvent { name }).await?;
+                    assert_eq!(event.created_at.subsec_nanosecond(), 0);
+                    let stored = PrecisionEvent::query().find(event.id).await?.expect("stored");
+                    assert_eq!(stored, event);
+                    event.delete().await?;
+                    let trashed = PrecisionEvent::query()
+                        .with_trashed()
+                        .find(stored.id)
+                        .await?
+                        .expect("trashed");
+                    assert_eq!(trashed.deleted_at.expect("trashed").subsec_nanosecond(), 0);
+                }
+                schema::drop(events).await
+            };
+            let result = db::using_connection(&name, scenario()).await;
+            db::unregister(&name).expect("registered").close();
+            if let Err(error) = result {
+                panic!("{kind:?}: {error}");
+            }
+        });
+    }
+    assert!(
+        Pools::new(AnyPool::connect_lazy("sqlite::memory:").unwrap())
+            .time_precision(7)
+            .is_err()
+    );
+}

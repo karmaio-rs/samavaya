@@ -622,7 +622,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         Some((ty, column)) => quote! {
             if !draft.contains(#column) {
                 draft.insert(#column, #krate::model::__private::draft_value::<#db, _>(
-                    <#ty as #krate::model::Timestamp>::now(),
+                    <#ty as #krate::model::Timestamp>::now_with_precision(#krate::model::__private::time_precision::<Self>()),
                 ));
             }
         },
@@ -635,7 +635,7 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         let updated = &updated_at.as_ref().expect("checked above").1;
         (
             quote! {
-                let now = <#ty as #krate::model::Timestamp>::now();
+                let now = <#ty as #krate::model::Timestamp>::now_with_precision(#krate::model::__private::time_precision::<Self>());
                 if !draft.contains(#created) {
                     draft.insert(#created, #krate::model::__private::draft_value::<#db, _>(::core::clone::Clone::clone(&now)));
                 }
@@ -652,11 +652,11 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
         Some((ty, column)) => {
             let ident = Ident::new("updated_at", Span::call_site());
             (
-                quote!(self.#ident = <#ty as #krate::model::Timestamp>::now();),
+                quote!(self.#ident = <#ty as #krate::model::Timestamp>::now_with_precision(#krate::model::__private::time_precision::<Self>());),
                 quote! {
                     ::core::option::Option::Some((
                         #column,
-                        #krate::db::IntoExpr::<#db>::into_expr(<#ty as #krate::model::Timestamp>::now()),
+                        #krate::db::IntoExpr::<#db>::into_expr(<#ty as #krate::model::Timestamp>::now_with_precision(#krate::model::__private::time_precision::<Self>())),
                     ))
                 },
             )
@@ -672,13 +672,13 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
 
                 fn __deleted_value() -> ::core::option::Option<#krate::db::Expr<#db>> {
                     ::core::option::Option::Some(#krate::db::IntoExpr::<#db>::into_expr(
-                        <#ty as #krate::model::Timestamp>::now(),
+                        <#ty as #krate::model::Timestamp>::now_with_precision(#krate::model::__private::time_precision::<Self>()),
                     ))
                 }
 
                 fn __set_deleted(&mut self, deleted: bool) {
                     self.#ident = if deleted {
-                        <#ty as #krate::model::Timestamp>::now()
+                        <#ty as #krate::model::Timestamp>::now_with_precision(#krate::model::__private::time_precision::<Self>())
                     } else {
                         ::core::option::Option::None
                     };

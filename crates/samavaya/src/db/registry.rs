@@ -44,6 +44,7 @@ pub struct Pools {
     writer: AnyPool,
     readers: Vec<AnyPool>,
     sticky: bool,
+    time_precision: u8,
 }
 
 impl Pools {
@@ -53,6 +54,7 @@ impl Pools {
             writer: writer.into(),
             readers: Vec::new(),
             sticky: true,
+            time_precision: 6,
         }
     }
 
@@ -85,6 +87,29 @@ impl Pools {
     pub fn sticky(mut self, sticky: bool) -> Self {
         self.sticky = sticky;
         self
+    }
+
+    /// Sets how many fractional digits of seconds the connection's times keep, from 0 to 6;
+    /// 6 (microseconds) by default.
+    ///
+    /// Time columns the schema builder creates on this connection keep that many digits, unless
+    /// a column sets its own [`precision`](crate::schema::ColumnDefinition::precision), and
+    /// models cut their managed timestamps (`created_at`, `updated_at`, `deleted_at`) to it
+    /// before writing them, so a model holds what its row does.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [configuration error](samavaya_db::Error::Configuration) for more than 6 digits:
+    /// the databases keep at most microseconds.
+    pub fn time_precision(mut self, digits: u8) -> Result<Self> {
+        if digits > 6 {
+            return Err(samavaya_db::Error::Configuration(
+                format!("a time precision is at most 6 digits (microseconds), not {digits}").into(),
+            )
+            .into());
+        }
+        self.time_precision = digits;
+        Ok(self)
     }
 
     /// The writer's pool.
@@ -135,6 +160,8 @@ pub(crate) struct Entry {
     pub(crate) pool: AnyPool,
     readers: Vec<AnyPool>,
     sticky: bool,
+    /// The fractional digits of seconds its times keep.
+    pub(crate) time_precision: u8,
     /// The replica the next read uses.
     next_reader: Cell<usize>,
 }
@@ -184,6 +211,7 @@ impl Cache {
                     pool: pools.writer.clone(),
                     readers: pools.readers.clone(),
                     sticky: pools.sticky,
+                    time_precision: pools.time_precision,
                     // Each thread starts at another replica.
                     next_reader: Cell::new(thread_offset(pools.readers.len())),
                 };
