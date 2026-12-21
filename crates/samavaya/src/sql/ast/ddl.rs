@@ -135,6 +135,8 @@ pub(crate) struct ColumnDef {
     pub collation: Option<String>,
     /// Postgres: the expression that converts a changed column's values to its new type.
     pub using: Option<String>,
+    /// MySQL's `UNSIGNED` for an integer column.
+    pub unsigned: bool,
 }
 
 /// Where MySQL places a column being added or changed.

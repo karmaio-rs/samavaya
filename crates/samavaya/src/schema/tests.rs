@@ -58,8 +58,8 @@ fn creates_a_table_with_keys_and_indexes() {
             "CREATE INDEX \"posts_user_id_published_index\" ON \"posts\" (\"user_id\", \"published\")",
         ],
         &[
-            "CREATE TABLE `posts` (`id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, \
-           `user_id` BIGINT NOT NULL, `slug` VARCHAR(100) NOT NULL, `body` TEXT NULL, \
+            "CREATE TABLE `posts` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, \
+           `user_id` BIGINT UNSIGNED NOT NULL, `slug` VARCHAR(100) NOT NULL, `body` TEXT NULL, \
            `published` TINYINT(1) NOT NULL DEFAULT 0, `created_at` DATETIME(6) NULL, \
            `updated_at` DATETIME(6) NULL, \
            CONSTRAINT `posts_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) \
@@ -309,8 +309,8 @@ fn creates_composite_keys_and_morphs() {
              (\"taggable_type\", \"taggable_id\")",
         ],
         &[
-            "CREATE TABLE `taggables` (`tag_id` BIGINT NOT NULL, `taggable_type` VARCHAR(255) NOT NULL, \
-           `taggable_id` BIGINT NOT NULL, \
+            "CREATE TABLE `taggables` (`tag_id` BIGINT UNSIGNED NOT NULL, `taggable_type` VARCHAR(255) NOT NULL, \
+           `taggable_id` BIGINT UNSIGNED NOT NULL, \
            INDEX `taggables_taggable_type_taggable_id_index` (`taggable_type`, `taggable_id`), \
            PRIMARY KEY (`tag_id`, `taggable_id`, `taggable_type`), \
            CONSTRAINT `tag_fk` FOREIGN KEY (`tag_id`) REFERENCES `tags` (`id`) \
@@ -482,7 +482,7 @@ fn changes_enums_and_auto_increments() {
     });
     assert_eq!(
         sql(&operation, Dialect::MySql),
-        ["ALTER TABLE `posts` MODIFY COLUMN `id` BIGINT NOT NULL AUTO_INCREMENT"]
+        ["ALTER TABLE `posts` MODIFY COLUMN `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT"]
     );
     assert!(matches!(
         operation.to_sql(Dialect::Postgres),
@@ -689,7 +689,7 @@ fn writes_table_options_placement_and_starting_values() {
             "COMMENT ON TABLE \"logs\" IS 'Audit log''s entries'",
         ],
         &[
-            "CREATE TEMPORARY TABLE `logs` (`id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, \
+            "CREATE TEMPORARY TABLE `logs` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, \
            `message` VARCHAR(255) NOT NULL) ENGINE = InnoDB DEFAULT CHARACTER SET utf8mb4 \
            COLLATE utf8mb4_unicode_ci AUTO_INCREMENT = 1000 COMMENT = 'Audit log''s entries'",
         ],
@@ -736,7 +736,7 @@ fn writes_table_options_placement_and_starting_values() {
            PRIMARY KEY",
         ],
         &[
-            "ALTER TABLE `tickets` ADD COLUMN `number` INT NOT NULL AUTO_INCREMENT PRIMARY KEY",
+            "ALTER TABLE `tickets` ADD COLUMN `number` INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY",
             "ALTER TABLE `tickets` AUTO_INCREMENT = 500",
         ],
     );
@@ -774,9 +774,11 @@ fn writes_collations_and_index_methods() {
              \"name\" VARCHAR(255) COLLATE \"C\" NOT NULL, \"meta\" JSONB NOT NULL)",
             "CREATE INDEX \"tags_meta_index\" ON \"tags\" USING gin (\"meta\")",
         ],
-        &["CREATE TABLE `tags` (`id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, \
+        &[
+            "CREATE TABLE `tags` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, \
            `name` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE C NOT NULL, `meta` JSON NOT NULL, \
-           INDEX `tags_meta_index` (`meta`) USING GIN)"],
+           INDEX `tags_meta_index` (`meta`) USING GIN)",
+        ],
         &[
             "CREATE TABLE \"tags\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \
              \"name\" VARCHAR(255) COLLATE C NOT NULL, \"meta\" TEXT NOT NULL)",
@@ -848,7 +850,7 @@ fn writes_full_text_indexes() {
              coalesce(\"title\", '') || ' ' || coalesce(\"body\", ''))))",
         ],
         &[
-            "CREATE TABLE `posts` (`id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, `title` VARCHAR(255) NOT NULL, \
+            "CREATE TABLE `posts` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, `title` VARCHAR(255) NOT NULL, \
            `body` TEXT NOT NULL, FULLTEXT INDEX `posts_title_fulltext` (`title`), \
            FULLTEXT INDEX `posts_title_body_fulltext` (`title`, `body`))",
         ],
@@ -887,4 +889,23 @@ fn writes_full_text_indexes() {
         .to_sql(Dialect::Postgres),
         Err(Error::InvalidQuery(_))
     ));
+}
+
+#[test]
+fn writes_unsigned_integers_on_mysql() {
+    check(
+        create("stats", |t| {
+            t.integer("votes").unsigned().default(0);
+            t.big_integer("total").unsigned().nullable();
+        }),
+        &["CREATE TABLE \"stats\" (\"votes\" INTEGER NOT NULL DEFAULT 0, \"total\" BIGINT)"],
+        &["CREATE TABLE `stats` (`votes` INT UNSIGNED NOT NULL DEFAULT 0, `total` BIGINT UNSIGNED NULL)"],
+        &["CREATE TABLE \"stats\" (\"votes\" INTEGER NOT NULL DEFAULT 0, \"total\" INTEGER)"],
+    );
+    assert_eq!(
+        invalid(create("stats", |t| {
+            t.string("name").unsigned();
+        })),
+        "only an integer column can be unsigned"
+    );
 }

@@ -762,6 +762,9 @@ impl Ddl {
         self.ident(&mut sql, &column.name);
         sql.push(' ');
         sql.push_str(&self.ty(&column.ty)?);
+        if column.unsigned && self.mysql() {
+            sql.push_str(" UNSIGNED");
+        }
         self.collation(&mut sql, column)?;
         if let Some(generated) = &column.generated {
             sql.push_str(" GENERATED ALWAYS AS (");

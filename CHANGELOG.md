@@ -23,6 +23,7 @@ What kavi's database integration needs.
 - Column `collation()` on every backend and `charset()` on MySQL and MariaDB, reported by `ColumnInfo::collation`.
 - `IndexDefinition::using(method)` for an index method, such as `gin` on Postgres, and `ColumnDefinition::using(sql)` to convert values when `change()` changes a Postgres column's type.
 - Full-text indexes for `db::search`: `full_text()`, `drop_full_text()` and `IndexDefinition::language()`. On Postgres the index covers the expression a search writes; SQLite leaves them out. `IndexInfo::full_text` reports them.
+- `unsigned()` for integer columns on MySQL and MariaDB.
 
 ### Changed
 
@@ -32,6 +33,8 @@ What kavi's database integration needs.
 - **Breaking:** `Model` requires `FromRow` for its backend's rows, which `#[model]` already implements, so code generic over `M: Model` can call `get`, `first` and `sole` on a model query without naming `FromRow`.
 - **Breaking:** `samavaya::prelude` no longer exports `Error`, `Result` and `Json`, so it can be glob-imported beside other preludes that do; use `samavaya::Error`, `samavaya::Result` and `samavaya::db::Json`.
 - **Breaking:** `samavaya` fails to compile, with a message naming the backend features, unless `postgres`, `mysql` or `sqlite` (or `sqlite-unbundled`) is enabled. Before, a build without one left out `db` and `model`, so code using them failed far from the cause; `crypt` and `hash` alone no longer build.
+- **Breaking:** on MySQL and MariaDB, `id()`, the `increments` columns, `foreign_id()` and the id columns of `morphs()` are `UNSIGNED`. MySQL foreign keys need matching signedness, so a new `foreign_id()` referencing a key created by 0.1 needs a signed column instead (`big_integer`).
+- The MySQL driver decodes unsigned integer columns into the signed integer types, failing for a value they can't hold, so a column reads into the same Rust type on every backend.
 - `db::after_commit` work keeps the registering scope's sticky reads, `read_from_writer` and muted events, not only its default connection.
 
 ## [0.1.0] - 2026-12-19

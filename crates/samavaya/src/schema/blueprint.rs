@@ -38,7 +38,7 @@ use crate::sql::ast::{Name, Table};
 /// |---|---|---|---|---|
 /// | [`tiny_integer`](Self::tiny_integer), [`small_integer`](Self::small_integer) | `i16` | `SMALLINT` | `TINYINT`, `SMALLINT` | `INTEGER` |
 /// | [`medium_integer`](Self::medium_integer), [`integer`](Self::integer) | `i32` | `INTEGER` | `MEDIUMINT`, `INT` | `INTEGER` |
-/// | [`big_integer`](Self::big_integer), [`id`](Self::id), [`foreign_id`](Self::foreign_id) | `i64` | `BIGINT` | `BIGINT` | `INTEGER` |
+/// | [`big_integer`](Self::big_integer), [`id`](Self::id), [`foreign_id`](Self::foreign_id) | `i64` | `BIGINT` | `BIGINT` (`UNSIGNED` for keys) | `INTEGER` |
 /// | [`float`](Self::float) | `f32` | `REAL` | `FLOAT` | `REAL` |
 /// | [`double`](Self::double) | `f64` | `DOUBLE PRECISION` | `DOUBLE` | `REAL` |
 /// | [`decimal`](Self::decimal) | a decimal type | `NUMERIC(p, s)` | `DECIMAL(p, s)` | `NUMERIC(p, s)` |
@@ -184,6 +184,7 @@ macro_rules! increments {
         pub fn $method(&mut self, name: &str) -> &mut ColumnDefinition {
             let column = self.add(name, $ty);
             column.def.auto_increment = true;
+            column.def.unsigned = true;
             column
         }
     )*};
@@ -216,21 +217,23 @@ impl Blueprint {
 
     // Columns.
 
-    /// Adds an auto-incrementing `BIGINT` primary key named `id`.
+    /// Adds an auto-incrementing `BIGINT` primary key named `id`, unsigned on MySQL and MariaDB.
     pub fn id(&mut self) -> &mut ColumnDefinition {
         self.big_increments("id")
     }
 
     increments! {
-        /// Adds an auto-incrementing `BIGINT` primary key.
+        /// Adds an auto-incrementing `BIGINT` primary key, unsigned on MySQL and MariaDB.
         big_increments => ColumnType::BigInteger;
-        /// Adds an auto-incrementing `INTEGER` primary key.
+        /// Adds an auto-incrementing `INTEGER` primary key, unsigned on MySQL and MariaDB.
         increments => ColumnType::Integer;
-        /// Adds an auto-incrementing `MEDIUMINT` primary key (`INTEGER` on Postgres).
+        /// Adds an auto-incrementing `MEDIUMINT` primary key (`INTEGER` on Postgres), unsigned on
+        /// MySQL and MariaDB.
         medium_increments => ColumnType::MediumInteger;
-        /// Adds an auto-incrementing `SMALLINT` primary key.
+        /// Adds an auto-incrementing `SMALLINT` primary key, unsigned on MySQL and MariaDB.
         small_increments => ColumnType::SmallInteger;
-        /// Adds an auto-incrementing `TINYINT` primary key (`SMALLINT` on Postgres).
+        /// Adds an auto-incrementing `TINYINT` primary key (`SMALLINT` on Postgres), unsigned on
+        /// MySQL and MariaDB.
         tiny_increments => ColumnType::TinyInteger;
     }
 
@@ -305,10 +308,10 @@ impl Blueprint {
         self.add(name, ColumnType::Raw(ty.to_owned()))
     }
 
-    /// Adds a `BIGINT` column for a foreign key; [`constrained`](ColumnDefinition::constrained)
-    /// adds the key.
+    /// Adds a `BIGINT` column for a foreign key, unsigned on MySQL and MariaDB to match
+    /// [`id`](Self::id); [`constrained`](ColumnDefinition::constrained) adds the key.
     pub fn foreign_id(&mut self, name: &str) -> &mut ColumnDefinition {
-        self.big_integer(name)
+        self.big_integer(name).unsigned()
     }
 
     /// Adds a UUID column for a foreign key.
@@ -368,7 +371,7 @@ impl Blueprint {
     }
 
     fn morph_columns(&mut self, name: &str, nullable: bool) {
-        self.morph_columns_with(name, nullable, Self::big_integer);
+        self.morph_columns_with(name, nullable, Self::foreign_id);
     }
 
     fn morph_columns_with(
@@ -671,6 +674,9 @@ impl Blueprint {
 
     /// The keys and indexes a column's modifiers add.
     fn column_constraints(&self, column: &ColumnDefinition) -> Result<Vec<Constraint>, &'static str> {
+        if let Some(why) = column.invalid {
+            return Err(why);
+        }
         let columns = vec![column.def.name.clone()];
         let mut constraints = Vec::new();
         if column.primary {
@@ -842,6 +848,8 @@ pub struct ColumnDefinition {
     foreign: Option<ForeignKeyDefinition>,
     /// Whether foreign key actions were set, which need a key.
     foreign_actions: bool,
+    /// Why a modifier doesn't apply to the column.
+    invalid: Option<&'static str>,
 }
 
 impl ColumnDefinition {
@@ -861,6 +869,7 @@ impl ColumnDefinition {
                 charset: None,
                 collation: None,
                 using: None,
+                unsigned: false,
             },
             change: false,
             primary: false,
@@ -869,6 +878,7 @@ impl ColumnDefinition {
             full_text: false,
             foreign: None,
             foreign_actions: false,
+            invalid: None,
         }
     }
 
@@ -934,6 +944,25 @@ impl ColumnDefinition {
     /// Sets the column's comment. SQLite has none, and ignores it.
     pub fn comment(&mut self, comment: &str) -> &mut Self {
         self.def.comment = Some(comment.to_owned());
+        self
+    }
+
+    /// Makes an integer column `UNSIGNED` on MySQL and MariaDB, which have unsigned integers. Other
+    /// databases ignore it. The column still reads into the signed Rust type, which holds every
+    /// value up to its own maximum; a larger value fails to decode.
+    pub fn unsigned(&mut self) -> &mut Self {
+        if matches!(
+            self.def.ty,
+            ColumnType::TinyInteger
+                | ColumnType::SmallInteger
+                | ColumnType::MediumInteger
+                | ColumnType::Integer
+                | ColumnType::BigInteger
+        ) {
+            self.def.unsigned = true;
+        } else {
+            self.invalid = Some("only an integer column can be unsigned");
+        }
         self
     }
 

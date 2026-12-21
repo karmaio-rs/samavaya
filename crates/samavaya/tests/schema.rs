@@ -846,3 +846,40 @@ fn full_text_indexes_serve_searches() {
         Ok(())
     });
 }
+
+#[test]
+fn unsigned_keys_and_columns_read_as_signed_types() {
+    let (owners, pets) = ("sb_unsigned_owners", "sb_unsigned_pets");
+    each_target("unsigned", &[pets, owners], async |kind| {
+        schema::create(owners, |t| {
+            t.id();
+            t.integer("votes").unsigned().default(0);
+        })
+        .await?;
+        // Keys and foreign ids match, so the foreign key is accepted on MySQL too.
+        schema::create(pets, |t| {
+            t.id();
+            t.foreign_id("owner_id").constrained_on(owners);
+            t.nullable_morphs("taggable");
+        })
+        .await?;
+
+        let owner: i64 = db::table(owners).insert_get_id(values! { votes: 3 }, "id").await?;
+        db::table(pets).insert(values! { owner_id: owner }).await?;
+        let read: (i64, i32) = db::table(owners).select(["id", "votes"]).sole().await?;
+        assert_eq!(read, (owner, 3));
+
+        let columns = schema::columns(owners).await?;
+        let votes = columns.iter().find(|c| c.name == "votes").unwrap();
+        if kind == AnyKind::MySql {
+            assert!(votes.full_type.contains("unsigned"), "{votes:?}");
+            assert!(
+                db::table(owners).insert(values! { votes: -1 }).await.is_err(),
+                "an unsigned column refuses negative values"
+            );
+        } else {
+            assert!(!votes.full_type.contains("unsigned"), "{votes:?}");
+        }
+        Ok(())
+    });
+}
