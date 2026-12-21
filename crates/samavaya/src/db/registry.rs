@@ -67,7 +67,7 @@ impl Pools {
         if reader.kind() != self.writer.kind() {
             return Err(samavaya_db::Error::Configuration(
                 format!(
-                    "a read replica uses the writer's backend: {:?}, not {:?}",
+                    "a read replica must use the writer's backend ({:?}), not {:?}",
                     self.writer.kind(),
                     reader.kind()
                 )
