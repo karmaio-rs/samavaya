@@ -24,8 +24,8 @@ use crate::global::{Cached, Global};
 /// db::register(
 ///     "main",
 ///     Pools::new(AnyPool::connect_lazy("postgres://primary/app")?)
-///         .read(AnyPool::connect_lazy("postgres://replica-1/app")?)
-///         .read(AnyPool::connect_lazy("postgres://replica-2/app")?),
+///         .read(AnyPool::connect_lazy("postgres://replica-1/app")?)?
+///         .read(AnyPool::connect_lazy("postgres://replica-2/app")?)?,
 /// );
 /// # Ok(())
 /// # }
@@ -58,21 +58,25 @@ impl Pools {
 
     /// Adds a read replica.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the replica's backend isn't the writer's.
-    #[track_caller]
-    #[must_use]
-    pub fn read(mut self, reader: impl Into<AnyPool>) -> Self {
+    /// Returns a [configuration error](samavaya_db::Error::Configuration) if the replica's
+    /// backend isn't the writer's.
+    pub fn read(mut self, reader: impl Into<AnyPool>) -> Result<Self> {
         let reader = reader.into();
-        assert!(
-            reader.kind() == self.writer.kind(),
-            "a read replica uses the writer's backend: {:?}, not {:?}",
-            self.writer.kind(),
-            reader.kind()
-        );
+        if reader.kind() != self.writer.kind() {
+            return Err(samavaya_db::Error::Configuration(
+                format!(
+                    "a read replica uses the writer's backend: {:?}, not {:?}",
+                    self.writer.kind(),
+                    reader.kind()
+                )
+                .into(),
+            )
+            .into());
+        }
         self.readers.push(reader);
-        self
+        Ok(self)
     }
 
     /// Whether a [`db::sticky`](super::sticky) scope's reads use the writer once it has written

@@ -823,6 +823,20 @@ fn query_futures_stay_small() {
 /// A connection with read replicas: reads use the replicas in turn, writes, locking reads and
 /// transactions use the writer, and a sticky scope reads its own writes. Each pool is its own
 /// SQLite file whose row names it.
+#[cfg(all(feature = "_sqlite", feature = "postgres"))]
+#[test]
+fn replicas_must_use_the_writers_backend() {
+    run(async {
+        let writer = AnyPool::connect_lazy("sqlite::memory:").unwrap();
+        let replica = AnyPool::connect_lazy("postgres://localhost/samavaya").unwrap();
+        let error = db::Pools::new(writer).read(replica).unwrap_err();
+        assert!(
+            matches!(error, Error::Database(samavaya::driver::Error::Configuration(_))),
+            "{error:?}"
+        );
+    });
+}
+
 #[cfg(feature = "_sqlite")]
 #[test]
 fn reads_use_replicas_and_writes_the_writer() {
@@ -839,11 +853,19 @@ fn reads_use_replicas_and_writes_the_writer() {
             pool
         };
         let (writer, first, second) = (open("writer").await, open("first").await, open("second").await);
-        db::register("rw", db::Pools::new(writer.clone()).read(first).read(second));
+        db::register(
+            "rw",
+            db::Pools::new(writer.clone())
+                .read(first)
+                .unwrap()
+                .read(second)
+                .unwrap(),
+        );
         db::register(
             "rw-unsticky",
             db::Pools::new(writer.clone())
                 .read(open("unsticky").await)
+                .unwrap()
                 .sticky(false),
         );
 
