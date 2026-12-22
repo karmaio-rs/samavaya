@@ -81,6 +81,19 @@
 //! .await?;
 //! ```
 //!
+//! A parent can also be a create made elsewhere, so code can choose it. Unlike a struct literal's,
+//! its required columns are checked at compile time:
+//!
+//! ```rust,ignore
+//! let author = match name {
+//!     Some(name) => create!(User { name }),
+//!     None => create!(User { name: "Guest" }).quietly(),
+//! };
+//! let post = create!(Post { title: "Hello", user: author }).await?;
+//! ```
+//!
+//! An update creates no parents: it takes a `&` to a model that exists.
+//!
 //! A struct written to a column, such as an embedded field or a JSON value, is therefore
 //! wrapped in parentheses, `address: (Address { .. })`; a bare struct literal there fails to
 //! compile:
@@ -119,6 +132,40 @@
 //!
 //! async fn example() -> samavaya::Result<Post> {
 //!     create!(Post { user: [User { name: "A".into() }] }).await
+//! }
+//! ```
+//!
+//! and a create of another model:
+//!
+//! ```compile_fail
+//! # use samavaya::model::{BelongsTo, create, model};
+//! # #[model] pub struct User { pub id: i64 }
+//! # #[model] pub struct Tag { pub id: i64 }
+//! # #[model] pub struct Post { pub id: i64, pub user_id: i64, pub user: BelongsTo<User> }
+//! async fn example() -> samavaya::Result<Post> {
+//!     create!(Post { user: create!(Tag {}) }).await
+//! }
+//! ```
+//!
+//! or a create in an update:
+//!
+//! ```compile_fail
+//! # use samavaya::model::{BelongsTo, create, model, update};
+//! # #[model] pub struct User { pub id: i64 }
+//! # #[model] pub struct Post { pub id: i64, pub user_id: i64, pub user: BelongsTo<User> }
+//! async fn example(mut post: Post) -> samavaya::Result<()> {
+//!     update!(post { user: create!(User {}) }).await
+//! }
+//! ```
+//!
+//! ```
+//! # use samavaya::model::{BelongsTo, create, model, update};
+//! # #[model] pub struct User { pub id: i64 }
+//! # #[model] pub struct Post { pub id: i64, pub user_id: i64, pub user: BelongsTo<User> }
+//! async fn example() -> samavaya::Result<()> {
+//!     let mut post = create!(Post { user: create!(User {}) }).await?;
+//!     let user = create!(User {}).await?;
+//!     update!(post { user: &user }).await
 //! }
 //! ```
 //!

@@ -307,6 +307,44 @@ async fn nested_creates() -> Result<()> {
     assert_eq!(user.posts[0].user.id, user.id);
     assert_eq!(user.posts[0].comments[0].post.title, "P1");
 
+    // A parent can be a create built elsewhere, which may nest creates itself.
+    let guest = false;
+    let author = if guest {
+        create!(User { name: "Guest" })
+    } else {
+        create!(User {
+            name: "Built",
+            profile: Profile { bio: "Deep" }
+        })
+    };
+    let built = create!(Post {
+        title: "Built",
+        votes: 0,
+        published: false,
+        user: author
+    })
+    .await?;
+    assert_eq!((built.user_id, built.user.name.as_str()), (built.user.id, "Built"));
+    assert_eq!(built.user.profile.as_ref().map(|p| p.bio.as_str()), Some("Deep"));
+    // The builder form, for an optional parent; a later value replaces the create.
+    let report = User::create()
+        .set(User::name, "Report")
+        .set(User::manager, create!(User { name: "Unused" }))
+        .set(User::manager, create!(User { name: "Manager" }))
+        .await?;
+    assert_eq!(report.manager.as_ref().map(|m| m.name.as_str()), Some("Manager"));
+    assert!(!User::query().filter(User::name.eq("Unused")).exists().await?);
+    // A child that fails rolls the parent back.
+    let failed = create!(Post {
+        title: "Failed",
+        votes: 0,
+        published: false,
+        user: create!(User { name: "Rolled back" }),
+        comments: [Comment {}],
+    });
+    assert!(matches!(failed.await, Err(Error::MissingColumns { .. })));
+    assert!(!User::query().filter(User::name.eq("Rolled back")).exists().await?);
+
     // Creates with related models can't become an update of a model found: nothing is written.
     let found = User::query().filter(User::name.eq("Nest"));
     let users = User::query().count().await?;

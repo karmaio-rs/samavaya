@@ -27,6 +27,7 @@ What kavi's database integration needs.
 - `Pools::time_precision(digits)` sets how many fractional digits of seconds a connection's times keep: its new time columns default to it, and models cut their managed timestamps to it. `precision()` on a time column, and on `timestamps()`, overrides it.
 - MySQL index hints: `use_index`, `force_index` and `ignore_index` on queries for MySQL, MariaDB and `Any`, written into reads and updates of the query's table. On `Any`, other databases leave them out.
 - `insert_or_replace` and `insert_or_replace_using`, which delete the rows an insert conflicts with before inserting (`REPLACE` on MySQL and MariaDB, `INSERT OR REPLACE` on SQLite), and `insert_or_replace_returning` on SQLite and MariaDB. Postgres has none; `upsert` updates the conflicting row instead.
+- A create as the parent of another: `create!(Post { user: create!(User { name }) })`, and the same for `morph_to` fields and `CreateBuilder::set`. It runs first, in the same transaction.
 - The `IndexHints` and `Replace` capability traits, which the backends with those features implement.
 
 ### Changed

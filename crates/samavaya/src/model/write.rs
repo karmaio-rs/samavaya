@@ -666,8 +666,10 @@ impl<M: Model> CreateBuilder<M> {
         self.after(after)
     }
 
-    /// Sets `field` to `value`: a column (`Post::title`, `"Hello"`), or a `belongs_to`
-    /// relation (`Post::user`, `&user`), which sets its foreign key and loads it.
+    /// Sets `field` to `value`: a column (`Post::title`, `"Hello"`), or a `belongs_to` or
+    /// `morph_to` relation (`Post::user`, `&user`), which sets its foreign key and loads it. A
+    /// create of the related model, `create!(User { .. })`, runs first, in this one's
+    /// transaction.
     pub fn set<F: Field<M, V>, V>(mut self, field: F, value: V) -> Self {
         self.assign(field.__assign(value));
         self
@@ -996,27 +998,34 @@ pub trait Nest<M: Model, V> {
 
 impl<M: Model, N: Model + Hooks> Nest<M, CreateBuilder<N>> for Parent<M, N> {
     fn __nest(self, create: &mut CreateBuilder<M>, value: CreateBuilder<N>) {
-        let relation = self.relation();
-        let assign = move |created: N| parent(relation, Some(created));
-        create.assign(Assigned::pending(
-            relation.meta().parent_column,
-            Box::new(Nested { create: value, assign }),
-        ));
+        create.assign(value.__assign_parent(self.relation()));
     }
 }
 
 impl<M: Model, E: Morph, N: MorphOf<E> + Hooks> Nest<M, CreateBuilder<N>> for MorphParent<M, E> {
     fn __nest(self, create: &mut CreateBuilder<M>, value: CreateBuilder<N>) {
-        let definition = self.definition();
-        let assign = move |created: N| definition.assignment(Some(created.__into_morph()));
-        create.assign(Assigned::pending(
-            definition.type_column,
-            Box::new(Nested { create: value, assign }),
-        ));
+        create.assign(value.__assign_morph(self.definition()));
     }
 }
 
-/// A parent created from a struct literal in a `create!` relation field.
+/// A create in a `belongs_to` field creates the parent first, in the outer create's transaction.
+impl<N: Model + Hooks> NewParent<N> for CreateBuilder<N> {
+    fn __assign_parent<M: Model>(self, relation: &'static dyn AnyRelation<M, N>) -> Assigned<M> {
+        let assign = move |created: N| parent(relation, Some(created));
+        Assigned::pending(relation.meta().parent_column, Box::new(Nested { create: self, assign }))
+    }
+}
+
+/// A create in a `morph_to` field creates the parent first, in the outer create's transaction.
+impl<E: Morph, N: MorphOf<E> + Hooks> NewMorphParent<E> for CreateBuilder<N> {
+    fn __assign_morph<M: Model>(self, definition: &'static MorphDef<M, E>) -> Assigned<M> {
+        let assign = move |created: N| definition.assignment(Some(created.__into_morph()));
+        Assigned::pending(definition.type_column, Box::new(Nested { create: self, assign }))
+    }
+}
+
+/// A parent created with the model that refers to it, by a struct literal in a `create!`
+/// relation field or a create given as the field's value.
 struct Nested<N: Model, F> {
     create: CreateBuilder<N>,
     assign: F,
@@ -1434,8 +1443,8 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
     }
 
     /// Sets `field` to `value`: a column, or a `belongs_to` relation (`Post::user`, `&user`),
-    /// which sets its foreign key and loads it. The model must exist: a factory, which creates
-    /// one, works only in a create.
+    /// which sets its foreign key and loads it. The model must exist: a create or a
+    /// factory of one works only in a create.
     #[track_caller]
     pub fn set<F: UpdateField<M, V>, V>(mut self, field: F, value: V) -> Self {
         let assigned = field.__assign(value);

@@ -355,6 +355,16 @@ async fn scenario() -> Result<()> {
     .await?;
     assert_eq!(reply.commentable_type, MorphType::of::<Video>());
     assert!(matches!(&*reply.commentable, Commentable::Video(v) if v.id == reply.commentable_id && v.title == "Clip"));
+    // As does a create given as the parent.
+    let reply = create!(Comment {
+        body: "On a built clip",
+        commentable: create!(Video { title: "Built clip" })
+    })
+    .await?;
+    assert_eq!(reply.commentable_type, MorphType::of::<Video>());
+    assert!(
+        matches!(&*reply.commentable, Commentable::Video(v) if v.id == reply.commentable_id && v.title == "Built clip")
+    );
     let nested = create!(Post {
         title: "Nested",
         author: Author { name: "Nell" },

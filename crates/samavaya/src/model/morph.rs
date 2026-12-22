@@ -960,7 +960,7 @@ pub trait MorphValue<E: Morph>: NewMorphParent<E> {
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be the model of `{E}` this relation refers to",
-    label = "expected a `&` to one of `{E}`'s models, or a factory of one"
+    label = "expected a `&` to one of `{E}`'s models, or a create or factory of one"
 )]
 pub trait NewMorphParent<E: Morph> {
     fn __assign_morph<M: Model>(self, definition: &'static MorphDef<M, E>) -> super::write::Assigned<M>;
