@@ -204,52 +204,91 @@ fn nested_create(literal: &ExprStruct, krate: &TokenStream) -> TokenStream {
     expand_create(&Target::Model(literal.path.clone()), &entries, krate, true)
 }
 
+/// One call of a write's builder chain: its argument, and the call given the argument's tokens.
+struct Step<'a> {
+    value: TokenStream,
+    call: Box<dyn Fn(TokenStream) -> TokenStream + 'a>,
+    fill: bool,
+}
+
+impl<'a> Step<'a> {
+    fn new(value: TokenStream, call: impl Fn(TokenStream) -> TokenStream + 'a) -> Self {
+        Self {
+            value,
+            call: Box::new(call),
+            fill: false,
+        }
+    }
+
+    /// `..input`.
+    fn fill(input: &Expr) -> Self {
+        Self {
+            fill: true,
+            ..Self::new(quote!(#input), |input| quote!(.fill(#input)))
+        }
+    }
+}
+
+/// `start` with each step called on it. A fill is called first, so the fields named beside it win,
+/// but its input is still evaluated last, as in a struct literal: `slug: slug(&input), ..input`
+/// reads the input before the fill moves it. A `match` keeps the values' temporaries alive.
+fn chain(start: &TokenStream, steps: Vec<Step<'_>>) -> TokenStream {
+    if !steps.iter().any(|step| step.fill) {
+        let calls = steps.into_iter().map(|step| (step.call)(step.value));
+        return quote!(#start #(#calls)*);
+    }
+    let write = Ident::new("__samavaya_write", Span::mixed_site());
+    let names: Vec<Ident> = (0..steps.len())
+        .map(|i| Ident::new(&format!("__samavaya_value_{i}"), Span::mixed_site()))
+        .collect();
+    let values = steps.iter().map(|step| &step.value);
+    let call = |fill: bool| {
+        let named = steps.iter().zip(&names).filter(move |(step, _)| step.fill == fill);
+        named.map(|(step, name)| (step.call)(quote!(#name)))
+    };
+    let (fills, sets) = (call(true), call(false));
+    quote! {
+        match (#start, #(#values,)*) {
+            (#write, #(#names,)*) => #write #(#fills)* #(#sets)*,
+        }
+    }
+}
+
 /// A create's expansion. A nested one (`nested`) is checked at run time, since the relation
 /// sets its foreign key.
 fn expand_create(target: &Target, entries: &[Entry], krate: &TokenStream, nested_create: bool) -> TokenStream {
     let columns = Ident::new("__samavaya_columns", Span::mixed_site());
+    let columns = &columns;
+    let steps = entries.iter().filter_map(|entry| match entry {
+        Entry::Set(field, value) => Some(match nested(value, krate) {
+            Some(creates) => Step::new(
+                creates,
+                move |value| quote!(.__nest(|#columns| #columns.#field, #value)),
+            ),
+            None => Step::new(
+                quote!(#value),
+                move |value| quote!(.__set(|#columns| #columns.#field, #value)),
+            ),
+        }),
+        Entry::Fill(input) => Some(Step::fill(input)),
+        Entry::Rest => None,
+        Entry::Add(..) | Entry::Sub(..) => unreachable!("only updates parse `+=` and `-=`"),
+    });
+    let steps: Vec<Step<'_>> = steps.collect();
     let model = match target {
         Target::Model(model) => model,
         Target::Relation(target) => {
             // Through a relation the model's type isn't known here: fields resolve through its
             // columns struct, and required fields are checked at run time.
-            let steps = entries.iter().map(|entry| match entry {
-                Entry::Set(field, value) => match nested(value, krate) {
-                    Some(creates) => quote!(.__nest(|#columns| #columns.#field, #creates)),
-                    None => quote!(.__set(|#columns| #columns.#field, #value)),
-                },
-                Entry::Fill(input) => quote!(.fill(#input)),
-                Entry::Rest => quote!(),
-                Entry::Add(..) | Entry::Sub(..) => unreachable!("only updates parse `+=` and `-=`"),
-            });
-            return quote! {
-                #krate::model::__private::IntoCreate::into_create(#target) #(#steps)*
-            };
+            let start = quote!(#krate::model::__private::IntoCreate::into_create(#target));
+            return chain(&start, steps);
         }
     };
-    let mut given = Vec::new();
-    let mut checked = !nested_create;
-    let steps: Vec<TokenStream> = entries
-        .iter()
-        .map(|entry| match entry {
-            Entry::Set(field, value) => {
-                given.push(field.to_string().trim_start_matches("r#").to_owned());
-                match nested(value, krate) {
-                    Some(creates) => quote!(.__nest(|#columns| #columns.#field, #creates)),
-                    None => quote!(.__set(|#columns| #columns.#field, #value)),
-                }
-            }
-            Entry::Fill(input) => {
-                checked = false;
-                quote!(.fill(#input))
-            }
-            Entry::Rest => {
-                checked = false;
-                quote!()
-            }
-            Entry::Add(..) | Entry::Sub(..) => unreachable!("only updates parse `+=` and `-=`"),
-        })
-        .collect();
+    let given = entries.iter().filter_map(|entry| match entry {
+        Entry::Set(field, _) => Some(field.to_string().trim_start_matches("r#").to_owned()),
+        _ => None,
+    });
+    let checked = !nested_create && !entries.iter().any(|e| matches!(e, Entry::Fill(_) | Entry::Rest));
 
     // A missing required field fails to compile; with `..` the insert checks at run time.
     let check = checked.then(|| quote!(const _: () = #model::__samavaya_require(&[#(#given),*]);));
@@ -258,9 +297,10 @@ fn expand_create(target: &Target, entries: &[Entry], krate: &TokenStream, nested
     } else {
         quote!(#model::create())
     };
+    let create = chain(&start, steps);
     quote! {{
         #check
-        #start #(#steps)*
+        #create
     }}
 }
 
@@ -283,17 +323,26 @@ pub(crate) fn update(input: Update, krate: &TokenStream) -> syn::Result<TokenStr
     let columns = Ident::new("__samavaya_columns", Span::mixed_site());
     let mut steps = Vec::new();
     for entry in &input.entries {
+        let columns = &columns;
         steps.push(match entry {
-            Entry::Set(field, value) => quote!(.__set(|#columns| #columns.#field, #value)),
-            Entry::Add(field, value) => quote!(.__increment(|#columns| #columns.#field, #value)),
-            Entry::Sub(field, value) => quote!(.__decrement(|#columns| #columns.#field, #value)),
-            Entry::Fill(input) => quote!(.fill(#input)),
+            Entry::Set(field, value) => Step::new(
+                quote!(#value),
+                move |value| quote!(.__set(|#columns| #columns.#field, #value)),
+            ),
+            Entry::Add(field, value) => Step::new(
+                quote!(#value),
+                move |value| quote!(.__increment(|#columns| #columns.#field, #value)),
+            ),
+            Entry::Sub(field, value) => Step::new(
+                quote!(#value),
+                move |value| quote!(.__decrement(|#columns| #columns.#field, #value)),
+            ),
+            Entry::Fill(input) => Step::fill(input),
             Entry::Rest => return Err(syn::Error::new(target.span(), "`update!` takes no bare `..`")),
         });
     }
-    Ok(quote! {
-        #krate::model::__private::Updatable::updater(&mut (#target)) #(#steps)*
-    })
+    let start = quote!(#krate::model::__private::Updatable::updater(&mut (#target)));
+    Ok(chain(&start, steps))
 }
 
 /// `#[derive(Fill)]` with `#[samavaya(fills = Model)]`, or `#[samavaya(joins = JoinRow)]`.

@@ -46,6 +46,8 @@ What kavi's database integration needs.
 - The MySQL driver decodes unsigned integer columns into the signed integer types, failing for a value they can't hold, so a column reads into the same Rust type on every backend.
 - **Breaking:** `model::Timestamp` has a required `now_with_precision(digits)`; `now()` is provided and keeps microseconds.
 - **Breaking:** `Blueprint::timestamps()` returns `Timestamps`, so a closure `|t| t.timestamps()` needs braces: `|t| { t.timestamps(); }`.
+- **Breaking:** in `create!` and `update!`, fields named beside a fill struct win over its fields, as in a struct literal: `create!(Post { user_id: user.id, ..input })` keeps `user.id` when `input` has a `user_id` too. The fill struct used to win.
+- In an update, a later write to a column replaces an earlier one, except that several increments and decrements of it add up: `update!(post { views += 5, views -= 2 })` adds 3. On a model, writing a column twice sent it twice; on a query, only the last increment applied.
 - **Breaking:** a factory in a relation field of `update!`, or given to `UpdateBuilder::set`, fails to compile; it used to panic. An update takes a model that exists.
 - `update!` on a query that sets no column, such as from a fill struct with every field left out, runs no query and returns 0. It was an error, or changed only `updated_at` on models that have it.
 - A create makes at most one model through a `has_one`; a longer list is an error.

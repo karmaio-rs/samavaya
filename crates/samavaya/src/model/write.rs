@@ -524,6 +524,9 @@ pub trait Setter<M: Model>: Sized {
 /// update!(post { ..&input }).await?;
 /// ```
 ///
+/// Fields named beside `..input` win over the struct's, as in a struct literal, so `user_id`
+/// above is the user's even if the struct has one too.
+///
 /// Each field writes the model's field of the same name, or the one `#[samavaya(rename = "..")]`
 /// names; `#[samavaya(skip)]` fields write nothing. A reference fills by cloning.
 ///
@@ -1675,7 +1678,9 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
         match (assigned.apply, assigned.value) {
             (Some(apply), _) => self.assigns.push(apply),
             (None, Some(value)) => {
+                // A later value replaces an earlier one, and what was added.
                 self.sets.retain(|(name, _)| *name != assigned.column);
+                self.increments.retain(|(name, ..)| *name != assigned.column);
                 self.sets.push((assigned.column, value));
             }
             (None, None) => {}
@@ -1683,13 +1688,15 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
         self
     }
 
-    /// Adds `amount` to `column` atomically (`col = col + amount`), then to the model.
+    /// Adds `amount` to `column` atomically (`col = col + amount`), then to the model. It
+    /// replaces a value set for `column` before; several increments add up.
     pub fn increment<T>(mut self, column: Column<M, T>, amount: T) -> Self
     where
         T: Add<Output = T> + IntoExpr<M::Db> + Clone + 'static,
     {
         let name = column.name();
         let expr = amount.clone().into_expr();
+        self.sets.retain(|(set, _)| *set != name);
         self.increments.push((
             name,
             Arithmetic::Add,
@@ -1703,13 +1710,15 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
         self
     }
 
-    /// Subtracts `amount` from `column` atomically (`col = col - amount`), then from the model.
+    /// Subtracts `amount` from `column` atomically (`col = col - amount`), then from the model. It
+    /// replaces a value set for `column` before; several decrements add up.
     pub fn decrement<T>(mut self, column: Column<M, T>, amount: T) -> Self
     where
         T: Sub<Output = T> + IntoExpr<M::Db> + Clone + 'static,
     {
         let name = column.name();
         let expr = amount.clone().into_expr();
+        self.sets.retain(|(set, _)| *set != name);
         self.increments.push((
             name,
             Arithmetic::Subtract,
@@ -1796,14 +1805,12 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
             model.__touch();
         }
 
-        let increment_columns = increments.iter().map(|(name, _, _, _)| *name);
         let mut columns = model.__changed(&before);
-        columns.extend(
-            increment_columns
-                .clone()
-                .filter(|c| !columns.contains(c))
-                .collect::<Vec<_>>(),
-        );
+        for (name, ..) in &increments {
+            if !columns.contains(name) {
+                columns.push(name);
+            }
+        }
         let changes = Changes {
             before: before.clone(),
             after: model.clone(),
@@ -1828,15 +1835,19 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
             .collect();
         let mut apply = Vec::new();
         for (name, op, amount, in_memory) in increments {
-            set.push(Assignment {
-                column: name.into(),
-                path: Vec::new(),
-                value: ast::Expr::Arithmetic(
-                    Box::new(ast::Expr::Column(ast::ColumnRef::new(None, name))),
-                    op,
-                    Box::new(amount.0),
-                ),
-            });
+            // Each column is assigned once, so an increment builds on what the column is set to.
+            let column = ast::Expr::Column(ast::ColumnRef::new(None, name));
+            match set.iter_mut().find(|assignment| assignment.column == name) {
+                Some(assignment) => {
+                    let value = std::mem::replace(&mut assignment.value, column);
+                    assignment.value = ast::Expr::Arithmetic(Box::new(value), op, Box::new(amount.0));
+                }
+                None => set.push(Assignment {
+                    column: name.into(),
+                    path: Vec::new(),
+                    value: ast::Expr::Arithmetic(Box::new(column), op, Box::new(amount.0)),
+                }),
+            }
             apply.push(in_memory);
         }
 
@@ -1892,6 +1903,8 @@ impl<'a, M: Model + Hooks> IntoFuture for UpdateBuilder<'a, M> {
 pub struct Updater<M: Model> {
     query: Builder<M, M::Db>,
     values: Values<M::Db>,
+    /// The columns whose values are increments, which later increments add to.
+    incremented: Vec<&'static str>,
 }
 
 impl<M: Model> fmt::Debug for Updater<M> {
@@ -1907,24 +1920,40 @@ impl<M: Model> Updater<M> {
     /// Sets `column` to `value`: a value of the column's type, or another column.
     pub fn set<T>(mut self, column: Column<M, T>, value: impl Operand<T, M::Db>) -> Self {
         for (column, value) in spread::<M>(column.name(), value.into_operand()) {
+            self.incremented.retain(|incremented| *incremented != column);
             self.values = self.values.set(column, value);
         }
         self
     }
 
-    /// Adds `amount` to `column` in each row.
-    pub fn increment<T>(mut self, column: Column<M, T>, amount: impl Operand<T, M::Db>) -> Self {
-        self.values = self
-            .values
-            .set(column.name(), column.expr::<M::Db>() + amount.into_operand());
-        self
+    /// Adds `amount` to `column` in each row. It replaces a value set for `column` before;
+    /// several increments add up.
+    pub fn increment<T>(self, column: Column<M, T>, amount: impl Operand<T, M::Db>) -> Self {
+        self.add(column, Arithmetic::Add, amount.into_operand())
     }
 
-    /// Subtracts `amount` from `column` in each row.
-    pub fn decrement<T>(mut self, column: Column<M, T>, amount: impl Operand<T, M::Db>) -> Self {
-        self.values = self
-            .values
-            .set(column.name(), column.expr::<M::Db>() - amount.into_operand());
+    /// Subtracts `amount` from `column` in each row. It replaces a value set for `column` before;
+    /// several decrements add up.
+    pub fn decrement<T>(self, column: Column<M, T>, amount: impl Operand<T, M::Db>) -> Self {
+        self.add(column, Arithmetic::Subtract, amount.into_operand())
+    }
+
+    fn add<T>(mut self, column: Column<M, T>, op: Arithmetic, amount: Expr<M::Db>) -> Self {
+        let name = column.name();
+        let entries = &mut self.values.entries;
+        let earlier = match self.incremented.contains(&name) {
+            true => entries.iter().position(|(set, _, _)| *set == name),
+            false => None,
+        };
+        let value = match earlier {
+            Some(index) => entries.remove(index).2,
+            None => column.expr::<M::Db>().0,
+        };
+        let value = Expr(ast::Expr::Arithmetic(Box::new(value), op, Box::new(amount.0)));
+        self.values = self.values.set(name, value);
+        if earlier.is_none() {
+            self.incremented.push(name);
+        }
         self
     }
 
@@ -1957,7 +1986,11 @@ impl<M: Model> Updater<M> {
     }
 
     async fn run(self) -> Result<u64> {
-        let Self { query, mut values } = self;
+        let Self {
+            query,
+            mut values,
+            incremented: _,
+        } = self;
         // As for a model: an edit that sets nothing, such as a fill that left every field out,
         // doesn't touch the rows.
         if values.is_empty() {
@@ -2007,6 +2040,7 @@ impl<M: Model> Builder<M, M::Db> {
         Updater {
             query: self,
             values: Values::new(),
+            incremented: Vec::new(),
         }
     }
 }

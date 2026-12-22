@@ -57,7 +57,8 @@
 //! [`create!`] inserts a model and returns it as stored, with its key, timestamps and database
 //! defaults. Leaving out a required column (not an `Option`, no database default, not a
 //! generated key or managed timestamp) is a compile error, unless the fields end with `..` or
-//! fill from a struct (`..input`), which checks at run time instead.
+//! fill from a struct (`..input`), which checks at run time instead. Fields named beside `..input`
+//! win over the struct's.
 //!
 //! `model.replicate()` fills a create with a copy of a model's columns but its key and
 //! timestamps: `create!(Address { kind: "billing", ..shipping.replicate() })`. See [`Replica`].

@@ -89,6 +89,14 @@ pub struct NewPost {
     pub tags: Vec<String>,
 }
 
+/// A fill struct with a number, which an update may count up instead.
+#[derive(Fill)]
+#[samavaya(fills = Post)]
+pub struct Counted {
+    pub title: String,
+    pub views: i64,
+}
+
 /// A form field a request may leave out, as a framework defines one.
 pub enum Sometimes<T> {
     Missing,
@@ -249,6 +257,61 @@ async fn creates() -> Result<()> {
         (filled.title.as_str(), filled.body.as_deref()),
         ("From a form", Some("Text"))
     );
+    // Fields named beside a fill struct win, and may read it before the fill moves it.
+    let input = NewPost {
+        title: "input".into(),
+        text: Some("Text".into()),
+        tags: Vec::new(),
+    };
+    let named = create!(Post {
+        title: format!("named, not {}", input.title),
+        ..input
+    });
+    let mut named = named.await?;
+    assert_eq!(
+        (named.title.as_str(), named.body.as_deref()),
+        ("named, not input", Some("Text"))
+    );
+    let counts = Counted {
+        title: "input".into(),
+        views: 50,
+    };
+    update!(named {
+        title: "updated",
+        ..&counts
+    })
+    .await?;
+    assert_eq!((named.title.as_str(), named.views), ("updated", 50));
+    update!(named { views += 1, ..&counts }).await?;
+    assert_eq!((named.title.as_str(), named.views), ("input", 51));
+    assert_eq!(named.fresh().await?, Some(named.clone()));
+    let id = named.id;
+    let query = || Post::query().filter(Post::id.eq(id));
+    update!(query() { title: "bulk", views -= 1, ..&counts }).await?;
+    let stored = named.fresh().await?.expect("stored");
+    assert_eq!((stored.title.as_str(), stored.views), ("bulk", 50));
+    // Through the builder, the later write wins.
+    named.update().set(Post::views, 7).increment(Post::views, 1).await?;
+    assert_eq!(named.fresh().await?.map(|p| p.views), Some(51));
+    named.update().increment(Post::views, 1).set(Post::views, 7).await?;
+    named.refresh().await?;
+    assert_eq!(named.views, 7);
+    // Several increments of a column add up, in the row and in memory.
+    named
+        .update()
+        .increment(Post::views, 10)
+        .increment(Post::views, 20)
+        .await?;
+    update!(named { views += 5, views -= 2, title: "added" }).await?;
+    assert_eq!(named.views, 40);
+    assert_eq!(named.fresh().await?, Some(named.clone()));
+    update!(query() { views += 5, views -= 2 }).await?;
+    assert_eq!(named.fresh().await?.map(|p| p.views), Some(43));
+    update!(query() { views: 1, views += 5, views += 2 }).await?;
+    assert_eq!(named.fresh().await?.map(|p| p.views), Some(50));
+    update!(query() { views += 5, views: 1 }).await?;
+    assert_eq!(named.fresh().await?.map(|p| p.views), Some(1));
+    named.delete().await?;
     let missing = create!(Post { body: "no title", .. }).await;
     assert!(
         matches!(missing, Err(Error::MissingColumns { ref fields, .. }) if fields == &["title"]),
