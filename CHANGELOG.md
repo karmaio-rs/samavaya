@@ -32,6 +32,7 @@ What kavi's database integration needs.
 - Fill structs for join rows: `#[derive(Fill)]` with `#[samavaya(joins = Membership)]`, spread as `joined!(Membership { level, ..input })`, and the `JoinFill` trait it implements.
 - `JoinValues::set` and `JoinValues::fill`, to build `joined!` values in steps.
 - `#[samavaya(sometimes)]` on a field of a `Fill` struct writes its column only when the field holds a value, for updates that send only what changed. It takes an `Option`, or a type that implements the new `OptionalValue`.
+- `db::Text<T>`, the driver's wrapper for a value stored as text through `Display` and `FromStr`, such as an `IpAddr`. With the `serde` feature it serializes as the same text, so models can hold it.
 - The `IndexHints` and `Replace` capability traits, which the backends with those features implement.
 
 ### Changed

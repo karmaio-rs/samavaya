@@ -1,10 +1,12 @@
 //! Field types that act as casts: enum columns, structs stored as JSON, embedded values,
-//! newtypes, encrypted values and password hashes.
+//! newtypes, values stored as text, encrypted values and password hashes.
 //!
 //! One scenario runs against SQLite, and against Postgres and MySQL (or MariaDB) when
 //! `SAMAVAYA_POSTGRES_URL` and `SAMAVAYA_MYSQL_URL` are set.
 
 #![cfg(all(feature = "postgres", feature = "mysql", feature = "_sqlite", feature = "json"))]
+
+use std::net::IpAddr;
 
 use samavaya::Result;
 use samavaya::db;
@@ -161,6 +163,20 @@ mod newtypes {
     }
 }
 
+/// A newtype over a value stored as text.
+#[derive(Clone, Debug, PartialEq, db::Newtype)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Gateway(pub db::Text<IpAddr>);
+
+/// Values of a type the drivers don't know, stored as text.
+#[model(table = "col_hosts")]
+pub struct Host {
+    pub id: i64,
+    pub ip: db::Text<IpAddr>,
+    pub fallback: Option<db::Text<IpAddr>>,
+    pub gateway: Gateway,
+}
+
 /// Secrets: a password hash and encrypted values.
 #[cfg(all(feature = "crypt", feature = "hash"))]
 #[model(table = "col_accounts")]
@@ -253,7 +269,7 @@ fn targets() -> Vec<(&'static str, String)> {
     targets
 }
 
-const DROP: &str = "DROP TABLE IF EXISTS col_customers; DROP TABLE IF EXISTS col_users; DROP TABLE IF EXISTS col_orders; DROP TABLE IF EXISTS col_accounts; DROP TABLE IF EXISTS col_books; DROP TABLE IF EXISTS col_authors";
+const DROP: &str = "DROP TABLE IF EXISTS col_customers; DROP TABLE IF EXISTS col_users; DROP TABLE IF EXISTS col_orders; DROP TABLE IF EXISTS col_accounts; DROP TABLE IF EXISTS col_books; DROP TABLE IF EXISTS col_authors; DROP TABLE IF EXISTS col_hosts";
 
 async fn create_tables() -> Result<()> {
     let (id, text, json, uuid, date) = match db::default_connection()?.kind() {
@@ -278,7 +294,8 @@ async fn create_tables() -> Result<()> {
          CREATE TABLE col_accounts (id {id}, email {text} NOT NULL, password {text} NOT NULL, token TEXT, \
          backup_codes TEXT NOT NULL); \
          CREATE TABLE col_authors (id {id}, handle {text} NOT NULL, points INTEGER NOT NULL, joined_on {date}); \
-         CREATE TABLE col_books (id {uuid} PRIMARY KEY, author_id BIGINT NOT NULL, title {text} NOT NULL)"
+         CREATE TABLE col_books (id {uuid} PRIMARY KEY, author_id BIGINT NOT NULL, title {text} NOT NULL); \
+         CREATE TABLE col_hosts (id {id}, ip {text} NOT NULL, fallback {text}, gateway {text} NOT NULL)"
     );
     samavaya::driver::raw_sql(samavaya::driver::AssertSqlSafe(sql))
         .execute(&db::default_connection()?)
@@ -297,6 +314,7 @@ fn field_types_read_write_and_filter() {
                 enums().await?;
                 json().await?;
                 embedded().await?;
+                text().await?;
                 #[cfg(all(feature = "uuid", feature = "jiff"))]
                 newtype_columns().await?;
                 #[cfg(all(feature = "crypt", feature = "hash"))]
@@ -645,6 +663,71 @@ async fn newtype_columns() -> Result<()> {
         .await?;
     assert_eq!(counts.iter().map(|a| a.books.count()).collect::<Vec<_>>(), [1, 0]);
     assert_eq!(Author::query().has(Author::books).count().await?, 1);
+    Ok(())
+}
+
+async fn text() -> Result<()> {
+    let [a, b, c] = ["10.0.0.1", "::1", "192.168.0.1"].map(|ip| ip.parse::<IpAddr>().expect("an address"));
+    let mut host = create!(Host {
+        ip: db::Text(a),
+        gateway: Gateway(db::Text(c))
+    })
+    .await?;
+    assert_eq!(host.fallback, None);
+    assert!(host.ip.is_ipv4());
+    assert_eq!(host.fresh().await?, Some(host.clone()));
+
+    // The column holds the text the value prints.
+    let stored: Vec<String> = db::table("col_hosts").pluck("ip").await?;
+    assert_eq!(stored, ["10.0.0.1"]);
+
+    update!(host {
+        fallback: Some(db::Text(b))
+    })
+    .await?;
+    assert_eq!(host.fresh().await?, Some(host.clone()));
+    assert_eq!(Host::query().filter(Host::ip.eq(db::Text(a))).count().await?, 1);
+    assert_eq!(Host::query().filter(Host::ip.eq(db::Text(b))).count().await?, 0);
+    assert_eq!(Host::query().filter(Host::fallback.eq(db::Text(b))).count().await?, 1);
+    assert_eq!(
+        Host::query()
+            .filter(Host::ip.is_in([db::Text(a), db::Text(b)]))
+            .count()
+            .await?,
+        1
+    );
+    let gateway = Gateway(db::Text(c));
+    assert_eq!(Host::query().filter(Host::gateway.eq(&gateway)).count().await?, 1);
+    assert_eq!(
+        Host::query()
+            .filter(Host::gateway.inner().eq(db::Text(c)))
+            .count()
+            .await?,
+        1
+    );
+
+    // It serializes as that text too, a newtype over it included.
+    #[cfg(feature = "serde")]
+    {
+        let json = serde_json::to_value(&host).expect("JSON");
+        assert_eq!(
+            json,
+            serde_json::json!({ "id": host.id, "ip": "10.0.0.1", "fallback": "::1", "gateway": "192.168.0.1" })
+        );
+        assert_eq!(
+            serde_json::from_value::<db::Text<IpAddr>>(json["fallback"].clone()).expect("an address"),
+            db::Text(b)
+        );
+        let error = serde_json::from_str::<db::Text<IpAddr>>("\"nowhere\"").expect_err("not an address");
+        assert!(error.to_string().contains("invalid IP address"), "{error}");
+    }
+
+    // Text that doesn't parse is a decode error, which names the column.
+    db::table("col_hosts")
+        .update(samavaya::values! { ip: "nowhere" })
+        .await?;
+    let error = Host::find(host.id).await.expect_err("not an address");
+    assert!(error.to_string().contains("ip"), "{error}");
     Ok(())
 }
 

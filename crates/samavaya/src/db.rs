@@ -110,6 +110,47 @@ pub use crate::{FromRow, query, raw};
 #[cfg_attr(docsrs, doc(cfg(feature = "json")))]
 #[doc(inline)]
 pub use samavaya_db::types::Json;
+/// The text wrapper type, for a column of a type that isn't supported itself but prints and
+/// parses, such as an `IpAddr`, a URL or a version. It dereferences to the value:
+///
+/// ```
+/// use std::net::IpAddr;
+///
+/// use samavaya::db::{self, Builder};
+/// use samavaya::model::model;
+///
+/// #[model]
+/// pub struct Host {
+///     pub id: i64,
+///     pub ip: db::Text<IpAddr>,
+///     pub fallback: Option<db::Text<IpAddr>>,
+/// }
+///
+/// fn at(ip: IpAddr) -> Builder<Host> {
+///     Host::query().filter(Host::ip.eq(db::Text(ip)))
+/// }
+/// ```
+///
+/// Wrap it in a [`Newtype`](trait@Newtype) to give the value a name of its own, so it can't be
+/// mixed up with another of its type:
+///
+/// ```
+/// # use std::net::IpAddr;
+/// # use samavaya::db;
+/// #[derive(Clone, Debug, PartialEq, db::Newtype)]
+/// pub struct HostIp(db::Text<IpAddr>);
+///
+/// impl From<IpAddr> for HostIp {
+///     fn from(ip: IpAddr) -> Self {
+///         Self(db::Text(ip))
+///     }
+/// }
+/// ```
+///
+/// The column must be a text one (`text`, `string`), and compares as text. Use a type with
+/// support of its own, such as `Uuid`, without the wrapper, so its column keeps its native type.
+#[doc(inline)]
+pub use samavaya_db::types::Text;
 #[doc(inline)]
 pub use samavaya_macros::Embed;
 #[cfg(feature = "json")]
