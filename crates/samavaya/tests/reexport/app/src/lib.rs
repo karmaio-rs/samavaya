@@ -76,6 +76,10 @@ pub struct Tagging { pub tag_id: i64 }
 #[samavaya(fills = Post, crate = "facade::samavaya")]
 pub struct PostInput { pub title: String }
 
+#[derive(model::Fill)]
+#[samavaya(joins = Tagging, crate = "facade::samavaya")]
+pub struct TagInput { pub tag_id: i64 }
+
 pub async fn uses(user: &User, mut post: Post, input: PostInput) -> facade::samavaya::Result<()> {
     let id = 5_i64;
     let _q = db::query!("SELECT * FROM users WHERE id = {id}");
@@ -90,6 +94,7 @@ pub async fn uses(user: &User, mut post: Post, input: PostInput) -> facade::sama
     let _m = facade::samavaya::migrate::migrations!("migrations");
     let _v: db::Values = db::values! { name: "a" };
     let _b: Builder<User> = User::query().filter(User::id.eq(UserId(1)));
+    let _j: model::JoinValues<Tagging> = model::joined!(Tagging { ..TagInput { tag_id: 1 } });
     let _s = serializes(&post);
     let _u = User::factory().create().await?;
     let mut seeders = db::Seeders::new();

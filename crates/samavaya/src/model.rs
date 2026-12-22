@@ -490,7 +490,7 @@ pub use factory::{Factory, ForParent, IntoChildren, IntoModels, Many};
 #[cfg(feature = "factory")]
 #[cfg_attr(docsrs, doc(cfg(feature = "factory")))]
 pub use faker::{FakeInteger, Faker, Unique};
-pub use many_to_many::{AttachItem, AttachItems, JoinRowValues, JoinValues, ManyToMany, SyncChanges};
+pub use many_to_many::{AttachItem, AttachItems, JoinFill, JoinRowValues, JoinValues, ManyToMany, SyncChanges};
 pub use morph::{
     Morph, MorphEager, MorphKey, MorphOf, MorphOfType, MorphQuery, MorphRelation, MorphTo, MorphType, MorphValue,
 };

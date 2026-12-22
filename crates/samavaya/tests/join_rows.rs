@@ -8,7 +8,7 @@
 use samavaya::db::{self, Table};
 use samavaya::driver::any::{AnyKind, AnyPool};
 use samavaya::driver::types::jiff::{SignedDuration, Timestamp};
-use samavaya::model::{BelongsToMany, Load, Relation, create, joined, model};
+use samavaya::model::{BelongsToMany, Fill, JoinValues, Load, Relation, create, joined, model};
 use samavaya::{Error, Result};
 
 #[model(table = "jr_users")]
@@ -40,6 +40,24 @@ pub struct Membership {
     pub expires_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+/// The join-row columns a form may write.
+#[derive(Fill)]
+#[samavaya(joins = Membership)]
+pub struct Grant {
+    pub level: String,
+    // A plain value for a nullable column.
+    #[samavaya(rename = "expires_at")]
+    pub until: Timestamp,
+    #[samavaya(skip)]
+    pub role_id: i64,
+}
+
+/// A fill struct for a join row works with every backend, not only `Any`.
+#[allow(dead_code, reason = "checks that it compiles")]
+fn fills_static_backends(grant: Grant) -> JoinValues<Membership, samavaya::driver::postgres::Postgres> {
+    joined!(Membership { ..grant })
 }
 
 fn run<F: Future>(future: F) -> F::Output {
@@ -202,6 +220,59 @@ async fn scenario() -> Result<()> {
     assert_eq!((found.name.as_str(), found.join.level.as_str()), ("editor", "lead"));
     assert!(user.roles().joined().find(-1).await?.is_none());
     assert_eq!(user.roles().get().await?.len(), 2);
+
+    // Fill structs set the columns they list; the ones named before `..` win.
+    let grant = Grant {
+        level: "auditor".into(),
+        until: expires,
+        role_id: viewer.id,
+    };
+    user.roles()
+        .attach((grant.role_id, joined!(Membership { ..&grant })))
+        .await?;
+    let audit = user
+        .roles()
+        .joined()
+        .find(viewer.id)
+        .await?
+        .expect("the viewer role")
+        .join;
+    assert_eq!(
+        (audit.level.as_str(), audit.expires_at.map(|at| at.as_second())),
+        ("auditor", Some(expires.as_second()))
+    );
+    user.roles()
+        .update_join_row(
+            &viewer,
+            joined!(Membership {
+                expires_at: None,
+                ..grant
+            }),
+        )
+        .await?;
+    // Values can also be built in steps, starting from none.
+    let mut values = joined!(Membership {});
+    if audit.level == "auditor" {
+        values = values.set(Membership::level, "first").set(Membership::level, "stepped");
+    }
+    let stepped = user
+        .roles()
+        .joined()
+        .find(viewer.id)
+        .await?
+        .expect("the viewer role")
+        .join;
+    assert_eq!((stepped.level.as_str(), stepped.expires_at), ("auditor", None));
+    user.roles().update_join_row(&viewer, values).await?;
+    let stepped = user
+        .roles()
+        .joined()
+        .find(viewer.id)
+        .await?
+        .expect("the viewer role")
+        .join;
+    assert_eq!((stepped.level.as_str(), stepped.expires_at), ("stepped", None));
+    user.roles().detach(&viewer).await?;
 
     // The inverse relation reads and writes the same rows.
     let mut admin = admin;

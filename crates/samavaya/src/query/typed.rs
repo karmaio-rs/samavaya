@@ -771,6 +771,18 @@ pub trait Table: Record + Sized {
     }
 }
 
+/// The column type of the field of a `#[derive(Table)]` struct whose name `FIELD` stands for, so
+/// `#[derive(Fill)]` can require it to encode for a backend. Not public API.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` doesn't have every column this struct fills",
+    note = "each field fills the join row's column of its name, or the one `#[samavaya(rename = \"..\")]` names; \
+            `#[samavaya(skip)]` leaves it out"
+)]
+pub trait TypedField<const FIELD: u64> {
+    type Value;
+}
+
 /// The `created_at` and `updated_at` values a join-table write sets, which `#[derive(Table)]`
 /// implements for the backends its timestamp types encode for. Not public API.
 #[doc(hidden)]

@@ -29,6 +29,8 @@ What kavi's database integration needs.
 - `insert_or_replace` and `insert_or_replace_using`, which delete the rows an insert conflicts with before inserting (`REPLACE` on MySQL and MariaDB, `INSERT OR REPLACE` on SQLite), and `insert_or_replace_returning` on SQLite and MariaDB. Postgres has none; `upsert` updates the conflicting row instead.
 - A create as the parent of another: `create!(Post { user: create!(User { name }) })`, and the same for `morph_to` fields and `CreateBuilder::set`. It runs first, in the same transaction.
 - Children from a list built at run time: a child relation field of `create!` takes an array or a `Vec` of creates, and `CreateBuilder::children` any iterator of them. Children given to one relation in several calls add up.
+- Fill structs for join rows: `#[derive(Fill)]` with `#[samavaya(joins = Membership)]`, spread as `joined!(Membership { level, ..input })`, and the `JoinFill` trait it implements.
+- `JoinValues::set` and `JoinValues::fill`, to build `joined!` values in steps.
 - The `IndexHints` and `Replace` capability traits, which the backends with those features implement.
 
 ### Changed

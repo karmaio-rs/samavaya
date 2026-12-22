@@ -40,7 +40,7 @@ pub use target::{Target, TargetRef};
 pub(crate) use typed::Boxed;
 pub use typed::{
     Column, ColumnOf, Embed, InOrderOfColumn, JoinStamps, JoinWrite, JsonColumn, Operand, OperandList, Prefixed,
-    Reader, Record, SumOf, Table, TextColumn,
+    Reader, Record, SumOf, Table, TextColumn, TypedField,
 };
 pub use values::{IntoRows, Values};
 

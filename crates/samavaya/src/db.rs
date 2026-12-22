@@ -126,7 +126,7 @@ pub use samavaya_macros::Table;
 pub mod __private {
     #[cfg(feature = "seeders")]
     pub use super::seeders::{__Info, __Seeder, __seed, __submit};
-    pub use crate::query::{JoinStamps, JoinWrite, Prefixed, RawBuilder, Reader, TargetRef};
+    pub use crate::query::{JoinStamps, JoinWrite, Prefixed, RawBuilder, Reader, TargetRef, TypedField};
 
     /// A value bound to a query, as `IntoExpr`'s hidden key-array method returns it.
     pub type BoundValue<DB> = crate::sql::Value<DB>;

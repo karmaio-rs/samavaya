@@ -6,6 +6,8 @@ use syn::parse::{Parse, ParseStream, Parser};
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Expr, ExprStruct, Fields, Ident, Member, Path, Token, braced, parse_quote};
 
+use crate::table::field_id;
+
 /// One entry between the braces.
 enum Entry {
     /// `field: value`, or `field` for `field: field`.
@@ -294,27 +296,41 @@ pub(crate) fn update(input: Update, krate: &TokenStream) -> syn::Result<TokenStr
     })
 }
 
-/// `#[derive(Fill)]` with `#[samavaya(fills = Model)]`.
+/// `#[derive(Fill)]` with `#[samavaya(fills = Model)]`, or `#[samavaya(joins = JoinRow)]`.
 pub(crate) fn fill(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut model: Option<Path> = None;
+    let mut join: Option<Path> = None;
     let mut krate: Option<Path> = None;
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("samavaya")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("fills") {
                 model = Some(meta.value()?.parse()?);
+            } else if meta.path.is_ident("joins") {
+                join = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("crate") {
                 krate = Some(meta.value()?.parse::<syn::LitStr>()?.parse()?);
             } else {
-                return Err(meta.error("expected `fills = Model` or `crate = \"..\"`"));
+                return Err(meta.error("expected `fills = Model`, `joins = JoinRow` or `crate = \"..\"`"));
             }
             Ok(())
         })?;
     }
-    let Some(model) = model else {
-        return Err(syn::Error::new(
-            input.ident.span(),
-            "`Fill` needs the model it fills: `#[samavaya(fills = Post)]`",
-        ));
+    let (target_row, joins) = match (model, join) {
+        (Some(model), None) => (model, false),
+        (None, Some(join)) => (join, true),
+        (Some(_), Some(join)) => {
+            return Err(syn::Error::new(
+                join.span(),
+                "a struct fills a model (`fills = ..`) or a join row (`joins = ..`), not both",
+            ));
+        }
+        (None, None) => {
+            return Err(syn::Error::new(
+                input.ident.span(),
+                "`Fill` needs what it fills: a model, `#[samavaya(fills = Post)]`, or a join row, \
+                 `#[samavaya(joins = Membership)]`",
+            ));
+        }
     };
     let krate = krate.unwrap_or_else(|| parse_quote!(::samavaya));
     let Data::Struct(data) = &input.data else {
@@ -326,6 +342,8 @@ pub(crate) fn fill(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     let mut owned = Vec::new();
     let mut borrowed = Vec::new();
+    // The fields a join row's columns must have, to name their types.
+    let mut columns = Vec::new();
     for field in &fields.named {
         let ident = field.ident.clone().expect("named fields have names");
         let mut target = ident.clone();
@@ -346,27 +364,85 @@ pub(crate) fn fill(input: &DeriveInput) -> syn::Result<TokenStream> {
         if skip {
             continue;
         }
-        owned.push(quote!(let setter = #krate::model::Setter::set(setter, #model::#target, self.#ident);));
-        borrowed.push(quote!(let setter = #krate::model::Setter::set(setter, #model::#target, &self.#ident);));
+        let set = |value: TokenStream| {
+            if joins {
+                quote!(let values = values.set(#target_row::#target, #value);)
+            } else {
+                quote!(let setter = #krate::model::Setter::set(setter, #target_row::#target, #value);)
+            }
+        };
+        owned.push(set(quote!(self.#ident)));
+        borrowed.push(set(quote!(&self.#ident)));
+        columns.push(field_id(&target));
     }
 
     let name = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    if joins {
+        return Ok(fill_join(input, &target_row, &krate, &columns, &owned, &borrowed));
+    }
     Ok(quote! {
         #[automatically_derived]
-        impl #impl_generics #krate::model::Fill<#model> for #name #ty_generics #where_clause {
-            fn fill<S: #krate::model::Setter<#model>>(self, setter: S) -> S {
+        impl #impl_generics #krate::model::Fill<#target_row> for #name #ty_generics #where_clause {
+            fn fill<S: #krate::model::Setter<#target_row>>(self, setter: S) -> S {
                 #(#owned)*
                 setter
             }
         }
 
         #[automatically_derived]
-        impl #impl_generics #krate::model::Fill<#model> for &#name #ty_generics #where_clause {
-            fn fill<S: #krate::model::Setter<#model>>(self, setter: S) -> S {
+        impl #impl_generics #krate::model::Fill<#target_row> for &#name #ty_generics #where_clause {
+            fn fill<S: #krate::model::Setter<#target_row>>(self, setter: S) -> S {
                 #(#borrowed)*
                 setter
             }
         }
     })
+}
+
+/// The `JoinFill` impls of a struct that fills the join row `join`, for every backend its columns'
+/// types encode for: a join row, unlike a model, has no backend of its own.
+fn fill_join(
+    input: &DeriveInput,
+    join: &Path,
+    krate: &Path,
+    columns: &[u64],
+    owned: &[TokenStream],
+    borrowed: &[TokenStream],
+) -> TokenStream {
+    let name = &input.ident;
+    let (_, ty_generics, _) = input.generics.split_for_impl();
+    let mut generics = input.generics.clone();
+    generics.params.push(parse_quote!(__DB: #krate::Backend));
+    let clause = generics.make_where_clause();
+    for column in columns {
+        clause.predicates.push(parse_quote! {
+            <#join as #krate::db::__private::TypedField<#column>>::Value:
+                #krate::db::IntoExpr<__DB> + ::core::clone::Clone + 'static
+        });
+    }
+    let (impl_generics, _, where_clause) = generics.split_for_impl();
+    quote! {
+        #[automatically_derived]
+        impl #impl_generics #krate::model::JoinFill<#join, __DB> for #name #ty_generics #where_clause {
+            fn fill_join(
+                self,
+                values: #krate::model::JoinValues<#join, __DB>,
+            ) -> #krate::model::JoinValues<#join, __DB> {
+                #(#owned)*
+                values
+            }
+        }
+
+        #[automatically_derived]
+        impl #impl_generics #krate::model::JoinFill<#join, __DB> for &#name #ty_generics #where_clause {
+            fn fill_join(
+                self,
+                values: #krate::model::JoinValues<#join, __DB>,
+            ) -> #krate::model::JoinValues<#join, __DB> {
+                #(#borrowed)*
+                values
+            }
+        }
+    }
 }

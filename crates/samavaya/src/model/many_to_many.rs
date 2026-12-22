@@ -289,8 +289,16 @@ impl<J: TableRow, DB: Backend> JoinValues<J, DB> {
         }
     }
 
-    #[doc(hidden)]
-    pub fn __set<T, V>(mut self, column: Column<J, T>, value: V) -> Self
+    /// Sets `column` to `value`, replacing a value set before, for values built in steps:
+    ///
+    /// ```rust,ignore
+    /// let mut values = joined!(Membership { level });
+    /// if trial {
+    ///     values = values.set(Membership::expires_at, trial_end);
+    /// }
+    /// user.roles().attach((&role, values)).await?;
+    /// ```
+    pub fn set<T, V>(mut self, column: Column<J, T>, value: V) -> Self
     where
         T: IntoExpr<DB> + Clone + 'static,
         V: FieldValue<T>,
@@ -298,6 +306,52 @@ impl<J: TableRow, DB: Backend> JoinValues<J, DB> {
         self.values = self.values.set(column.name(), value.into_field());
         self
     }
+
+    /// Sets the columns of a fill struct, replacing values set before for them.
+    /// `joined!(Membership { ..input })` does it before the columns it names.
+    pub fn fill(self, input: impl JoinFill<J, DB>) -> Self {
+        input.fill_join(self)
+    }
+}
+
+/// A struct whose fields set columns of the join row `J`, from `#[derive(Fill)]` with
+/// `#[samavaya(joins = J)]`: only the columns it lists, so request input can't set others.
+///
+/// ```rust,ignore
+/// #[derive(Fill)]
+/// #[samavaya(joins = Membership)]
+/// struct GrantRole {
+///     level: String,
+/// }
+///
+/// user.roles().attach((&role, joined!(Membership { granted_by: admin.id, ..input }))).await?;
+/// ```
+///
+/// Fields are matched, renamed and skipped as for a model's [`Fill`](crate::model::Fill), and a
+/// reference fills by cloning. A field the join row doesn't have fails to compile:
+///
+/// ```compile_fail
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)] #[cfg_attr(feature = "serde", derive(serde::Serialize))]
+/// # pub struct Membership { pub user_id: i64, pub role_id: i64, pub level: String }
+/// #[derive(samavaya::model::Fill)]
+/// #[samavaya(joins = Membership)]
+/// struct GrantRole { rank: String }
+/// ```
+///
+/// ```
+/// # #[derive(samavaya::Table, Clone, Debug, PartialEq)] #[cfg_attr(feature = "serde", derive(serde::Serialize))]
+/// # pub struct Membership { pub user_id: i64, pub role_id: i64, pub level: String }
+/// #[derive(samavaya::model::Fill)]
+/// #[samavaya(joins = Membership)]
+/// struct GrantRole { level: String }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` doesn't fill the join row `{J}`",
+    label = "expected a struct with `#[derive(Fill)]` and `#[samavaya(joins = {J})]`"
+)]
+pub trait JoinFill<J, DB: Backend> {
+    /// Sets the struct's columns on `values`.
+    fn fill_join(self, values: JoinValues<J, DB>) -> JoinValues<J, DB>;
 }
 
 impl<J, DB: Backend> JoinValues<J, DB> {
@@ -827,6 +881,9 @@ impl<P: Model, N: Model, J> fmt::Debug for ManyToMany<P, N, J> {
 /// Each field names a column of the join-row struct, a `#[derive(Table)]`, and takes a value of
 /// its type, as in `create!`; `joined!(Membership { level })` is short for `level: level`. A
 /// wrong field or value fails to compile, and so does a join row other than the relation's.
+/// `..input` at the end sets the columns of a [fill struct](crate::model::JoinFill) that the
+/// fields before it don't, and [`JoinValues::set`](crate::model::JoinValues::set) adds columns
+/// later.
 ///
 /// ```rust,ignore
 /// user.roles().attach((&role, joined!(Membership { level: "admin", expires_at: None }))).await?;
@@ -841,9 +898,14 @@ impl<P: Model, N: Model, J> fmt::Debug for ManyToMany<P, N, J> {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __samavaya_joined {
+    ($join:path { $($field:ident $(: $value:expr)?,)* .. $input:expr }) => {
+        $crate::model::JoinValues::<$join, _>::__new()
+            .fill($input)
+            $(.set(<$join>::$field, $crate::__joined_value!($field $(: $value)?)))*
+    };
     ($join:path { $($field:ident $(: $value:expr)?),* $(,)? }) => {
         $crate::model::JoinValues::<$join, _>::__new()
-            $(.__set(<$join>::$field, $crate::__joined_value!($field $(: $value)?)))*
+            $(.set(<$join>::$field, $crate::__joined_value!($field $(: $value)?)))*
     };
 }
 

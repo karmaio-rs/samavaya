@@ -65,6 +65,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut columns = Vec::new();
     let mut names = Vec::new();
     let mut required = Vec::new();
+    let mut typed_fields = Vec::new();
     let mut created_at = None;
     let mut updated_at = None;
     // The input with `MorphKey` fields embedded, for decoding.
@@ -113,6 +114,13 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             required.push(column.clone());
         }
         names.push(column.clone());
+        let id = field_id(ident);
+        typed_fields.push(quote! {
+            #[automatically_derived]
+            impl #impl_generics #krate::db::__private::TypedField<#id> for #name #ty_generics #where_clause {
+                type Value = #ty;
+            }
+        });
         columns.push(quote! {
             #[doc = #doc]
             #vis const #ident: #krate::db::Column<Self, #ty> = #krate::db::Column::new(#table, #column);
@@ -180,6 +188,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             const __REQUIRED: &'static [&'static str] = &[#(#required),*];
         }
 
+        #(#typed_fields)*
+
         #[automatically_derived]
         impl #stamp_impl_generics #krate::db::__private::JoinStamps<__DB> for #name #ty_generics #stamp_where {
             #[allow(unused_variables, unused_mut, reason = "a table without timestamps sets none")]
@@ -202,6 +212,17 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 <Self as #krate::db::Table>::query()
             }
         }
+    })
+}
+
+/// The number that stands for a field's name where a type is needed (`TypedField`), so
+/// `#[derive(Fill)]` can name the column types of a struct it doesn't see: FNV-1a of the name. Two
+/// names of one struct with the same number would fail to compile as conflicting impls.
+pub(crate) fn field_id(field: &syn::Ident) -> u64 {
+    let name = field.to_string();
+    let name = name.strip_prefix("r#").unwrap_or(&name);
+    name.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })
 }
 
