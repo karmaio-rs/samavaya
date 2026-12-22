@@ -54,6 +54,16 @@ pub struct Grant {
     pub role_id: i64,
 }
 
+/// An edit of a join row that sends only what changed.
+#[derive(Fill)]
+#[samavaya(joins = Membership)]
+pub struct EditGrant {
+    #[samavaya(sometimes)]
+    pub level: Option<String>,
+    #[samavaya(sometimes)]
+    pub expires_at: Option<Option<Timestamp>>,
+}
+
 /// A fill struct for a join row works with every backend, not only `Any`.
 #[allow(dead_code, reason = "checks that it compiles")]
 fn fills_static_backends(grant: Grant) -> JoinValues<Membership, samavaya::driver::postgres::Postgres> {
@@ -272,6 +282,21 @@ async fn scenario() -> Result<()> {
         .expect("the viewer role")
         .join;
     assert_eq!((stepped.level.as_str(), stepped.expires_at), ("stepped", None));
+    let edit = EditGrant {
+        level: None,
+        expires_at: Some(Some(expires)),
+    };
+    user.roles()
+        .update_join_row(&viewer, joined!(Membership { ..&edit }))
+        .await?;
+    let edited = user
+        .roles()
+        .joined()
+        .find(viewer.id)
+        .await?
+        .expect("the viewer role")
+        .join;
+    assert_eq!((edited.level.as_str(), edited.expires_at.is_some()), ("stepped", true));
     user.roles().detach(&viewer).await?;
 
     // The inverse relation reads and writes the same rows.

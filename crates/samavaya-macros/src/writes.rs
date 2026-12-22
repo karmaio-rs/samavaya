@@ -348,15 +348,18 @@ pub(crate) fn fill(input: &DeriveInput) -> syn::Result<TokenStream> {
         let ident = field.ident.clone().expect("named fields have names");
         let mut target = ident.clone();
         let mut skip = false;
+        let mut sometimes = false;
         for attr in field.attrs.iter().filter(|a| a.path().is_ident("samavaya")) {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("skip") {
                     skip = true;
+                } else if meta.path.is_ident("sometimes") {
+                    sometimes = true;
                 } else if meta.path.is_ident("rename") {
                     let name: syn::LitStr = meta.value()?.parse()?;
                     target = Ident::new(&name.value(), name.span());
                 } else {
-                    return Err(meta.error("expected `skip` or `rename = \"model_field\"`"));
+                    return Err(meta.error("expected `skip`, `sometimes` or `rename = \"model_field\"`"));
                 }
                 Ok(())
             })?;
@@ -365,11 +368,26 @@ pub(crate) fn fill(input: &DeriveInput) -> syn::Result<TokenStream> {
             continue;
         }
         let set = |value: TokenStream| {
-            if joins {
-                quote!(let values = values.set(#target_row::#target, #value);)
+            let setter = Ident::new(if joins { "values" } else { "setter" }, Span::call_site());
+            let set = |value: TokenStream| {
+                if joins {
+                    quote!(values.set(#target_row::#target, #value))
+                } else {
+                    quote!(#krate::model::Setter::set(setter, #target_row::#target, #value))
+                }
+            };
+            let result = if sometimes {
+                let set = set(quote!(value));
+                quote! {
+                    match #krate::model::OptionalValue::into_optional(#value) {
+                        ::core::option::Option::Some(value) => #set,
+                        ::core::option::Option::None => #setter,
+                    }
+                }
             } else {
-                quote!(let setter = #krate::model::Setter::set(setter, #target_row::#target, #value);)
-            }
+                set(value)
+            };
+            quote!(let #setter = #result;)
         };
         owned.push(set(quote!(self.#ident)));
         borrowed.push(set(quote!(&self.#ident)));

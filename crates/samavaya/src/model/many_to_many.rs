@@ -327,8 +327,8 @@ impl<J: TableRow, DB: Backend> JoinValues<J, DB> {
 /// user.roles().attach((&role, joined!(Membership { granted_by: admin.id, ..input }))).await?;
 /// ```
 ///
-/// Fields are matched, renamed and skipped as for a model's [`Fill`](crate::model::Fill), and a
-/// reference fills by cloning. A field the join row doesn't have fails to compile:
+/// Fields are matched, renamed, skipped and left out as for a model's
+/// [`Fill`](crate::model::Fill), and a reference fills by cloning. A field the join row doesn't have fails to compile:
 ///
 /// ```compile_fail
 /// # #[derive(samavaya::Table, Clone, Debug, PartialEq)] #[cfg_attr(feature = "serde", derive(serde::Serialize))]

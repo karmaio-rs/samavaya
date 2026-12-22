@@ -526,9 +526,116 @@ pub trait Setter<M: Model>: Sized {
 ///
 /// Each field writes the model's field of the same name, or the one `#[samavaya(rename = "..")]`
 /// names; `#[samavaya(skip)]` fields write nothing. A reference fills by cloning.
+///
+/// An `Option` field writes `NULL` when it is `None`. For a form that sends only what changed,
+/// `#[samavaya(sometimes)]` makes a field write its column only when it holds a value; its type
+/// is an [`OptionalValue`], such as an `Option`:
+///
+/// ```rust,ignore
+/// #[derive(Fill)]
+/// #[samavaya(fills = User)]
+/// struct EditProfile {
+///     #[samavaya(sometimes)]
+///     name: Option<String>,
+///     // `None` leaves the bio alone, and `Some(None)` clears it.
+///     #[samavaya(sometimes)]
+///     bio: Option<Option<String>>,
+/// }
+///
+/// update!(user { ..input }).await?;
+/// ```
+///
+/// An update whose fields are all left out writes nothing. A create checks its required columns
+/// when it runs, so a required one left out is an error.
+///
+/// A type that always holds a value fails to compile:
+///
+/// ```compile_fail
+/// # use samavaya::model::{Fill, model};
+/// # #[model] pub struct Tag { pub id: i64, pub name: String }
+/// #[derive(Fill)]
+/// #[samavaya(fills = Tag)]
+/// struct EditTag { #[samavaya(sometimes)] name: String }
+/// ```
+///
+/// ```
+/// # use samavaya::model::{Fill, model};
+/// # #[model] pub struct Tag { pub id: i64, pub name: String }
+/// #[derive(Fill)]
+/// #[samavaya(fills = Tag)]
+/// struct EditTag { #[samavaya(sometimes)] name: Option<String> }
+/// ```
 pub trait Fill<M: Model> {
     /// Sets the struct's columns on `setter`.
     fn fill<S: Setter<M>>(self, setter: S) -> S;
+}
+
+/// A value that may be left out, for a `#[samavaya(sometimes)]` field of a [`Fill`] struct: an
+/// `Option`, or a type of your own that tells a value left out from one sent empty.
+///
+/// Implement it for the type and for a reference to it, as filling from `&input` borrows the
+/// fields:
+///
+/// ```
+/// use samavaya::model::OptionalValue;
+///
+/// /// A form field the request may leave out.
+/// pub enum Sometimes<T> {
+///     Missing,
+///     Present(T),
+/// }
+///
+/// impl<T> OptionalValue for Sometimes<T> {
+///     type Value = T;
+///
+///     fn into_optional(self) -> Option<T> {
+///         match self {
+///             Self::Missing => None,
+///             Self::Present(value) => Some(value),
+///         }
+///     }
+/// }
+///
+/// impl<'a, T> OptionalValue for &'a Sometimes<T> {
+///     type Value = &'a T;
+///
+///     fn into_optional(self) -> Option<&'a T> {
+///         match self {
+///             Sometimes::Missing => None,
+///             Sometimes::Present(value) => Some(value),
+///         }
+///     }
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be left out of a fill",
+    label = "expected an `Option`, or a type that implements `OptionalValue`",
+    note = "without `#[samavaya(sometimes)]`, the field always writes its column"
+)]
+pub trait OptionalValue {
+    /// The value, when there is one.
+    type Value;
+
+    /// The value, or `None` to leave the column alone.
+    fn into_optional(self) -> Option<Self::Value>;
+}
+
+impl<T> OptionalValue for Option<T> {
+    type Value = T;
+
+    #[inline]
+    fn into_optional(self) -> Option<T> {
+        self
+    }
+}
+
+impl<'a, T> OptionalValue for &'a Option<T> {
+    type Value = &'a T;
+
+    #[inline]
+    fn into_optional(self) -> Option<&'a T> {
+        self.as_ref()
+    }
 }
 
 /// The columns of a model to copy into a new one, which the model's `replicate` returns.
@@ -1780,7 +1887,7 @@ impl<'a, M: Model + Hooks> IntoFuture for UpdateBuilder<'a, M> {
 
 /// An update of every row a model query matches, from [`update!`](super::update) on a query or
 /// [`Builder::set`]. One statement, without hooks or events; it sets `updated_at` unless given.
-/// Await it for the number of rows updated.
+/// Await it for the number of rows updated. If it sets no column, no query runs and it is 0.
 #[must_use = "an update does nothing until awaited"]
 pub struct Updater<M: Model> {
     query: Builder<M, M::Db>,
@@ -1851,6 +1958,11 @@ impl<M: Model> Updater<M> {
 
     async fn run(self) -> Result<u64> {
         let Self { query, mut values } = self;
+        // As for a model: an edit that sets nothing, such as a fill that left every field out,
+        // doesn't touch the rows.
+        if values.is_empty() {
+            return Ok(0);
+        }
         if let Some((column, now)) = M::__touch_value()
             && !values.columns().any(|c| c == column)
         {

@@ -31,6 +31,7 @@ What kavi's database integration needs.
 - Children from a list built at run time: a child relation field of `create!` takes an array or a `Vec` of creates, and `CreateBuilder::children` any iterator of them. Children given to one relation in several calls add up.
 - Fill structs for join rows: `#[derive(Fill)]` with `#[samavaya(joins = Membership)]`, spread as `joined!(Membership { level, ..input })`, and the `JoinFill` trait it implements.
 - `JoinValues::set` and `JoinValues::fill`, to build `joined!` values in steps.
+- `#[samavaya(sometimes)]` on a field of a `Fill` struct writes its column only when the field holds a value, for updates that send only what changed. It takes an `Option`, or a type that implements the new `OptionalValue`.
 - The `IndexHints` and `Replace` capability traits, which the backends with those features implement.
 
 ### Changed
@@ -46,6 +47,7 @@ What kavi's database integration needs.
 - **Breaking:** `model::Timestamp` has a required `now_with_precision(digits)`; `now()` is provided and keeps microseconds.
 - **Breaking:** `Blueprint::timestamps()` returns `Timestamps`, so a closure `|t| t.timestamps()` needs braces: `|t| { t.timestamps(); }`.
 - **Breaking:** a factory in a relation field of `update!`, or given to `UpdateBuilder::set`, fails to compile; it used to panic. An update takes a model that exists.
+- `update!` on a query that sets no column, such as from a fill struct with every field left out, runs no query and returns 0. It was an error, or changed only `updated_at` on models that have it.
 - A create makes at most one model through a `has_one`; a longer list is an error.
 - `CreateBuilder::set` with a factory panics at once, rather than when awaited, if the relation isn't a `belongs_to` or `morph_to`.
 - The compile error for a foreign key missing from a `create!` says that `..` leaves it to a relation.

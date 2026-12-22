@@ -16,7 +16,7 @@ use samavaya::db::{self, col};
 use samavaya::driver::any::{AnyKind, AnyPool};
 use samavaya::driver::types::Uuid;
 use samavaya::driver::types::jiff::Timestamp;
-use samavaya::model::{Changes, CreateMany, Draft, Fill, Hooks, Keys, Model, create, model, update};
+use samavaya::model::{Changes, CreateMany, Draft, Fill, Hooks, Keys, Model, OptionalValue, create, model, update};
 use samavaya::{Error, Result};
 
 #[model]
@@ -87,6 +87,51 @@ pub struct NewPost {
     #[samavaya(skip)]
     #[allow(dead_code, reason = "a field the form has but the model doesn't")]
     pub tags: Vec<String>,
+}
+
+/// A form field a request may leave out, as a framework defines one.
+pub enum Sometimes<T> {
+    Missing,
+    Present(T),
+}
+
+impl<T> OptionalValue for Sometimes<T> {
+    type Value = T;
+
+    fn into_optional(self) -> Option<T> {
+        match self {
+            Self::Missing => None,
+            Self::Present(value) => Some(value),
+        }
+    }
+}
+
+impl<'a, T> OptionalValue for &'a Sometimes<T> {
+    type Value = &'a T;
+
+    fn into_optional(self) -> Option<&'a T> {
+        match self {
+            Sometimes::Missing => None,
+            Sometimes::Present(value) => Some(value),
+        }
+    }
+}
+
+/// An edit that sends only what changed.
+#[derive(Fill)]
+#[samavaya(fills = Post)]
+pub struct EditPost {
+    #[samavaya(sometimes)]
+    pub title: Sometimes<String>,
+    #[samavaya(sometimes, rename = "body")]
+    pub text: Option<Option<String>>,
+}
+
+#[derive(Fill)]
+#[samavaya(fills = Token)]
+pub struct EditToken {
+    #[samavaya(sometimes)]
+    pub label: Option<String>,
 }
 
 #[test]
@@ -292,6 +337,42 @@ async fn updates() -> Result<()> {
     let stored = post.fresh().await?.expect("stored");
     assert_eq!((stored.title.as_str(), stored.views), ("Edited", 12));
     assert!(stored.published_at.is_some());
+
+    // Fields that may be left out write only the columns they have a value for.
+    let edit = EditPost {
+        title: Sometimes::Missing,
+        text: Some(Some("Text".into())),
+    };
+    update!(post { ..&edit }).await?;
+    assert_eq!((post.title.as_str(), post.body.as_deref()), ("Edited", Some("Text")));
+    let edit = EditPost {
+        title: Sometimes::Present("Retitled".into()),
+        text: None,
+    };
+    update!(post { ..edit }).await?;
+    assert_eq!((post.title.as_str(), post.body.as_deref()), ("Retitled", Some("Text")));
+    let clear = EditPost {
+        title: Sometimes::Missing,
+        text: Some(None),
+    };
+    update!(Post::query().filter(Post::id.eq(post.id)) { ..&clear }).await?;
+    post.refresh().await?;
+    assert_eq!((post.title.as_str(), post.body.as_deref()), ("Retitled", None));
+    // With every field left out, nothing is written: not `updated_at`, on a model or a query.
+    let nothing = EditPost {
+        title: Sometimes::Missing,
+        text: None,
+    };
+    update!(post { ..&nothing }).await?;
+    let rows = update!(Post::query().filter(Post::id.eq(post.id)) { ..&nothing }).await?;
+    assert_eq!((rows, post.fresh().await?), (0, Some(post.clone())));
+    // Nor is it an error for a model without `updated_at`.
+    assert_eq!(update!(Token::query() { ..EditToken { label: None } }).await?, 0);
+    let incomplete = create!(Post { ..&clear }).await;
+    assert!(
+        matches!(incomplete, Err(Error::MissingColumns { ref fields, .. }) if fields == &["title"]),
+        "{incomplete:?}"
+    );
 
     // Another write meanwhile; `refresh` reloads.
     db::table("posts")

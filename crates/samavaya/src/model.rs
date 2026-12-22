@@ -504,7 +504,8 @@ pub use relation::{
 pub use samavaya_macros::factory;
 pub use samavaya_macros::{Enum, Fill, Morph, model};
 pub use write::{
-    Changes, ColumnList, CreateBuilder, CreateMany, Draft, FieldValue, Fill, Replica, Setter, UpdateBuilder, Updater,
+    Changes, ColumnList, CreateBuilder, CreateMany, Draft, FieldValue, Fill, OptionalValue, Replica, Setter,
+    UpdateBuilder, Updater,
 };
 
 use crate::backend::Backend;
