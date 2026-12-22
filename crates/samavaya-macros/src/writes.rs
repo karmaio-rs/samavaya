@@ -167,7 +167,8 @@ pub(crate) fn create(input: Create, krate: &TokenStream) -> TokenStream {
 }
 
 /// The creates of a value in a relation field: a struct literal, `User { .. }`, creates one
-/// related model, and an array of them several. Any other value is written as it is.
+/// related model, and an array of them several. Any other value, creates made elsewhere among
+/// them, is written as it is.
 fn nested(value: &Expr, krate: &TokenStream) -> Option<TokenStream> {
     match value {
         Expr::Struct(literal) => Some(nested_create(literal, krate)),
@@ -233,7 +234,7 @@ fn expand_create(target: &Target, entries: &[Entry], krate: &TokenStream, nested
                 given.push(field.to_string().trim_start_matches("r#").to_owned());
                 match nested(value, krate) {
                     Some(creates) => quote!(.__nest(|#columns| #columns.#field, #creates)),
-                    None => quote!(.set(#model::#field, #value)),
+                    None => quote!(.__set(|#columns| #columns.#field, #value)),
                 }
             }
             Entry::Fill(input) => {

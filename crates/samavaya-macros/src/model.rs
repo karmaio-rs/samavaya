@@ -571,6 +571,12 @@ pub(crate) fn expand(args: Args, input: DeriveInput) -> syn::Result<TokenStream>
             Some(parent) => format!("can't create a `{name}` without `{field}` or `{parent}`"),
             None => format!("can't create a `{name}` without `{field}`"),
         };
+        // A create given to a parent's relation gets its foreign key from it.
+        let message = if parents.is_empty() && !field.ends_with("_id") {
+            message
+        } else {
+            format!("{message}; if a relation it is created through sets that, end the fields with `..`")
+        };
         // The key is required only when its type's `ModelKey` source is `Input`.
         let key_required = c.key.then(|| {
             let ty = &c.ty;

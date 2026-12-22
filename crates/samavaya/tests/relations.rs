@@ -345,6 +345,110 @@ async fn nested_creates() -> Result<()> {
     assert!(matches!(failed.await, Err(Error::MissingColumns { .. })));
     assert!(!User::query().filter(User::name.eq("Rolled back")).exists().await?);
 
+    // Children can be a list of creates built at run time; it may be empty.
+    let bodies = ["one", "two", "three"];
+    let comments: Vec<_> = bodies.iter().map(|body| create!(Comment { body: *body, .. })).collect();
+    let listed = create!(Post {
+        title: "Listed",
+        votes: 0,
+        published: false,
+        user: &user,
+        comments,
+        tags: vec![create!(Tag { name: "listed" })],
+    })
+    .await?;
+    assert_eq!(
+        listed.comments.iter().map(|c| c.body.as_str()).collect::<Vec<_>>(),
+        bodies
+    );
+    assert!(
+        listed
+            .comments
+            .iter()
+            .all(|c| c.post_id == listed.id && c.post.id == listed.id)
+    );
+    assert_eq!(
+        listed.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["listed"]
+    );
+    let none = create!(Post {
+        title: "None",
+        votes: 0,
+        published: false,
+        user: &user,
+        comments: Vec::new(),
+    })
+    .await?;
+    assert!(none.comments.is_loaded() && none.comments.is_empty());
+
+    // The builder form adds to the children given before, and many-to-many ones are read back.
+    let built = create!(User {
+        name: "Children",
+        posts: [Post {
+            title: "C1",
+            votes: 0,
+            published: false
+        }],
+    })
+    .children(
+        User::posts,
+        (2..4).map(|n| {
+            create!(Post {
+                title: format!("C{n}"),
+                votes: n,
+                published: false,
+                ..
+            })
+        }),
+    )
+    .children(User::roles, [create!(Role { name: "first" })])
+    .children(User::roles, [create!(Role { name: "second" })])
+    .children(User::profile, [create!(Profile { bio: "Only", .. })])
+    .await?;
+    let titles: Vec<_> = built.posts.iter().map(|p| p.title.as_str()).collect();
+    assert_eq!(titles, ["C1", "C2", "C3"]);
+    assert!(
+        built
+            .posts
+            .iter()
+            .all(|p| p.user.id == built.id && !p.user.posts.is_loaded())
+    );
+    assert_eq!(
+        built.roles.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        ["first", "second"]
+    );
+    assert_eq!(built.profile.as_ref().map(|p| p.bio.as_str()), Some("Only"));
+
+    // An empty list creates nothing, and leaves room for a model given later.
+    let later = create!(User { name: "Later" })
+        .children(User::profile, None)
+        .children(User::profile, [create!(Profile { bio: "Added", .. })])
+        .children(User::profile, Vec::new())
+        .await?;
+    assert_eq!(later.profile.as_ref().map(|p| p.bio.as_str()), Some("Added"));
+    let without = create!(User { name: "Without" }).children(User::profile, None).await?;
+    assert!(without.profile.is_loaded() && without.profile.is_none());
+
+    // A `has_one` takes one model, a failing child rolls everything back, and a `belongs_to`
+    // isn't a child relation.
+    let users = User::query().count().await?;
+    let two_profiles =
+        create!(User { name: "Two" }).children(User::profile, ["a", "b"].map(|bio| create!(Profile { bio, .. })));
+    assert!(matches!(two_profiles.await, Err(Error::InvalidQuery(_))));
+    let incomplete = create!(User { name: "Incomplete" }).children(User::posts, [create!(Post { .. })]);
+    assert!(matches!(incomplete.await, Err(Error::MissingColumns { .. })));
+    assert_eq!(User::query().count().await?, users);
+    let twice = create!(User { name: "Twice" })
+        .children(User::profile, [create!(Profile { bio: "a", .. })])
+        .children(User::profile, [create!(Profile { bio: "b", .. })]);
+    assert!(matches!(twice.await, Err(Error::InvalidQuery(_))));
+    assert_eq!(User::query().count().await?, users);
+    assert!(catch_unwind(|| Post::create().children(Post::user, [create!(User { name: "Parent" })])).is_err());
+    // Nor does `set` take a child: it panics at once, before anything runs.
+    assert!(catch_unwind(|| User::create().set(User::profile, create!(Profile { bio: "Child", .. }))).is_err());
+    assert!(catch_unwind(|| User::create().set(User::posts, create!(Post { .. }))).is_err());
+    assert!(catch_unwind(|| User::create().set(User::roles, create!(Role { name: "Child" }))).is_err());
+
     // Creates with related models can't become an update of a model found: nothing is written.
     let found = User::query().filter(User::name.eq("Nest"));
     let users = User::query().count().await?;

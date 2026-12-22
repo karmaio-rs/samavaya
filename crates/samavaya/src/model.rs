@@ -92,7 +92,18 @@
 //! let post = create!(Post { title: "Hello", user: author }).await?;
 //! ```
 //!
-//! An update creates no parents: it takes a `&` to a model that exists.
+//! Children can be a list of creates, for a number of them known only at run time. `..` tells
+//! each create that the relation will set its foreign key:
+//!
+//! ```rust,ignore
+//! let comments: Vec<_> = bodies.iter().map(|body| create!(Comment { body, .. })).collect();
+//! let post = create!(Post { title: "Hello", comments }).await?;
+//! ```
+//!
+//! A builder takes them with [`children`](CreateBuilder::children).
+//!
+//! An update creates no parents or children: it takes a `&` to a parent that exists, and
+//! children are created through their relation, `create!(post.comments() { .. })`.
 //!
 //! A struct written to a column, such as an embedded field or a JSON value, is therefore
 //! wrapped in parentheses, `address: (Address { .. })`; a bare struct literal there fails to
@@ -144,6 +155,38 @@
 //! # #[model] pub struct Post { pub id: i64, pub user_id: i64, pub user: BelongsTo<User> }
 //! async fn example() -> samavaya::Result<Post> {
 //!     create!(Post { user: create!(Tag {}) }).await
+//! }
+//! ```
+//!
+//! a list of creates of another model:
+//!
+//! ```compile_fail
+//! # use samavaya::model::{HasMany, create, model};
+//! # #[model] pub struct User { pub id: i64, pub posts: HasMany<Post> }
+//! # #[model] pub struct Post { pub id: i64, pub user_id: i64 }
+//! # #[model] pub struct Tag { pub id: i64 }
+//! async fn example() -> samavaya::Result<User> {
+//!     create!(User { posts: vec![create!(Tag {})] }).await
+//! }
+//! ```
+//!
+//! ```
+//! # use samavaya::model::{HasMany, create, model};
+//! # #[model] pub struct User { pub id: i64, pub posts: HasMany<Post> }
+//! # #[model] pub struct Post { pub id: i64, pub user_id: i64 }
+//! async fn example() -> samavaya::Result<User> {
+//!     create!(User { posts: vec![create!(Post { .. })] }).await
+//! }
+//! ```
+//!
+//! children in an update:
+//!
+//! ```compile_fail
+//! # use samavaya::model::{HasMany, create, model, update};
+//! # #[model] pub struct User { pub id: i64, pub posts: HasMany<Post> }
+//! # #[model] pub struct Post { pub id: i64, pub user_id: i64 }
+//! async fn example(mut user: User) -> samavaya::Result<()> {
+//!     update!(user { posts: vec![create!(Post { .. })] }).await
 //! }
 //! ```
 //!

@@ -28,6 +28,7 @@ What kavi's database integration needs.
 - MySQL index hints: `use_index`, `force_index` and `ignore_index` on queries for MySQL, MariaDB and `Any`, written into reads and updates of the query's table. On `Any`, other databases leave them out.
 - `insert_or_replace` and `insert_or_replace_using`, which delete the rows an insert conflicts with before inserting (`REPLACE` on MySQL and MariaDB, `INSERT OR REPLACE` on SQLite), and `insert_or_replace_returning` on SQLite and MariaDB. Postgres has none; `upsert` updates the conflicting row instead.
 - A create as the parent of another: `create!(Post { user: create!(User { name }) })`, and the same for `morph_to` fields and `CreateBuilder::set`. It runs first, in the same transaction.
+- Children from a list built at run time: a child relation field of `create!` takes an array or a `Vec` of creates, and `CreateBuilder::children` any iterator of them. Children given to one relation in several calls add up.
 - The `IndexHints` and `Replace` capability traits, which the backends with those features implement.
 
 ### Changed
@@ -43,6 +44,9 @@ What kavi's database integration needs.
 - **Breaking:** `model::Timestamp` has a required `now_with_precision(digits)`; `now()` is provided and keeps microseconds.
 - **Breaking:** `Blueprint::timestamps()` returns `Timestamps`, so a closure `|t| t.timestamps()` needs braces: `|t| { t.timestamps(); }`.
 - **Breaking:** a factory in a relation field of `update!`, or given to `UpdateBuilder::set`, fails to compile; it used to panic. An update takes a model that exists.
+- A create makes at most one model through a `has_one`; a longer list is an error.
+- `CreateBuilder::set` with a factory panics at once, rather than when awaited, if the relation isn't a `belongs_to` or `morph_to`.
+- The compile error for a foreign key missing from a `create!` says that `..` leaves it to a relation.
 - `update_or_create` returns an error when it finds a model and its create also creates related models. It used to update the model and silently leave them out.
 - `db::after_commit` work keeps the registering scope's sticky reads, `read_from_writer` and muted events, not only its default connection.
 

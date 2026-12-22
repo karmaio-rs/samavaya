@@ -256,7 +256,9 @@ impl<M: Model + fmt::Debug> fmt::Debug for Changes<M> {
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "a `{V}` can't be written to this field",
-    label = "expected a value of the field's type, or for a `belongs_to` field, a `&` to its model"
+    label = "expected a value of the field's type",
+    note = "a `belongs_to` or `morph_to` field takes a `&` to its model or a create of one, and other relation fields a \
+            create or an array or `Vec` of them"
 )]
 pub trait Field<M: Model, V> {
     fn __assign(self, value: V) -> Assigned<M>;
@@ -268,7 +270,8 @@ pub trait Field<M: Model, V> {
 #[diagnostic::on_unimplemented(
     message = "an update can't write a `{V}` to this field",
     label = "expected a value of the field's type, or for a `belongs_to` or `morph_to` field, a `&` to its model",
-    note = "only a create makes its parents; in an update, create the related model first and pass a `&` to it"
+    note = "only a create makes related models: in an update, create a parent first and pass a `&` to it, and create \
+            children through their relation, such as `create!(post.comments() {{ .. }})`"
 )]
 pub trait UpdateField<M: Model, V>: Field<M, V> {}
 
@@ -289,9 +292,23 @@ pub struct Assigned<M: Model> {
     apply: Option<Apply<M>>,
     /// A parent a factory creates before the insert, which sets `column`.
     pending: Option<Box<dyn PendingParent<M>>>,
+    /// Children to create after the insert, through a child relation; no column is set then.
+    children: Option<After<M>>,
 }
 
 impl<M: Model> Assigned<M> {
+    /// Children `after` creates, once the model is inserted.
+    fn children(after: After<M>) -> Self {
+        Self {
+            column: "",
+            value: None,
+            extra: None,
+            apply: None,
+            pending: None,
+            children: Some(after),
+        }
+    }
+
     /// A `MorphTo` assignment: both columns, and what sets the fields and the relation.
     pub(crate) fn morph(first: ColumnValue<M>, second: ColumnValue<M>, apply: Apply<M>) -> Self {
         Self {
@@ -300,6 +317,7 @@ impl<M: Model> Assigned<M> {
             extra: Some(second),
             apply: Some(apply),
             pending: None,
+            children: None,
         }
     }
 
@@ -311,6 +329,7 @@ impl<M: Model> Assigned<M> {
             extra: None,
             apply: None,
             pending: Some(pending),
+            children: None,
         }
     }
 }
@@ -384,6 +403,7 @@ where
             extra: None,
             apply: None,
             pending: None,
+            children: None,
         }
     }
 }
@@ -404,6 +424,7 @@ pub(crate) fn parent<M: Model, N: Model>(relation: &'static dyn AnyRelation<M, N
         extra: None,
         apply: Some(apply),
         pending: None,
+        children: None,
     }
 }
 
@@ -669,13 +690,23 @@ impl<M: Model> CreateBuilder<M> {
     /// Sets `field` to `value`: a column (`Post::title`, `"Hello"`), or a `belongs_to` or
     /// `morph_to` relation (`Post::user`, `&user`), which sets its foreign key and loads it. A
     /// create of the related model, `create!(User { .. })`, runs first, in this one's
-    /// transaction.
+    /// transaction. [`children`](Self::children) creates the models of the other relations.
+    ///
+    /// # Panics
+    ///
+    /// If `field` is a relation other than a `belongs_to` or `morph_to`.
+    #[track_caller]
     pub fn set<F: Field<M, V>, V>(mut self, field: F, value: V) -> Self {
         self.assign(field.__assign(value));
         self
     }
 
     fn assign(&mut self, assigned: Assigned<M>) {
+        if let Some(children) = assigned.children {
+            self.has_children = true;
+            self.after.push(children);
+            return;
+        }
         // A later value for a column replaces a parent that would have set it.
         self.parents.retain(|(column, _)| *column != assigned.column);
         if let Some(pending) = assigned.pending {
@@ -692,6 +723,40 @@ impl<M: Model> CreateBuilder<M> {
         if let Some(apply) = assigned.apply {
             self.hydrate.push(apply);
         }
+    }
+
+    /// Creates each of `creates` through `relation`, a `has_one`, `has_many`, morph or
+    /// many-to-many relation, after this model and in its transaction, and loads the relation
+    /// with them. Calling it again for a relation adds more.
+    ///
+    /// ```rust,ignore
+    /// let post = Post::create()
+    ///     .set(Post::title, "Hello")
+    ///     .children(Post::comments, bodies.iter().map(|body| create!(Comment { body, .. })))
+    ///     .await?;
+    /// ```
+    ///
+    /// In `create!`, the field takes an array or a `Vec`: `create!(Post { title, comments })`.
+    ///
+    /// # Panics
+    ///
+    /// If `relation` is a `belongs_to`, whose model is created first: give it to
+    /// [`set`](Self::set) instead.
+    #[track_caller]
+    pub fn children<F, Q>(mut self, relation: F, creates: impl IntoIterator<Item = CreateBuilder<Q::Related>>) -> Self
+    where
+        F: Fn(&M) -> Q + Copy + 'static,
+        Q: ChildQuery,
+    {
+        let definition = super::relation::relation_of::<M, Q::Related, F>();
+        assert!(
+            definition.meta().kind != Kind::BelongsTo,
+            "{} is a `belongs_to`, whose model is created first: use `set` instead of `children`",
+            definition.meta().name
+        );
+        let creates = creates.into_iter().collect();
+        self.assign(Assigned::children(create_children(relation, definition, creates)));
+        self
     }
 
     /// Creates related models with this one, in its transaction: what `create!` does with a
@@ -1008,9 +1073,23 @@ impl<M: Model, E: Morph, N: MorphOf<E> + Hooks> Nest<M, CreateBuilder<N>> for Mo
     }
 }
 
+/// Panics unless `relation` is a `belongs_to`, before a create of its model runs. A relation
+/// method's type doesn't tell a parent from children, so this can't fail to compile.
+#[track_caller]
+pub(crate) fn check_parent<M: Model, N: Model>(relation: &'static dyn AnyRelation<M, N>) {
+    let meta = relation.meta();
+    assert!(
+        meta.kind == Kind::BelongsTo,
+        "`set` creates only the model of a `belongs_to`, and {0} isn't one: use `children({0}, ..)`",
+        meta.name
+    );
+}
+
 /// A create in a `belongs_to` field creates the parent first, in the outer create's transaction.
 impl<N: Model + Hooks> NewParent<N> for CreateBuilder<N> {
+    #[track_caller]
     fn __assign_parent<M: Model>(self, relation: &'static dyn AnyRelation<M, N>) -> Assigned<M> {
+        check_parent(relation);
         let assign = move |created: N| parent(relation, Some(created));
         Assigned::pending(relation.meta().parent_column, Box::new(Nested { create: self, assign }))
     }
@@ -1097,6 +1176,10 @@ impl<P: Model, N: Model + Hooks, J: 'static> ChildQuery for ManyToMany<P, N, J> 
 
 /// The creates of a child relation: one, an array or a `Vec`. Not public API.
 #[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't a create of a `{N}`, or a list of them",
+    label = "expected a create, such as `create!({N} {{ .. }})`, or an array or `Vec` of creates"
+)]
 pub trait IntoCreates<N: Model> {
     fn __creates(self) -> Vec<CreateBuilder<N>>;
 }
@@ -1121,29 +1204,57 @@ impl<N: Model> IntoCreates<N> for Vec<CreateBuilder<N>> {
 
 impl<M: Model, Q: ChildQuery, V: IntoCreates<Q::Related>> Nest<M, V> for Children<M, Q> {
     fn __nest(self, create: &mut CreateBuilder<M>, value: V) {
-        let creates = value.__creates();
-        let Self { method, relation } = self;
-        create.has_children = true;
-        create.after.push(Box::new(move |mut model: M, recycle: Recycle| {
-            Box::pin(async move {
-                let relation = relation();
-                let creates = creates.into_iter().map(|create| create.recycling(&recycle)).collect();
-                let created = method(&model).__create_many(creates).await?;
-                if Q::JOINED {
-                    // Read back with their join rows.
-                    relation
-                        .load(std::slice::from_mut(&mut model), &super::query::<Q::Related>(), false)
-                        .await?;
-                } else {
-                    store_children(relation, &mut model, created);
-                }
-                Ok(model)
-            })
-        }));
+        create.assign(self.__assign(value));
     }
 }
 
-/// Stores `created`, children of `model` through `relation`, in its relation field, each holding
+/// A child relation field given creates made elsewhere: one, an array or a `Vec`.
+impl<M: Model, Q: ChildQuery, V: IntoCreates<Q::Related>> Field<M, V> for Children<M, Q> {
+    fn __assign(self, value: V) -> Assigned<M> {
+        Assigned::children(create_children(self.method, (self.relation)(), value.__creates()))
+    }
+}
+
+/// Creates `creates` through `relation`, whose method is `method`, once the model is inserted, and
+/// adds them to its relation field.
+fn create_children<M: Model, Q: ChildQuery>(
+    method: impl Fn(&M) -> Q + 'static,
+    relation: &'static dyn AnyRelation<M, Q::Related>,
+    creates: Vec<CreateBuilder<Q::Related>>,
+) -> After<M> {
+    Box::new(move |mut model: M, recycle: Recycle| {
+        Box::pin(async move {
+            let meta = relation.meta();
+            if meta.kind == Kind::HasOne {
+                // A loaded relation may hold no model, from an empty list before.
+                let slot = meta.slot(&mut model);
+                let earlier = slot.take();
+                let count = earlier.as_ref().map_or(0, Vec::len);
+                if let Some(earlier) = earlier {
+                    slot.store(meta.name, earlier);
+                }
+                if count + creates.len() > 1 {
+                    return Err(Error::InvalidQuery(
+                        "a create makes at most one model through a `has_one`",
+                    ));
+                }
+            }
+            let creates = creates.into_iter().map(|create| create.recycling(&recycle)).collect();
+            let created = method(&model).__create_many(creates).await?;
+            if Q::JOINED {
+                // Read back with their join rows.
+                relation
+                    .load(std::slice::from_mut(&mut model), &super::query::<Q::Related>(), false)
+                    .await?;
+            } else {
+                store_children(relation, &mut model, created);
+            }
+            Ok(model)
+        })
+    })
+}
+
+/// Adds `created`, children of `model` through `relation`, to its relation field, each holding
 /// `model` in its own field, without `model`'s children.
 pub(crate) fn store_children<M: Model, N: Model>(
     relation: &'static dyn AnyRelation<M, N>,
@@ -1156,11 +1267,13 @@ pub(crate) fn store_children<M: Model, N: Model>(
         owner_key: meta.parent_column,
         morph_type: meta.morph.as_ref().map(|morph| morph.column),
     };
+    // Children the same create made before.
+    let mut children = meta.slot(model).take().unwrap_or_default();
     for child in &mut created {
         child.__set_parent(&link, &*model);
     }
-    meta.slot(model)
-        .store(meta.name, created.into_iter().map(Related::new).collect());
+    children.extend(created.into_iter().map(Related::new));
+    meta.slot(model).store(meta.name, children);
 }
 
 /// How a child created through a parent's one-or-many relation points back at the parent: its
@@ -1448,7 +1561,10 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
     #[track_caller]
     pub fn set<F: UpdateField<M, V>, V>(mut self, field: F, value: V) -> Self {
         let assigned = field.__assign(value);
-        debug_assert!(assigned.pending.is_none(), "an `UpdateField` creates no parent");
+        debug_assert!(
+            assigned.pending.is_none() && assigned.children.is_none(),
+            "an `UpdateField` creates no related models"
+        );
         match (assigned.apply, assigned.value) {
             (Some(apply), _) => self.assigns.push(apply),
             (None, Some(value)) => {

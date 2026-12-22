@@ -3142,7 +3142,8 @@ pub trait ParentValue<N: Model>: NewParent<N> {
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be the `{N}` this relation refers to",
-    label = "expected a `&{N}`, a create of one, or a factory of one"
+    label = "expected a `&{N}`, a create of one, or a factory of one",
+    note = "to create several related models with a builder, use `children(relation, creates)`"
 )]
 pub trait NewParent<N: Model> {
     fn __assign_parent<M: Model>(self, relation: &'static dyn AnyRelation<M, N>) -> super::write::Assigned<M>;

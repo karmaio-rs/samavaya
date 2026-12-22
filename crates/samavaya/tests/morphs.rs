@@ -365,6 +365,18 @@ async fn scenario() -> Result<()> {
     assert!(
         matches!(&*reply.commentable, Commentable::Video(v) if v.id == reply.commentable_id && v.title == "Built clip")
     );
+    // Polymorphic children from a list.
+    let listed = create!(Video { title: "Listed" })
+        .children(Video::comments, ["a", "b"].map(|body| create!(Comment { body, .. })))
+        .children(Video::tags, [create!(Tag { name: "listed" })])
+        .await?;
+    assert!(
+        listed
+            .comments
+            .iter()
+            .all(|c| c.commentable_type == MorphType::of::<Video>())
+    );
+    assert_eq!((listed.comments().count().await?, listed.tags.len()), (2, 1));
     let nested = create!(Post {
         title: "Nested",
         author: Author { name: "Nell" },

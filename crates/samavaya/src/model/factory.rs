@@ -448,10 +448,12 @@ impl<M: Model, N: Model + Hooks> PendingParent<M> for FactoryParent<M, N> {
     }
 }
 
+#[track_caller]
 fn pending_parent<M: Model, N: Model + Hooks>(
     relation: &'static dyn AnyRelation<M, N>,
     source: Source<N>,
 ) -> Assigned<M> {
+    super::write::check_parent(relation);
     let assign = Rc::new(move |model: N| parent(relation, Some(model)));
     Assigned::pending(
         relation.meta().parent_column,
@@ -469,6 +471,7 @@ fn pending_morph<M: Model, E: Morph, N: MorphOf<E> + Hooks>(
 
 /// A factory in a `belongs_to` field creates the parent first, in the create's transaction.
 impl<N: Model + Hooks> NewParent<N> for Factory<N> {
+    #[track_caller]
     fn __assign_parent<M: Model>(self, relation: &'static dyn AnyRelation<M, N>) -> Assigned<M> {
         pending_parent(relation, Source::Each(self))
     }
