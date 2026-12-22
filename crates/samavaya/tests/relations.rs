@@ -307,6 +307,22 @@ async fn nested_creates() -> Result<()> {
     assert_eq!(user.posts[0].user.id, user.id);
     assert_eq!(user.posts[0].comments[0].post.title, "P1");
 
+    // Creates with related models can't become an update of a model found: nothing is written.
+    let found = User::query().filter(User::name.eq("Nest"));
+    let users = User::query().count().await?;
+    let with_parent = found.update_or_create(create!(User {
+        name: "Renamed",
+        manager: User { name: "Boss" }
+    }));
+    assert!(matches!(with_parent.await, Err(Error::InvalidQuery(_))));
+    let with_children = found.update_or_create(create!(User {
+        name: "Renamed",
+        roles: [Role { name: "unused" }]
+    }));
+    assert!(matches!(with_children.await, Err(Error::InvalidQuery(_))));
+    assert_eq!(User::query().count().await?, users);
+    assert!(found.exists().await?);
+
     // Nested creates through a relation.
     let created = create!(user.posts() {
         title: "P2",

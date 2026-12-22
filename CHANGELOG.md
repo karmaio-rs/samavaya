@@ -42,6 +42,7 @@ What kavi's database integration needs.
 - **Breaking:** `model::Timestamp` has a required `now_with_precision(digits)`; `now()` is provided and keeps microseconds.
 - **Breaking:** `Blueprint::timestamps()` returns `Timestamps`, so a closure `|t| t.timestamps()` needs braces: `|t| { t.timestamps(); }`.
 - **Breaking:** a factory in a relation field of `update!`, or given to `UpdateBuilder::set`, fails to compile; it used to panic. An update takes a model that exists.
+- `update_or_create` returns an error when it finds a model and its create also creates related models. It used to update the model and silently leave them out.
 - `db::after_commit` work keeps the registering scope's sticky reads, `read_from_writer` and muted events, not only its default connection.
 
 ## [0.1.0] - 2026-12-19

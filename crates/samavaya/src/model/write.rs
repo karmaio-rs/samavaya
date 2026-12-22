@@ -622,6 +622,8 @@ pub struct CreateBuilder<M: Model> {
     /// Run after the insert, in its transaction: a many-to-many create's join row, and nested
     /// creates of children.
     after: Vec<After<M>>,
+    /// Whether `after` creates or attaches related models, which an update can't.
+    has_children: bool,
     /// Set through a through relation, which can't create: its name, and the relation that can.
     refused: Option<(&'static str, &'static str)>,
 }
@@ -639,6 +641,7 @@ impl<M: Model> CreateBuilder<M> {
             parents: Vec::new(),
             recycle: Recycle::default(),
             after: Vec::new(),
+            has_children: false,
             refused: None,
         }
     }
@@ -654,6 +657,13 @@ impl<M: Model> CreateBuilder<M> {
     pub(crate) fn after(mut self, after: After<M>) -> Self {
         self.after.push(after);
         self
+    }
+
+    /// Creates or attaches related models with `after`, once inserted.
+    #[cfg(feature = "factory")]
+    pub(crate) fn after_children(mut self, after: After<M>) -> Self {
+        self.has_children = true;
+        self.after(after)
     }
 
     /// Sets `field` to `value`: a column (`Post::title`, `"Hello"`), or a `belongs_to`
@@ -707,15 +717,21 @@ impl<M: Model> CreateBuilder<M> {
         self
     }
 
-    /// The same values as an update of `model`.
-    pub(crate) fn into_update(self, model: &mut M) -> UpdateBuilder<'_, M> {
-        UpdateBuilder {
+    /// The same values as an update of `model`. An error if this creates related models too,
+    /// which the update would leave out.
+    pub(crate) fn into_update(self, model: &mut M) -> Result<UpdateBuilder<'_, M>> {
+        if !self.parents.is_empty() || self.has_children {
+            return Err(Error::InvalidQuery(
+                "`update_or_create` found a model to update, and an update can't create related models",
+            ));
+        }
+        Ok(UpdateBuilder {
             model,
             sets: self.draft.entries,
             increments: Vec::new(),
             assigns: self.hydrate,
             quiet: self.quiet,
-        }
+        })
     }
 
     /// Inserts the model and returns it as stored, with the relations assigned to it.
@@ -770,6 +786,7 @@ impl<M: Model> CreateBuilder<M> {
             parents: _,
             recycle: _,
             after: _,
+            has_children: _,
             refused: _,
         } = self;
         M::__prepare(&mut draft);
@@ -1097,6 +1114,7 @@ impl<M: Model, Q: ChildQuery, V: IntoCreates<Q::Related>> Nest<M, V> for Childre
     fn __nest(self, create: &mut CreateBuilder<M>, value: V) {
         let creates = value.__creates();
         let Self { method, relation } = self;
+        create.has_children = true;
         create.after.push(Box::new(move |mut model: M, recycle: Recycle| {
             Box::pin(async move {
                 let relation = relation();

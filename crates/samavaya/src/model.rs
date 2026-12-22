@@ -1297,16 +1297,20 @@ impl<M: Model> Builder<M, M::Db> {
     /// Updates the first matching model with `create`'s values, or inserts `create` when none
     /// matches, and returns the model.
     ///
+    /// An update creates no related models, so pass a `&` to a parent that exists, and create
+    /// children once this returns.
+    ///
     /// # Errors
     ///
-    /// Returns an error if a query or hook fails.
+    /// Returns an error if a query or hook fails, or, before writing anything, if a model
+    /// matches and `create` creates related models too.
     pub async fn update_or_create(&self, create: CreateBuilder<M>) -> Result<M>
     where
         M: Hooks,
     {
         match first_model(self.clone()).await? {
             Some(mut model) => {
-                create.into_update(&mut model).run().await?;
+                create.into_update(&mut model)?.run().await?;
                 Ok(model)
             }
             None => create.run().await,

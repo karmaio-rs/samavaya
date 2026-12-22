@@ -172,7 +172,7 @@ impl<M: Model + Hooks> Factory<M> {
         let children = children.__children();
         self.state(move |create, _| {
             let children = children.clone();
-            create.after(Box::new(move |model: M, recycle: Recycle| {
+            create.after_children(Box::new(move |model: M, recycle: Recycle| {
                 let query = relation(&model);
                 query.__create(model, relation_of::<M, Q::Related, F>(), children, recycle)
             }))
@@ -864,7 +864,7 @@ impl<M: Model + Hooks> CreateBuilder<M> {
             let query = relation(&model);
             query.__create(model, relation_of::<M, Q::Related, F>(), children, recycle)
         });
-        self.after(after)
+        self.after_children(after)
     }
 
     /// Recycles `models` in this create and the factories it uses, as [`Factory::recycle`] does.
