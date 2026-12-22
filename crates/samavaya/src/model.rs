@@ -971,18 +971,18 @@ pub mod __private {
 
     #[cfg(feature = "factory")]
     pub use super::factory::{ChildRows, HasQuery, Shared};
-    pub use super::morph::{MorphDef, MorphParent, MorphSlot, MorphVisitor};
+    pub use super::morph::{MorphDef, MorphParent, MorphSlot, MorphVisitor, NewMorphParent};
     pub use super::relation::RelationQuery;
     pub use super::relation::{
         AnyRelation, Definition, EagerMethod, ExistsMethod, ForeignKey, HasOneOrMany, Hop, Kind, Meta, MorphCondition,
-        NotHasOneOrMany, OfMany, Parent, Pivot, Present, Related, Slot, Through, ThroughHop, ThroughSpec, check_hop,
-        key_of, reader, relation_for, through, type_id_of,
+        NewParent, NotHasOneOrMany, OfMany, Parent, Pivot, Present, Related, Slot, Through, ThroughHop, ThroughSpec,
+        check_hop, key_of, reader, relation_for, through, type_id_of,
     };
     #[cfg(feature = "serde")]
     pub use super::serialize::{RelationKeys, SerdeRename, SerializeRelation};
     pub use super::write::{
         AssignMethod, Assigned, ChildQuery, Children, DraftValue, Field, IntoCreate, IntoCreates, Link, Nest,
-        NestedModel, Updatable, nested, set_morph_parent, set_parent,
+        NestedModel, Updatable, UpdateField, UpdateMethod, nested, set_morph_parent, set_parent,
     };
 
     /// Whether `names` are distinct, for `#[derive(Morph)]`'s compile-time check.

@@ -11,8 +11,8 @@ use samavaya_db::query_result::QueryResult;
 
 use super::__private::spread;
 use super::many_to_many::ManyToMany;
-use super::morph::{Morph, MorphDef, MorphOf, MorphParent, MorphQuery, MorphValue, MorphVisitor};
-use super::relation::{AnyRelation, Kind, Parent, ParentValue, Related, RelationQuery};
+use super::morph::{Morph, MorphDef, MorphOf, MorphParent, MorphQuery, MorphValue, MorphVisitor, NewMorphParent};
+use super::relation::{AnyRelation, Kind, NewParent, Parent, ParentValue, Related, RelationQuery};
 use super::{Hooks, Model, connection_of, events, key_of, target, with_trashed};
 use crate::backend::Dialect;
 use crate::backend::sealed::Sealed;
@@ -251,7 +251,7 @@ impl<M: Model + fmt::Debug> fmt::Debug for Changes<M> {
     }
 }
 
-/// What `create!` and `update!` write a field through: a column, or a `belongs_to` relation,
+/// What a create writes a field through: a column, or a `belongs_to` or `morph_to` relation,
 /// which sets the foreign key and the loaded relation. Not public API.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
@@ -261,6 +261,16 @@ impl<M: Model + fmt::Debug> fmt::Debug for Changes<M> {
 pub trait Field<M: Model, V> {
     fn __assign(self, value: V) -> Assigned<M>;
 }
+
+/// A [`Field`] an update writes too. It leaves out the values that create a parent first, such
+/// as a factory, which only a create runs. Not public API.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "an update can't write a `{V}` to this field",
+    label = "expected a value of the field's type, or for a `belongs_to` or `morph_to` field, a `&` to its model",
+    note = "only a create makes its parents; in an update, create the related model first and pass a `&` to it"
+)]
+pub trait UpdateField<M: Model, V>: Field<M, V> {}
 
 /// What sets an assigned relation on a model in memory.
 pub(crate) type Apply<M> = Box<dyn FnOnce(&mut M)>;
@@ -378,6 +388,13 @@ where
     }
 }
 
+impl<M: Model, T, V> UpdateField<M, V> for Column<M, T>
+where
+    T: IntoExpr<M::Db> + Clone + 'static,
+    V: FieldValue<T>,
+{
+}
+
 /// The assignment of `value` to a `belongs_to` relation.
 pub(crate) fn parent<M: Model, N: Model>(relation: &'static dyn AnyRelation<M, N>, value: Option<N>) -> Assigned<M> {
     let (column, value, apply) = relation.assignment(value);
@@ -390,17 +407,21 @@ pub(crate) fn parent<M: Model, N: Model>(relation: &'static dyn AnyRelation<M, N
     }
 }
 
-impl<M: Model, N: Model, V: ParentValue<N>> Field<M, V> for Parent<M, N> {
+impl<M: Model, N: Model, V: NewParent<N>> Field<M, V> for Parent<M, N> {
     fn __assign(self, value: V) -> Assigned<M> {
         value.__assign_parent(self.relation())
     }
 }
 
-impl<M: Model, E: Morph, V: MorphValue<E>> Field<M, V> for MorphParent<M, E> {
+impl<M: Model, N: Model, V: ParentValue<N>> UpdateField<M, V> for Parent<M, N> {}
+
+impl<M: Model, E: Morph, V: NewMorphParent<E>> Field<M, V> for MorphParent<M, E> {
     fn __assign(self, value: V) -> Assigned<M> {
         value.__assign_morph(self.definition())
     }
 }
+
+impl<M: Model, E: Morph, V: MorphValue<E>> UpdateField<M, V> for MorphParent<M, E> {}
 
 /// What a relation method returns, as an assignment reads it. Not public API.
 #[doc(hidden)]
@@ -408,14 +429,22 @@ pub trait AssignMethod<M: Model, V> {
     fn __assign<F: 'static>(value: V) -> Assigned<M>;
 }
 
-impl<M: Model, Q: RelationQuery, V: ParentValue<Q::Related>> AssignMethod<M, V> for Q {
+/// An [`AssignMethod`] an update takes too, as an [`UpdateField`]. Not public API.
+#[doc(hidden)]
+pub trait UpdateMethod<M: Model, V>: AssignMethod<M, V> {}
+
+impl<M: Model, Q: RelationQuery, V: NewParent<Q::Related>> AssignMethod<M, V> for Q {
     #[track_caller]
     fn __assign<F: 'static>(value: V) -> Assigned<M> {
         value.__assign_parent(super::relation::relation_of::<M, Q::Related, F>())
     }
 }
 
-impl<M: Model, E: Morph, V: MorphValue<E>> AssignMethod<M, V> for MorphQuery<M, E> {
+impl<M: Model, Q: RelationQuery, V: ParentValue<Q::Related>> UpdateMethod<M, V> for Q {}
+
+impl<M: Model, E: Morph, V: MorphValue<E>> UpdateMethod<M, V> for MorphQuery<M, E> {}
+
+impl<M: Model, E: Morph, V: NewMorphParent<E>> AssignMethod<M, V> for MorphQuery<M, E> {
     #[track_caller]
     fn __assign<F: 'static>(value: V) -> Assigned<M> {
         value.__assign_morph(super::morph::morph_of::<M, E, F>())
@@ -434,6 +463,14 @@ where
     fn __assign(self, value: V) -> Assigned<M> {
         Q::__assign::<F>(value)
     }
+}
+
+impl<M, Q, F, V> UpdateField<M, V> for F
+where
+    M: Model,
+    Q: UpdateMethod<M, V>,
+    F: Fn(&M) -> Q + Copy + 'static,
+{
 }
 
 /// Something columns can be set on: a create, a model update, or a query update. Fill structs
@@ -1379,19 +1416,12 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
     }
 
     /// Sets `field` to `value`: a column, or a `belongs_to` relation (`Post::user`, `&user`),
-    /// which sets its foreign key and loads it.
-    ///
-    /// # Panics
-    ///
-    /// If `value` is a factory, which creates a parent only in a create.
+    /// which sets its foreign key and loads it. The model must exist: a factory, which creates
+    /// one, works only in a create.
     #[track_caller]
-    pub fn set<F: Field<M, V>, V>(mut self, field: F, value: V) -> Self {
+    pub fn set<F: UpdateField<M, V>, V>(mut self, field: F, value: V) -> Self {
         let assigned = field.__assign(value);
-        assert!(
-            assigned.pending.is_none(),
-            "a factory sets `{}` only in a create; an update takes a model",
-            assigned.column
-        );
+        debug_assert!(assigned.pending.is_none(), "an `UpdateField` creates no parent");
         match (assigned.apply, assigned.value) {
             (Some(apply), _) => self.assigns.push(apply),
             (None, Some(value)) => {
@@ -1456,7 +1486,7 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
     }
 
     #[doc(hidden)]
-    pub fn __set<F: Field<M, V>, V>(self, field: impl FnOnce(&M::Columns) -> F, value: V) -> Self {
+    pub fn __set<F: UpdateField<M, V>, V>(self, field: impl FnOnce(&M::Columns) -> F, value: V) -> Self {
         self.set(field(M::__columns()), value)
     }
 

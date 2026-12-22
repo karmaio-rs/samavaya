@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use super::faker::Faker;
 use super::many_to_many::{JoinValues, ManyToMany};
-use super::morph::{Morph, MorphDef, MorphOf, MorphValue};
-use super::relation::{AnyRelation, Kind, ParentValue, RelationQuery, relation_of};
+use super::morph::{Morph, MorphDef, MorphOf, NewMorphParent};
+use super::relation::{AnyRelation, Kind, NewParent, RelationQuery, relation_of};
 use super::write::{
     After, Assigned, CreateBuilder, CreateMany, IntoCreate, PendingParent, Recycle, parent, store_children,
 };
@@ -101,6 +101,34 @@ type Callback<M> = Rc<dyn Fn(M) -> Boxed<'static, Result<()>>>;
 /// # #[factory(Tag)] pub struct TagFactory;
 /// # impl TagFactory { fn definition(_: &mut Faker) -> CreateBuilder<Tag> { create!(Tag {}) } }
 /// let user = User::factory().has(User::posts, Tag::factory().count(3));
+/// ```
+///
+/// A factory in a relation field creates the parent, so it works in a create but not in an
+/// update, which takes a model that exists:
+///
+/// ```compile_fail
+/// # use samavaya::model::{BelongsTo, CreateBuilder, Faker, create, factory, model, update};
+/// # #[model] pub struct User { pub id: i64 }
+/// # #[factory(User)] pub struct UserFactory;
+/// # impl UserFactory { fn definition(_: &mut Faker) -> CreateBuilder<User> { create!(User {}) } }
+/// # #[model] pub struct Post { pub id: i64, pub user_id: i64, pub user: BelongsTo<User> }
+/// async fn example(mut post: Post) -> samavaya::Result<()> {
+///     update!(post { user: User::factory() }).await
+/// }
+/// ```
+///
+/// ```
+/// # use samavaya::model::{BelongsTo, CreateBuilder, Faker, create, factory, model, update};
+/// # #[model] pub struct User { pub id: i64 }
+/// # #[factory(User)] pub struct UserFactory;
+/// # impl UserFactory { fn definition(_: &mut Faker) -> CreateBuilder<User> { create!(User {}) } }
+/// # #[model] pub struct Post { pub id: i64, pub user_id: i64, pub user: BelongsTo<User> }
+/// async fn example(mut post: Post) -> samavaya::Result<()> {
+///     let user = User::factory().create().await?;
+///     update!(post { user: &user }).await?;
+///     create!(Post { user: User::factory() }).await?;
+///     Ok(())
+/// }
 /// ```
 pub struct Factory<M: Model> {
     definition: fn(&mut Faker) -> CreateBuilder<M>,
@@ -440,24 +468,14 @@ fn pending_morph<M: Model, E: Morph, N: MorphOf<E> + Hooks>(
 }
 
 /// A factory in a `belongs_to` field creates the parent first, in the create's transaction.
-impl<N: Model + Hooks> ParentValue<N> for Factory<N> {
-    #[track_caller]
-    fn __parent(self) -> Option<N> {
-        panic!("a factory sets a relation only in a create")
-    }
-
+impl<N: Model + Hooks> NewParent<N> for Factory<N> {
     fn __assign_parent<M: Model>(self, relation: &'static dyn AnyRelation<M, N>) -> Assigned<M> {
         pending_parent(relation, Source::Each(self))
     }
 }
 
 /// A factory in a `morph_to` field creates the parent first, in the create's transaction.
-impl<E: Morph, N: MorphOf<E> + Hooks> MorphValue<E> for Factory<N> {
-    #[track_caller]
-    fn __morph(self) -> Option<E> {
-        panic!("a factory sets a relation only in a create")
-    }
-
+impl<E: Morph, N: MorphOf<E> + Hooks> NewMorphParent<E> for Factory<N> {
     fn __assign_morph<M: Model>(self, definition: &'static MorphDef<M, E>) -> Assigned<M> {
         pending_morph(definition, Source::Each(self))
     }
@@ -481,15 +499,7 @@ impl<N: Model> Clone for Shared<N> {
     }
 }
 
-impl<N: Model + Hooks> ParentValue<N> for Shared<N> {
-    #[track_caller]
-    fn __parent(self) -> Option<N> {
-        match self.0 {
-            SharedParent::Model(model) => Some(model),
-            SharedParent::Factory(_) => panic!("a factory sets a relation only in a create"),
-        }
-    }
-
+impl<N: Model + Hooks> NewParent<N> for Shared<N> {
     fn __assign_parent<M: Model>(self, relation: &'static dyn AnyRelation<M, N>) -> Assigned<M> {
         match self.0 {
             SharedParent::Model(model) => parent(relation, Some(model)),
@@ -498,15 +508,7 @@ impl<N: Model + Hooks> ParentValue<N> for Shared<N> {
     }
 }
 
-impl<E: Morph, N: MorphOf<E> + Hooks> MorphValue<E> for Shared<N> {
-    #[track_caller]
-    fn __morph(self) -> Option<E> {
-        match self.0 {
-            SharedParent::Model(model) => Some(model.__into_morph()),
-            SharedParent::Factory(_) => panic!("a factory sets a relation only in a create"),
-        }
-    }
-
+impl<E: Morph, N: MorphOf<E> + Hooks> NewMorphParent<E> for Shared<N> {
     fn __assign_morph<M: Model>(self, definition: &'static MorphDef<M, E>) -> Assigned<M> {
         match self.0 {
             SharedParent::Model(model) => definition.assignment(Some(model.__into_morph())),

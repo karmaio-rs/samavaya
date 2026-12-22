@@ -140,34 +140,24 @@ pub(crate) fn expand(args: Args, item: ItemStruct) -> syn::Result<TokenStream> {
             }
         }
 
-        impl #m::ParentValue<#model> for #ident {
-            #[track_caller]
-            fn __parent(self) -> ::core::option::Option<#model> {
-                #m::ParentValue::__parent(self.0)
-            }
-
+        impl #p::NewParent<#model> for #ident {
             fn __assign_parent<__M: #m::Model>(
                 self,
                 relation: &'static dyn #p::AnyRelation<__M, #model>,
             ) -> #p::Assigned<__M> {
-                #m::ParentValue::__assign_parent(self.0, relation)
+                #p::NewParent::__assign_parent(self.0, relation)
             }
         }
 
-        impl<__E: #m::Morph> #m::MorphValue<__E> for #ident
+        impl<__E: #m::Morph> #p::NewMorphParent<__E> for #ident
         where
             #model: #m::MorphOf<__E>,
         {
-            #[track_caller]
-            fn __morph(self) -> ::core::option::Option<__E> {
-                #m::MorphValue::__morph(self.0)
-            }
-
             fn __assign_morph<__M: #m::Model>(
                 self,
                 definition: &'static #p::MorphDef<__M, __E>,
             ) -> #p::Assigned<__M> {
-                #m::MorphValue::__assign_morph(self.0, definition)
+                #p::NewMorphParent::__assign_morph(self.0, definition)
             }
         }
 

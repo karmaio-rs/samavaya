@@ -124,7 +124,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         impl<M> ::core::marker::Copy for #columns_struct<M> {}
 
-        /// `create!` sets the whole value.
+        /// `create!` and `update!` set the whole value.
         impl<M, V> #krate::model::__private::Field<M, V> for #columns_struct<M>
         where
             M: #krate::model::Model,
@@ -134,6 +134,14 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             fn __assign(self, value: V) -> #krate::model::__private::Assigned<M> {
                 #krate::model::__private::Field::__assign(self.__whole, value)
             }
+        }
+
+        impl<M, V> #krate::model::__private::UpdateField<M, V> for #columns_struct<M>
+        where
+            M: #krate::model::Model,
+            #name: #krate::db::IntoExpr<<M as #krate::model::Model>::Db>,
+            V: #krate::model::FieldValue<#name>,
+        {
         }
 
         impl<M: #krate::model::Model> #krate::model::ColumnList<M> for #columns_struct<M> {

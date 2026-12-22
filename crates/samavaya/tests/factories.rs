@@ -422,13 +422,6 @@ async fn parents() -> Result<()> {
         .create()
         .await?;
     assert_eq!(count("fa_videos").await?, videos_before + 1);
-
-    // A factory can't set a relation in an update.
-    let mut post = post;
-    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = samavaya::model::update!(post { user: User::factory() });
-    }));
-    assert!(panic.is_err());
     Ok(())
 }
 

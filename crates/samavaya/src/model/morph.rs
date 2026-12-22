@@ -945,16 +945,35 @@ impl<M: Model, E: Morph, T> fmt::Debug for MorphOfType<M, E, T> {
 
 /// A model assigned to a `MorphTo`: `&post`, or `None` (`Option<&Post>`) when its columns are
 /// nullable.
-pub trait MorphValue<E: Morph> {
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't one of `{E}`'s models that exists",
+    label = "expected a `&` to one of `{E}`'s models",
+    note = "only a create makes its parents; in an update, create the model first and pass a `&` to it"
+)]
+pub trait MorphValue<E: Morph>: NewMorphParent<E> {
     #[doc(hidden)]
     fn __morph(self) -> Option<E>;
+}
 
-    /// The assignment of `self` to `definition`: a factory's creates its parent first.
-    #[doc(hidden)]
-    fn __assign_morph<M: Model>(self, definition: &'static MorphDef<M, E>) -> super::write::Assigned<M>
-    where
-        Self: Sized,
-    {
+/// What a create sets a `MorphTo` to: a [`MorphValue`], or something that creates the parent
+/// first. Not public API.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be the model of `{E}` this relation refers to",
+    label = "expected a `&` to one of `{E}`'s models, or a factory of one"
+)]
+pub trait NewMorphParent<E: Morph> {
+    fn __assign_morph<M: Model>(self, definition: &'static MorphDef<M, E>) -> super::write::Assigned<M>;
+}
+
+impl<E: Morph, T: MorphOf<E>> NewMorphParent<E> for &T {
+    fn __assign_morph<M: Model>(self, definition: &'static MorphDef<M, E>) -> super::write::Assigned<M> {
+        definition.assignment(self.__morph())
+    }
+}
+
+impl<E: Morph, T: MorphOf<E>> NewMorphParent<E> for Option<&T> {
+    fn __assign_morph<M: Model>(self, definition: &'static MorphDef<M, E>) -> super::write::Assigned<M> {
         definition.assignment(self.__morph())
     }
 }

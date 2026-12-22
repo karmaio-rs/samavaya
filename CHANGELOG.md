@@ -41,6 +41,7 @@ What kavi's database integration needs.
 - The MySQL driver decodes unsigned integer columns into the signed integer types, failing for a value they can't hold, so a column reads into the same Rust type on every backend.
 - **Breaking:** `model::Timestamp` has a required `now_with_precision(digits)`; `now()` is provided and keeps microseconds.
 - **Breaking:** `Blueprint::timestamps()` returns `Timestamps`, so a closure `|t| t.timestamps()` needs braces: `|t| { t.timestamps(); }`.
+- **Breaking:** a factory in a relation field of `update!`, or given to `UpdateBuilder::set`, fails to compile; it used to panic. An update takes a model that exists.
 - `db::after_commit` work keeps the registering scope's sticky reads, `read_from_writer` and muted events, not only its default connection.
 
 ## [0.1.0] - 2026-12-19

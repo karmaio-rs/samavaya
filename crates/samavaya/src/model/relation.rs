@@ -3127,17 +3127,41 @@ impl<M: Model, N: Model> Copy for Parent<M, N> {}
 
 /// A value assigned to a `belongs_to`: `&user`, or `None` (`Option<&User>`) when its foreign key
 /// is nullable.
-pub trait ParentValue<N> {
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't a `{N}` that exists",
+    label = "expected a `&{N}`",
+    note = "only a create makes its parents; in an update, create the `{N}` first and pass a `&` to it"
+)]
+pub trait ParentValue<N: Model>: NewParent<N> {
     #[doc(hidden)]
     fn __parent(self) -> Option<N>;
+}
 
-    /// The assignment of `self` to `relation`: a factory's creates its parent first.
-    #[doc(hidden)]
-    fn __assign_parent<M: Model>(self, relation: &'static dyn AnyRelation<M, N>) -> super::write::Assigned<M>
-    where
-        Self: Sized,
-        N: Model,
-    {
+/// What a create sets a `belongs_to` to: a [`ParentValue`], or something that creates the
+/// parent first. Not public API.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be the `{N}` this relation refers to",
+    label = "expected a `&{N}`, or a factory of one"
+)]
+pub trait NewParent<N: Model> {
+    fn __assign_parent<M: Model>(self, relation: &'static dyn AnyRelation<M, N>) -> super::write::Assigned<M>;
+}
+
+impl<N: Model> NewParent<N> for &N {
+    fn __assign_parent<M: Model>(self, relation: &'static dyn AnyRelation<M, N>) -> super::write::Assigned<M> {
+        super::write::parent(relation, self.__parent())
+    }
+}
+
+impl<N: Model> NewParent<N> for Option<&N> {
+    fn __assign_parent<M: Model>(self, relation: &'static dyn AnyRelation<M, N>) -> super::write::Assigned<M> {
+        super::write::parent(relation, self.__parent())
+    }
+}
+
+impl<N: Model, J> NewParent<N> for &Joined<N, J> {
+    fn __assign_parent<M: Model>(self, relation: &'static dyn AnyRelation<M, N>) -> super::write::Assigned<M> {
         super::write::parent(relation, self.__parent())
     }
 }
