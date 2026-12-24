@@ -6,56 +6,43 @@ The project follows [Semantic Versioning](https://semver.org/). Before 1.0, brea
 
 ## [Unreleased]
 
-What kavi's database integration needs.
+## [0.2.0] - 2026-12-24
+
+Richer model writes, a fuller schema builder and some bugfixes. Requires Karmaio 0.3.
 
 ### Added
 
-- `db::Scope` captures the ambient scope (default connection, transactions, sticky reads and the rest) and runs a future in it, to carry it into spawned tasks; `without_transactions` drops its transactions.
-- `Model::SNAKE_NAME`, the model's snake_case name, which `#[model(morph = "..")]` doesn't change.
-- `Model::key_column()`, the key as a typed column qualified by the table, for conditions such as `Post::key_column().ne(id)`.
-- `RelationQuery::into_query`, the related models' query for a `Builder` or a `ManyToMany`.
-- `with_trashed()` on every model's query, so code generic over models can include soft-deleted rows; on a model without soft deletes it changes nothing.
-- `Error::downcast_other` and `downcast_other_ref` return an application error passed to `Error::other`, also from inside `AfterCommit`.
-- `AnyConnectOptions::host` and `port`, which replace the URL's, for example to reach a read replica.
-- Schema table options: `temporary()`, a table `comment()` (when creating or altering), and MySQL's `engine()`, `charset()` and `collation()` (when creating).
-- Schema column placement on MySQL and MariaDB: `after()`, `first()` and `Blueprint::after(column, ..)` for a group of columns.
-- `starting_value(n)` for an auto-incrementing column's first value, on every backend.
-- Column `collation()` on every backend and `charset()` on MySQL and MariaDB, reported by `ColumnInfo::collation`.
-- `IndexDefinition::using(method)` for an index method, such as `gin` on Postgres, and `ColumnDefinition::using(sql)` to convert values when `change()` changes a Postgres column's type.
-- Full-text indexes for `db::search`: `full_text()`, `drop_full_text()` and `IndexDefinition::language()`. On Postgres the index covers the expression a search writes; SQLite leaves them out. `IndexInfo::full_text` reports them.
-- `unsigned()` for integer columns on MySQL and MariaDB.
-- `Pools::time_precision(digits)` sets how many fractional digits of seconds a connection's times keep: its new time columns default to it, and models cut their managed timestamps to it. `precision()` on a time column, and on `timestamps()`, overrides it.
-- MySQL index hints: `use_index`, `force_index` and `ignore_index` on queries for MySQL, MariaDB and `Any`, written into reads and updates of the query's table. On `Any`, other databases leave them out.
-- `insert_or_replace` and `insert_or_replace_using`, which delete the rows an insert conflicts with before inserting (`REPLACE` on MySQL and MariaDB, `INSERT OR REPLACE` on SQLite), and `insert_or_replace_returning` on SQLite and MariaDB. Postgres has none; `upsert` updates the conflicting row instead.
-- A create as the parent of another: `create!(Post { user: create!(User { name }) })`, and the same for `morph_to` fields and `CreateBuilder::set`. It runs first, in the same transaction.
-- Children from a list built at run time: a child relation field of `create!` takes an array or a `Vec` of creates, and `CreateBuilder::children` any iterator of them. Children given to one relation in several calls add up.
-- Fill structs for join rows: `#[derive(Fill)]` with `#[samavaya(joins = Membership)]`, spread as `joined!(Membership { level, ..input })`, and the `JoinFill` trait it implements.
-- `JoinValues::set` and `JoinValues::fill`, to build `joined!` values in steps.
-- `#[samavaya(sometimes)]` on a field of a `Fill` struct writes its column only when the field holds a value, for updates that send only what changed. It takes an `Option`, or a type that implements the new `OptionalValue`.
-- `db::Text<T>`, the driver's wrapper for a value stored as text through `Display` and `FromStr`, such as an `IpAddr`. With the `serde` feature it serializes as the same text, so models can hold it.
-- The `IndexHints` and `Replace` capability traits, which the backends with those features implement.
+- `db::Scope` carries the default connection, transactions and sticky reads into spawned tasks.
+- `create!` takes another create as a parent, and arrays or `Vec`s of creates as children.
+- `#[derive(Fill)]` works for join rows, and `#[samavaya(sometimes)]` skips a column when its field holds no value.
+- `insert_or_replace` on MySQL, MariaDB and SQLite, and `use_index`, `force_index` and `ignore_index` on MySQL and MariaDB.
+- Schema tables: `temporary()`, `comment()`, `engine()`, `charset()` and `collation()`.
+- Schema columns: `after()`, `first()`, `unsigned()`, `starting_value()`, `charset()`, `collation()` and `precision()`. `Pools::time_precision` sets the precision for a whole connection.
+- Schema indexes: `full_text()` for `db::search`, and `using()` to choose an index method.
+- `db::Text<T>` stores a value as text through `Display` and `FromStr`, such as an `IpAddr`.
+- For code generic over models: `Model::SNAKE_NAME`, `Model::key_column()`, `RelationQuery::into_query`, and `with_trashed()` on every model's query.
+- `Error::downcast_other` and `downcast_other_ref` return the application error passed to `Error::other`.
+- `AnyConnectOptions::host` and `port` replace the URL's.
+
+### Changed (breaking)
+
+- `samavaya` needs a backend feature to compile: `postgres`, `mysql`, `sqlite` or `sqlite-unbundled`.
+- `samavaya::prelude` no longer exports `Error`, `Result` and `Json`. Use `samavaya::Error`, `samavaya::Result` and `samavaya::db::Json`.
+- `samavaya::Error` is no longer `Send` or `Sync`, so `Error::Other` can hold errors that aren't.
+- Fields named beside a fill struct win over its fields, as in a struct literal: `create!(Post { user_id: user.id, ..input })` keeps `user.id`.
+- `Blueprint::timestamps()` returns `Timestamps`, so a closure needs braces: `|t| { t.timestamps(); }`.
+- `Pools::read` returns an error, rather than panicking, when the replica's backend isn't the writer's.
+- A factory in a relation field of `update!` fails to compile. It used to panic.
+- Hand-written trait implementations: `Model` requires `SNAKE_NAME` and `FromRow`, `RelationQuery` requires `into_query`, and `model::Timestamp` requires `now_with_precision`.
 
 ### Changed
 
-- **Breaking:** `Error::Other` holds a `Box<dyn std::error::Error>`, which needn't be `Send`, so errors holding `Rc`s can pass through samavaya; `samavaya::Error` is no longer `Send` or `Sync`.
-- **Breaking:** `Pools::read` returns an error, rather than panicking, when the replica's backend isn't the writer's.
-- **Breaking:** `Model` has a new required constant, `SNAKE_NAME` (generated by `#[model]`), and `RelationQuery` a new required method, `into_query`.
-- **Breaking:** `Model` requires `FromRow` for its backend's rows, which `#[model]` already implements, so code generic over `M: Model` can call `get`, `first` and `sole` on a model query without naming `FromRow`.
-- **Breaking:** `samavaya::prelude` no longer exports `Error`, `Result` and `Json`, so it can be glob-imported beside other preludes that do; use `samavaya::Error`, `samavaya::Result` and `samavaya::db::Json`.
-- **Breaking:** `samavaya` fails to compile, with a message naming the backend features, unless `postgres`, `mysql` or `sqlite` (or `sqlite-unbundled`) is enabled. Before, a build without one left out `db` and `model`, so code using them failed far from the cause; `crypt` and `hash` alone no longer build.
-- **Breaking:** on MySQL and MariaDB, `id()`, the `increments` columns, `foreign_id()` and the id columns of `morphs()` are `UNSIGNED`. MySQL foreign keys need matching signedness, so a new `foreign_id()` referencing a key created by 0.1 needs a signed column instead (`big_integer`).
-- The MySQL driver decodes unsigned integer columns into the signed integer types, failing for a value they can't hold, so a column reads into the same Rust type on every backend.
-- **Breaking:** `model::Timestamp` has a required `now_with_precision(digits)`; `now()` is provided and keeps microseconds.
-- **Breaking:** `Blueprint::timestamps()` returns `Timestamps`, so a closure `|t| t.timestamps()` needs braces: `|t| { t.timestamps(); }`.
-- **Breaking:** in `create!` and `update!`, fields named beside a fill struct win over its fields, as in a struct literal: `create!(Post { user_id: user.id, ..input })` keeps `user.id` when `input` has a `user_id` too. The fill struct used to win.
-- In an update, a later write to a column replaces an earlier one, except that several increments and decrements of it add up: `update!(post { views += 5, views -= 2 })` adds 3. On a model, writing a column twice sent it twice; on a query, only the last increment applied.
-- **Breaking:** a factory in a relation field of `update!`, or given to `UpdateBuilder::set`, fails to compile; it used to panic. An update takes a model that exists.
-- `update!` on a query that sets no column, such as from a fill struct with every field left out, runs no query and returns 0. It was an error, or changed only `updated_at` on models that have it.
-- A create makes at most one model through a `has_one`; a longer list is an error.
-- `CreateBuilder::set` with a factory panics at once, rather than when awaited, if the relation isn't a `belongs_to` or `morph_to`.
-- The compile error for a foreign key missing from a `create!` says that `..` leaves it to a relation.
-- `update_or_create` returns an error when it finds a model and its create also creates related models. It used to update the model and silently leave them out.
-- `db::after_commit` work keeps the registering scope's sticky reads, `read_from_writer` and muted events, not only its default connection.
+- Several increments of one column in an `update!` add up, and otherwise the last write to a column wins.
+- An `update!` on a query that sets no column runs no query and returns 0.
+- `update_or_create` returns an error, rather than leaving out related creates, when it finds an existing model.
+- Creating more than one model through a `has_one` is an error.
+- The MySQL driver decodes unsigned columns into signed integers, and fails for values that don't fit.
+- `db::after_commit` work keeps the sticky reads, `read_from_writer` and muted events of the scope that registered it.
 
 ## [0.1.0] - 2026-12-19
 
@@ -71,5 +58,6 @@ First alpha release of `samavaya`, `samavaya-db` and `samavaya-macros`.
 - Numbered, simple and cursor pagination.
 - Optional features: `schema`, `migrate`, `serde`, `factory`, `seeders`, `crypt`, `hash`, `tls`, and integrations for common value types.
 
-[Unreleased]: https://github.com/karmaio-rs/samavaya/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/karmaio-rs/samavaya/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/karmaio-rs/samavaya/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/karmaio-rs/samavaya/releases/tag/v0.1.0

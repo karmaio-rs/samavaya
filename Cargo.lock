@@ -1347,7 +1347,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "samavaya"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "samavaya-db"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "bigdecimal",
@@ -1404,7 +1404,7 @@ dependencies = [
 
 [[package]]
 name = "samavaya-macros"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",

@@ -66,8 +66,8 @@ seeders = ["dep:inventory"]
 
 [dependencies]
 # Released in lockstep: always the exact same version.
-samavaya-db = { path = "../samavaya-db", version = "=0.1.0" }
-samavaya-macros = { path = "../samavaya-macros", version = "=0.1.0" }
+samavaya-db = { path = "../samavaya-db", version = "=0.2.0" }
+samavaya-macros = { path = "../samavaya-macros", version = "=0.2.0" }
 
 karmaio = { workspace = true, features = ["sync"] }
 thiserror = { workspace = true }
