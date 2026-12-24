@@ -297,7 +297,7 @@ impl Migrator {
     #[must_use]
     #[allow(
         clippy::should_implement_trait,
-        reason = "decision 0015 names the list API `add`; migrators don't sum"
+        reason = "`add` is the list API's name; migrators don't sum"
     )]
     pub fn add(mut self, migration: Migration) -> Self {
         self.migrations.push(migration);

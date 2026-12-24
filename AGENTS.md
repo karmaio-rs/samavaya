@@ -38,8 +38,6 @@ This is a multi-package cargo workspace. The standard cargo commands work.
 - Lint each type integration with each backend: `cargo hack --each-feature --features postgres clippy --all-targets -- -D warnings`, and likewise with `mysql` and `sqlite`
 - Test: `cargo test --workspace --all-features`
 
-Like kavi, the workspace patches `karmaio` to a sibling checkout at `../karmaio/karmaio` (`[patch.crates-io]`), so samavaya can track unreleased karmaio changes. Cargo shows that checkout's own compiler warnings; only diagnostics under `crates/` are samavaya's.
-
 ### Database-backed tests
 
 Integration tests read connection URLs from environment variables and skip a backend whose variable is unset:

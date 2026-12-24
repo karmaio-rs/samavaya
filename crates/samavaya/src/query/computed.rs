@@ -113,7 +113,7 @@ pub trait Numeric: Scalar + sealed::Numeric {
     type Sum: Clone + 'static;
 }
 
-// A newtype over a number is a number, and over a date or time is one too (decision 0018).
+// A newtype over a number is a number, and over a date or time is one too.
 
 #[diagnostic::do_not_recommend]
 impl<T> sealed::Numeric for T

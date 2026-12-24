@@ -744,7 +744,9 @@ dependencies = [
 
 [[package]]
 name = "karmaio"
-version = "0.2.1"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "214a4bf9073e600c913979b4c337dec9a08ef79366cd301ece8afc506cb5a0ff"
 dependencies = [
  "bytes",
  "io-uring",

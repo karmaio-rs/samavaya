@@ -24,8 +24,8 @@ proc-macro = true
 serde = []
 
 [dependencies]
-proc-macro2 = "1.0.91"
-quote = "1.0.35"
+proc-macro2 = "1.0"
+quote = "1.0"
 syn = { version = "3", features = ["full"] }
 
 [lints]

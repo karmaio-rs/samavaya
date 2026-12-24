@@ -23,7 +23,7 @@ impl Database for Any {
     type ArgumentBuffer = AnyArguments;
     type Statement = AnyStatement;
     // A `Pool` needs one sharing policy, but SQLite connections are pooled process-wide and
-    // Postgres and MySQL connections per core (decision 0003). `AnyPool` wraps the backend's own
+    // Postgres and MySQL connections per core. `AnyPool` wraps the backend's own
     // pool instead.
     type PoolSharing = crate::pool::Unpooled;
 

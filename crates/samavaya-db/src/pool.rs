@@ -1,4 +1,4 @@
-// Ported from SQLx: sqlx-core/src/pool/mod.rs, reworked for per-core pools (decision 0003).
+// Ported from SQLx: sqlx-core/src/pool/mod.rs, reworked for per-core pools.
 
 //! Connection pools.
 //!

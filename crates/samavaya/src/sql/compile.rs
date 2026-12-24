@@ -812,8 +812,8 @@ impl<DB: Sealed> Compiler<'_, DB> {
     }
 
     fn lock(&mut self, lock: &Lock) -> Result {
-        // SQLite locks the whole database for a write transaction (decision 0002's
-        // `BEGIN IMMEDIATE`) and has no row locks.
+        // SQLite locks the whole database for a write transaction (`BEGIN IMMEDIATE`) and has
+        // no row locks.
         if self.dialect == Dialect::Sqlite {
             return Ok(());
         }

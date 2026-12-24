@@ -199,7 +199,7 @@ impl SqliteConnectOptions {
         // requiring a `vacuum` command to be executed to actually apply the new `auto_vacuum` setting.
         pragmas.replace("auto_vacuum".into(), None);
 
-        // samavaya defaults to WAL (decision 0002), unlike SQLx, which leaves the journal mode
+        // samavaya defaults to WAL, unlike SQLx, which leaves the journal mode
         // alone. WAL is a persistent setting of the database file; switching into it takes an
         // exclusive lock that `sqlite3_busy_timeout()` does not wait on, which can only fail if
         // another connection uses the file while a database is first converted.

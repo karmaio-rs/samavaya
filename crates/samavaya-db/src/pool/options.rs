@@ -1,4 +1,4 @@
-// Ported from SQLx: sqlx-core/src/pool/options.rs, reworked for per-core pools (decision 0003).
+// Ported from SQLx: sqlx-core/src/pool/options.rs, reworked for per-core pools.
 
 //! Configuration for a [`Pool`].
 
