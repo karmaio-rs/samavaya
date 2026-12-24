@@ -169,11 +169,16 @@ impl<DB: Backend> Drop for TestDb<DB> {
 
 /// Runs `test` with a fresh namespace. Skips it when the backend is not configured.
 pub(crate) fn with_db<DB: Backend>(test: impl AsyncFnOnce(&TestDb<DB>)) {
+    with_db_on(karmaio::RuntimeBuilder::new(), test);
+}
+
+/// Like [`with_db`], on a runtime built by `runtime`.
+pub(crate) fn with_db_on<DB: Backend>(runtime: karmaio::RuntimeBuilder, test: impl AsyncFnOnce(&TestDb<DB>)) {
     let Some(db) = TestDb::<DB>::new() else {
         eprintln!("skipped: {} is not configured", DB::NAME);
         return;
     };
-    run(test(&db));
+    runtime.build().expect("runtime").block_on(test(&db));
 }
 
 /// Runs `test` with a connection to a fresh namespace, then closes it.

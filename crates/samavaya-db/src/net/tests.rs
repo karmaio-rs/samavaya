@@ -209,6 +209,79 @@ fn connect_tcp_reports_refused_connections() {
     });
 }
 
+/// Runs `future` on a runtime whose receives share a single pooled buffer.
+#[cfg(target_os = "linux")]
+fn run_with_one_pooled_buffer<F: Future>(future: F) -> F::Output {
+    karmaio::RuntimeBuilder::new()
+        .buffer_pool_size(1)
+        .build()
+        .expect("runtime")
+        .block_on(future)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recv_continues_when_the_buffer_pool_is_empty() {
+    run_with_one_pooled_buffer(async {
+        let (listener, addr) = listen().await;
+        let mut peers = Vec::new();
+        let mut sockets = Vec::new();
+        for _ in 0..16 {
+            sockets.push(socket(
+                Transport::connect_tcp("127.0.0.1", addr.port()).await.expect("connect"),
+            ));
+            peers.push(listener.accept().await.expect("accept").0);
+        }
+
+        // The second round checks that a socket keeps working after it found the pool empty.
+        for _ in 0..2 {
+            for peer in &mut peers {
+                send(peer, frame(&pattern(5000))).await;
+                send(peer, frame(b"second")).await;
+            }
+
+            // Submitted together, so they complete before the one buffer comes back.
+            let receives: Vec<_> = sockets
+                .drain(..)
+                .map(|mut socket| {
+                    spawn_local(async move {
+                        assert_eq!(socket.recv().await.expect("first frame"), pattern(5000));
+                        assert_eq!(socket.recv().await.expect("second frame"), &b"second"[..]);
+                        socket
+                    })
+                })
+                .collect();
+            for receive in receives {
+                sockets.push(receive.await.expect("receive"));
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recv_resumes_after_a_dropped_future_when_the_buffer_pool_is_empty() {
+    run_with_one_pooled_buffer(async {
+        let (listener, addr) = listen().await;
+        let server = spawn_local(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (mut other, _) = listener.accept().await.expect("accept");
+            send(&mut other, b"x".to_vec()).await;
+            sleep(STALL).await;
+            send_split_frame(&mut stream).await;
+        });
+
+        let mut socket = socket(Transport::connect_tcp("127.0.0.1", addr.port()).await.expect("connect"));
+        // Holds the pool's only buffer, so every receive on `socket` finds the pool empty.
+        let other = karmaio::net::tcp::TcpStream::connect(addr).await.expect("connect");
+        let lease = other.recv_managed(0).await.expect("managed receive").expect("a buffer");
+
+        assert_recv_resumes(&mut socket).await;
+        server.await.expect("server");
+        drop(lease);
+    });
+}
+
 /// A Unix socket path unique to this process and test, removed when dropped.
 #[cfg(unix)]
 struct SocketPath(std::path::PathBuf);

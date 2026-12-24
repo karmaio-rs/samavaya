@@ -3,7 +3,7 @@
 use samavaya_db::{Connection, Row, query_scalar, raw_sql};
 
 use super::DB;
-use crate::{Backend, ddl, with_conn, with_db};
+use crate::{Backend, ddl, with_conn, with_db, with_db_on};
 
 #[test]
 fn connects_pings_and_closes() {
@@ -72,5 +72,31 @@ fn raw_sql_runs_every_statement_of_a_batch() {
             .expect("fetch");
         let bodies: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
         assert_eq!(bodies, ["x", "c"]);
+    });
+}
+
+/// On Linux, sockets receive into buffers from a pool that the whole runtime shares. More of them
+/// can have input at once than it has buffers.
+#[test]
+fn many_connections_share_a_small_receive_buffer_pool() {
+    with_db_on::<DB>(karmaio::RuntimeBuilder::new().buffer_pool_size(1), async |db| {
+        let mut tasks = Vec::new();
+        for id in 0..16_i64 {
+            let mut conn = db.connect().await;
+            tasks.push(karmaio::runtime::spawn_local(async move {
+                for n in 0..50_i64 {
+                    let got: i64 = query_scalar(DB::sql("SELECT ?"))
+                        .bind(id * 1000 + n)
+                        .fetch_one(&mut conn)
+                        .await
+                        .expect("query");
+                    assert_eq!(got, id * 1000 + n);
+                }
+                conn.close().await.expect("close");
+            }));
+        }
+        for task in tasks {
+            task.await.expect("task");
+        }
     });
 }

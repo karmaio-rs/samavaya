@@ -1,12 +1,16 @@
 //! A framed protocol connection whose operations survive dropped futures.
 
-use std::io;
+use std::{error::Error, io};
 
 use bytes::BytesMut;
 #[cfg(feature = "tls")]
 use karmaio::tls::{TlsConnector, rustls::pki_types::ServerName};
 use karmaio::{
-    io::framed::{Decoder, Encoder, Framed, FramedRead, FramedWrite},
+    buf::{BufResult, IoBufMut, IoVectoredBufMut},
+    io::{
+        AsyncRead,
+        framed::{Decoder, Encoder, FramedRead, FramedReadParts, FramedWrite},
+    },
     stream::{Sink, Stream},
 };
 
@@ -26,13 +30,9 @@ const READ_CAPACITY: usize = 8 * 1024;
 /// Outbound messages are encoded straight into [`write_buffer_mut`](Self::write_buffer_mut) and
 /// sent by [`flush`](Self::flush).
 pub(crate) struct Socket<D> {
-    framed: Framed<ReadHalf, WriteHalf, D, Raw>,
-    #[cfg(feature = "tls")]
-    #[cfg_attr(
-        not(any(test, feature = "mysql")),
-        expect(dead_code, reason = "read by `upgrade_tls`, which MySQL uses")
-    )]
-    max_buffer: usize,
+    /// Always present, except while [`restart_reader`](Self::restart_reader) rebuilds it.
+    reader: Option<FramedRead<Reader, D>>,
+    writer: FramedWrite<WriteHalf, Raw>,
 }
 
 impl<D> Socket<D> {
@@ -42,40 +42,41 @@ impl<D> Socket<D> {
     /// message fails with `InvalidData`.
     pub(crate) fn new(transport: Transport, decoder: D, max_buffer: usize) -> Self {
         let (read, write) = karmaio::io::IntoOwnedSplit::into_split(transport);
-        let mut reader = FramedRead::with_capacity(read, decoder, READ_CAPACITY);
-        reader.set_max_buffer_size(max_buffer);
-
         Self {
-            framed: Framed::from_halves(reader, FramedWrite::new(write, Raw)),
-            #[cfg(feature = "tls")]
-            max_buffer,
+            reader: Some(framed_reader(Reader::new(read), decoder, max_buffer)),
+            writer: FramedWrite::new(write, Raw),
         }
     }
 
     /// Returns the bytes queued for the next [`flush`](Self::flush).
     #[inline]
     pub(crate) fn write_buffer(&self) -> &BytesMut {
-        self.framed.write_half().write_buffer()
+        self.writer.write_buffer()
     }
 
     /// Returns the bytes queued for the next [`flush`](Self::flush), to encode messages into.
     #[inline]
     pub(crate) fn write_buffer_mut(&mut self) -> &mut BytesMut {
-        self.framed.write_half_mut().write_buffer_mut()
+        self.writer.write_buffer_mut()
+    }
+
+    #[inline]
+    fn reader_mut(&mut self) -> &mut FramedRead<Reader, D> {
+        self.reader.as_mut().expect("the socket has a reader")
     }
 
     /// Returns the decoder, to change how it decodes the bytes still to come.
     #[cfg(feature = "mysql-compression")]
     #[inline]
     pub(crate) fn decoder_mut(&mut self) -> &mut D {
-        self.framed.read_half_mut().decoder_mut()
+        self.reader_mut().decoder_mut()
     }
 
     /// Returns `true` if queued output has not been fully written, including output whose
     /// [`flush`](Self::flush) was dropped part way.
     #[inline]
     pub(crate) fn needs_flush(&self) -> bool {
-        !self.write_buffer().is_empty() || self.framed.write_half().is_writing()
+        !self.write_buffer().is_empty() || self.writer.is_writing()
     }
 
     /// Writes all queued output and flushes the transport.
@@ -86,7 +87,7 @@ impl<D> Socket<D> {
     ///
     /// Returns the transport's write error.
     pub(crate) async fn flush(&mut self) -> io::Result<()> {
-        Sink::<&[u8]>::flush(self.framed.write_half_mut()).await
+        Sink::<&[u8]>::flush(&mut self.writer).await
     }
 
     /// Flushes queued output, then shuts down the write direction. Over TLS this sends
@@ -96,7 +97,7 @@ impl<D> Socket<D> {
     ///
     /// Returns the transport's write or shutdown error.
     pub(crate) async fn close(&mut self) -> io::Result<()> {
-        Sink::<&[u8]>::close(self.framed.write_half_mut()).await
+        Sink::<&[u8]>::close(&mut self.writer).await
     }
 
     /// Flushes queued output, then performs a TLS handshake over the connection.
@@ -124,12 +125,13 @@ impl<D> Socket<D> {
     ) -> io::Result<Self> {
         self.flush().await?;
 
-        let max_buffer = self.max_buffer;
-        let (reader, writer) = self.framed.split();
+        let reader = self.reader.take().expect("the socket has a reader");
+        let max_buffer = reader.max_buffer_size();
         let reader = reader
             .try_into_parts()
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the socket has a read in flight"))?;
-        let writer = writer
+        let writer = self
+            .writer
             .try_into_parts()
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the socket has a write in flight"))?;
 
@@ -140,13 +142,13 @@ impl<D> Socket<D> {
             ));
         }
 
-        let transport = Transport::reunite(reader.io, writer.io)?;
+        let transport = Transport::reunite(reader.io.half, writer.io)?;
         let transport = transport.upgrade_tls(connector, server_name).await?;
         Ok(Self::new(transport, reader.decoder, max_buffer))
     }
 }
 
-impl<D: Decoder> Socket<D> {
+impl<D: Decoder<Error: Error + 'static>> Socket<D> {
     /// Receives the next decoded message.
     ///
     /// Dropping the returned future pauses the read; the next call resumes it and yields the
@@ -156,10 +158,104 @@ impl<D: Decoder> Socket<D> {
     ///
     /// Returns the decoder's error, or `UnexpectedEof` if the server closed the connection.
     pub(crate) async fn recv(&mut self) -> Result<D::Item, D::Error> {
-        match self.framed.read_half_mut().next().await {
-            Some(item) => item,
-            None => Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the server closed the connection").into()),
+        loop {
+            match self.reader_mut().next().await {
+                Some(Err(error)) if is_buffer_pool_empty(&error) => self.restart_reader(),
+                Some(item) => return item,
+                None => {
+                    return Err(
+                        io::Error::new(io::ErrorKind::UnexpectedEof, "the server closed the connection").into(),
+                    );
+                }
+            }
         }
+    }
+
+    /// Replaces a reader that ended because the runtime's buffer pool was empty, and makes the
+    /// next receive read into a buffer of the connection's own.
+    ///
+    /// Nothing is lost: the input is still in the kernel's socket buffer.
+    fn restart_reader(&mut self) {
+        let reader = self.reader.take().expect("the socket has a reader");
+        let max_buffer = reader.max_buffer_size();
+        // A reader that returned an error has no read in flight.
+        let Ok(FramedReadParts {
+            mut io,
+            decoder,
+            read_buf,
+        }) = reader.try_into_parts()
+        else {
+            unreachable!("a failed reader has settled");
+        };
+        // Managed receives are used only while nothing is buffered.
+        debug_assert!(read_buf.is_empty());
+        io.skip_managed = true;
+        self.reader = Some(framed_reader(io, decoder, max_buffer));
+    }
+}
+
+fn framed_reader<D>(io: Reader, decoder: D, max_buffer: usize) -> FramedRead<Reader, D> {
+    let mut reader = FramedRead::with_capacity(io, decoder, READ_CAPACITY);
+    reader.set_max_buffer_size(max_buffer);
+    reader
+}
+
+/// Returns `true` if `error` is, or was caused by, a receive that found the runtime's buffer
+/// pool empty. Only Linux has the pool.
+#[cfg(target_os = "linux")]
+fn is_buffer_pool_empty(error: &(dyn Error + 'static)) -> bool {
+    let mut cause = Some(error);
+    while let Some(error) = cause {
+        if error
+            .downcast_ref::<io::Error>()
+            .is_some_and(karmaio::buf::is_buffer_pool_empty)
+        {
+            return true;
+        }
+        cause = error.source();
+    }
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_buffer_pool_empty(_: &(dyn Error + 'static)) -> bool {
+    false
+}
+
+/// The transport's read half, which can skip the runtime's buffer pool for one receive.
+///
+/// On Linux, a plain socket with nothing buffered receives into a buffer from a pool that every
+/// socket of the runtime shares. The receive fails if more of them have input at once than the
+/// pool has buffers.
+struct Reader {
+    half: ReadHalf,
+    skip_managed: bool,
+}
+
+impl Reader {
+    fn new(half: ReadHalf) -> Self {
+        Self {
+            half,
+            skip_managed: false,
+        }
+    }
+}
+
+impl AsyncRead for Reader {
+    async fn read<B: IoBufMut>(&mut self, buf: B) -> BufResult<usize, B> {
+        self.half.read(buf).await
+    }
+
+    async fn read_vectored<V: IoVectoredBufMut>(&mut self, bufs: V) -> BufResult<usize, V> {
+        self.half.read_vectored(bufs).await
+    }
+
+    #[cfg(target_os = "linux")]
+    fn managed_reader(&mut self) -> Option<karmaio::io::ManagedReader<'_>> {
+        if std::mem::take(&mut self.skip_managed) {
+            return None;
+        }
+        self.half.managed_reader()
     }
 }
 
